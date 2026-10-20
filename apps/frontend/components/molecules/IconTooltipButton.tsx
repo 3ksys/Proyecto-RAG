@@ -49,6 +49,8 @@ export interface IconTooltipButtonProps {
   className?: string;
   /** Rich visual tooltip content. Defaults to `description` when omitted. */
   tooltipContent?: React.ReactNode;
+  /** Native `disabled` (streaming-e-hilo-de-conversacion: a vote in flight). */
+  disabled?: boolean;
 }
 
 export function IconTooltipButton({
@@ -58,6 +60,7 @@ export function IconTooltipButton({
   pressed,
   className,
   tooltipContent,
+  disabled,
 }: IconTooltipButtonProps) {
   return (
     <TooltipProvider>
@@ -67,8 +70,9 @@ export function IconTooltipButton({
           aria-label={description}
           aria-pressed={pressed}
           onClick={onClick}
+          disabled={disabled}
           className={cn(
-            "inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:text-foreground",
+            "inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:text-foreground disabled:opacity-50",
             className
           )}
         >

@@ -21,8 +21,10 @@
  *       N fuentes ›" pill opens the SAME drawer, scoped to that message's own sources, and
  *       a citation chip `[n]` opens it on group `n` (fragmentos-en-panel-de-fuentes,
  *       la-cita-inline-abre-el-panel-en-su-grupo)
- *     - owns feedback (`feedback: Record<number, "up" | "down">`), passed to each
- *       message via `MessageBubble`'s `actions` prop as `AnswerFeedbackControls`
+ *     - wires feedback to each message via `MessageBubble`'s `actions` prop as
+ *       `AnswerFeedbackControls`. The vote is PERSISTED, not component state
+ *       (streaming-e-hilo-de-conversacion): `useAnswerFeedback` PUTs it and derives what
+ *       the thumbs show from the turn's own `feedback` plus the in-flight PUT
  *     - user question bubble uses `bg-accent`/`text-accent-foreground` (Decisión 7),
  *       not `bg-nav` — extracted into `UserQuestionBubble` so both render sites (the
  *       history bubble and the "Procesando" row's pending-question echo) share one
@@ -75,8 +77,9 @@
 "use client";
 
 import { useState, useRef, useEffect, type RefObject } from "react";
-import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import { useQueryKnowledge, type QueryInput } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
+import { useAnswerFeedback } from "@/lib/api/useAnswerFeedback";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
@@ -90,7 +93,9 @@ import {
   ScopeDegradedNotice,
 } from "@/components/molecules/ChatAccessNotices";
 import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { chatNavigationIntentStore } from "@/stores/chatNavigationIntentStore";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
+import { holdBackPartialCitation } from "@/lib/citations";
 import type {
   ConversationDetailScope,
   ConversationScopeEntry,
@@ -100,6 +105,7 @@ import type {
   QueryUsage,
   ScopeKind,
   ScopeNotice,
+  TurnFeedback,
   VisibleConversationTurn,
 } from "@/types/api";
 import {
@@ -236,6 +242,12 @@ function ProcessingRow() {
     </div>
   );
 }
+
+/**
+ * The drawer key of the answer still streaming: it has no server id until `final`
+ * (streaming-e-hilo-de-conversacion). Never a real turn id — those are UUIDs.
+ */
+const STREAMING_MESSAGE_ID = "__streaming__";
 
 function prefersReducedMotion(): boolean {
   return (
@@ -399,6 +411,12 @@ interface ChatMessage {
   question: string;
   response: ChatMessageResponse;
   /**
+   * The PERSISTED vote (streaming-e-hilo-de-conversacion): the turn's own `feedback`
+   * for server history, `null` for a turn this session just received. What the thumbs
+   * SHOW is derived from it by `useAnswerFeedback.displayed`.
+   */
+  feedback: TurnFeedback | null;
+  /**
    * The degradation notice of the response just received (D10). Not persisted, so a
    * turn loaded from history never carries one.
    */
@@ -428,6 +446,7 @@ function turnToChatMessage(turn: VisibleConversationTurn): ChatMessage {
   return {
     id: turn.id,
     question: turn.question,
+    feedback: turn.feedback,
     response: {
       answer: turn.answer,
       sources: turn.sources,
@@ -438,10 +457,33 @@ function turnToChatMessage(turn: VisibleConversationTurn): ChatMessage {
   };
 }
 
+/**
+ * chat-query (access notices, §3): the degradation notice is NOT persisted, so a
+ * refetch of the conversation — the one every vote triggers — rebuilds the transcript
+ * from turns that do not carry it. A turn already on screen keeps its client-only
+ * fields, matched by turn id; a turn the panel never received keeps none.
+ */
+function carryClientOnlyFields(
+  previous: TranscriptItem[],
+  rebuilt: TranscriptItem[]
+): TranscriptItem[] {
+  const notices = new Map<string, ScopeNotice>();
+  for (const item of previous) {
+    if (!isHiddenItem(item) && item.scopeNotice) notices.set(item.id, item.scopeNotice);
+  }
+  if (notices.size === 0) return rebuilt;
+  return rebuilt.map((item) => {
+    if (isHiddenItem(item)) return item;
+    const scopeNotice = notices.get(item.id);
+    return scopeNotice ? { ...item, scopeNotice } : item;
+  });
+}
+
 function responseToChatMessage(question: string, data: QueryResponse): ChatMessage {
   return {
     id: data.message_id,
     question,
+    feedback: null,
     scopeNotice: data.scope_notice,
     response: {
       answer: data.answer,
@@ -478,7 +520,35 @@ function isScopeRevoked(error: Error): boolean {
   );
 }
 
+/**
+ * An abort is the user's own intent ("Nueva consulta", leaving, the sidebar): never a
+ * failure to show (chat-query §nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo).
+ */
+function isAbortError(error: Error): boolean {
+  return error.name === "AbortError";
+}
+
+/**
+ * The client stopped waiting and the server did not: the stream ended without a
+ * terminal event, went silent past its idle window or lost its connection
+ * (`streamInterrupted`), or the JSON transport's own time bound elapsed (`timeout`).
+ * Both are structural markers, read without importing `lib/api`'s error classes.
+ */
+function isTurnKeptByTheServer(error: Error): boolean {
+  const marked = error as Error & { streamInterrupted?: unknown; timeout?: unknown };
+  return marked.streamInterrupted === true || marked.timeout === true;
+}
+
+/**
+ * chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar: the server keeps going
+ * and persists the turn, so this is NOT "it failed" — the hook already invalidated the
+ * caches that will show it.
+ */
+const STREAM_INTERRUPTED_MESSAGE =
+  "La respuesta se sigue generando y aparecerá en la conversación en unos instantes.";
+
 function resolveErrorMessage(error: Error): string {
+  if (isTurnKeptByTheServer(error)) return STREAM_INTERRUPTED_MESSAGE;
   if (error.name === "ApiError") {
     const apiErr = error as Error & { detail?: string; status?: number };
     return apiErr.detail ?? error.message;
@@ -614,8 +684,8 @@ export function ChatPanel({
     };
   }, []);
 
-  // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4), and feedback
-  // with the same lifetime as history (design.md Decisión 7).
+  // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4). The vote is
+  // not state of this component: it lives on the server turn (`useAnswerFeedback`).
   // figma-conversation-domain, slice b: keyed by the STRING turn id (server-assigned),
   // not the old `Date.now()` number.
   // `group` is set when a citation chip opened the drawer (the drawer focuses it);
@@ -623,7 +693,6 @@ export function ChatPanel({
   const [openSources, setOpenSources] = useState<{ messageId: string; group?: number } | null>(
     null
   );
-  const [feedback, setFeedback] = useState<Record<string, "up" | "down">>({});
 
   // figma-conversation-domain, slice b (D2/query-request-response-carries-...): the
   // conversation this panel session is attached to. `undefined` conversationId prop
@@ -728,6 +797,10 @@ export function ChatPanel({
   // the identity of the issuing context for a late answer — and it MUST NOT be
   // used to build this URL.
   const turnsQuery = useConversationTurns(activeConversationId);
+  // streaming-e-hilo-de-conversacion: the vote is persisted (PUT
+  // /conversations/{id}/messages/{mid}/feedback) — see `useAnswerFeedback` for why the
+  // display is optimistic AND derived, never component state.
+  const answerFeedback = useAnswerFeedback(activeConversationId);
 
   // ---------------------------------------------------------------------------
   // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido — the
@@ -864,7 +937,8 @@ export function ChatPanel({
       return;
     }
     if (turnsQuery.data) {
-      setHistory(turnsQuery.data.turns.map(turnToTranscriptItem));
+      const serverTurns = turnsQuery.data.turns;
+      setHistory((previous) => carryClientOnlyFields(previous, serverTurns.map(turnToTranscriptItem)));
     }
   }, [activeConversationId, turnsQuery.data]);
 
@@ -890,28 +964,72 @@ export function ChatPanel({
       ? latestConversationQuery.isError
       : turnsQuery.isError;
 
-  const { mutate, isPending, error } = useQueryKnowledge({
+  /**
+   * Is a resolution of the mutation issued with `variables` still this screen's to act
+   * on? Shared by `onSuccess` and `onInterrupted`, which are both hook-level and so can
+   * run after the panel unmounted or moved on.
+   */
+  function belongsToThisScreen(variables: QueryInput): boolean {
+    // Unmounted: no state to update, nothing to scroll, and no adoption to
+    // announce — the page that would act on it is gone too (its own handler
+    // bails on the same condition).
+    if (!isMountedRef.current) return false;
+    // chat-query §la-respuesta-del-primer-turno-no-escribe-la-seleccion-de-otra-
+    // pantalla. The answer belongs to the conversation this panel held when the
+    // question was ISSUED (`variables`); if the panel is on another one now, it is
+    // not this screen's to append, adopt or navigate on.
+    if (variables.conversation_id !== activeConversationId) return false;
+    // D14: and a first turn belongs to the draft that issued it. Compared against
+    // the CURRENT draft (`getState()`), never a value captured in this closure: a
+    // "Nueva consulta" or a home card in between started another intent. The
+    // `["conversations"]` invalidation already ran in the hook, so the sidebar
+    // still lists the conversation the late answer created.
+    return (
+      variables.issuing_draft_id === undefined ||
+      variables.issuing_draft_id === chatQueryDraftStore.getState().draftId
+    );
+  }
+
+  /**
+   * query-request-response-carries-conversation-and-message-id: adopt the
+   * server-assigned conversation id for every subsequent turn in this session.
+   *
+   * chat-url-canonicalization: an adoption is only worth announcing when it
+   * ATTACHES this panel to a conversation it was not already on. Comparing
+   * against `activeConversationId` (not against the prop) is what makes this
+   * fire exactly once: TanStack reads the callbacks from a mutable options ref on
+   * every render, so this closure sees the current value, and by the second turn
+   * the ids are equal. Announcing on every turn instead would have the page
+   * prefetch and re-navigate after every answer.
+   */
+  function adoptConversation(conversationId: string, variables: QueryInput) {
+    const isNewAttachment = conversationId !== activeConversationId;
+    // Unconditional, and NOT gated on `isNewAttachment`: the server answering is
+    // the proof that this panel wrote to this conversation with a scope the
+    // server accepted, which is exactly what `isConversationScopeUnresolved`
+    // needs to know. Gating it on the attachment would leave the flag unset for
+    // the second and later turns of a conversation reached by URL, which is the
+    // opposite of the truth.
+    if (isNewAttachment) createdSelectionRef.current = variables.selection ?? GENERAL_SELECTION;
+    conversationCreatedHereRef.current = conversationId;
+    setActiveConversationId(conversationId);
+    if (isNewAttachment) {
+      // `variables.collection_id`, NOT the `collectionId` prop: this closure is the
+      // LATEST render's, so after a mid-query project switch the prop is already
+      // the project the user switched TO, while `variables` still holds the one
+      // this mutation was issued with. See the prop's own doc above.
+      onConversationAdopted?.(
+        conversationId,
+        variables.collection_id,
+        variables.attach_project_id ?? null,
+        variables.issuing_draft_id ?? null
+      );
+    }
+  }
+
+  const { mutate, isPending, error, streaming, abort } = useQueryKnowledge({
     onSuccess(data, variables) {
-      // Unmounted: no state to update, nothing to scroll, and no adoption to
-      // announce — the page that would act on it is gone too (its own handler
-      // bails on the same condition).
-      if (!isMountedRef.current) return;
-      // chat-query §la-respuesta-del-primer-turno-no-escribe-la-seleccion-de-otra-
-      // pantalla. The answer belongs to the conversation this panel held when the
-      // question was ISSUED (`variables`); if the panel is on another one now, it is
-      // not this screen's to append, adopt or navigate on.
-      if (variables.conversation_id !== activeConversationId) return;
-      // D14: and a first turn belongs to the draft that issued it. Compared against
-      // the CURRENT draft (`getState()`), never a value captured in this closure: a
-      // "Nueva consulta" or a home card in between started another intent. The
-      // `["conversations"]` invalidation already ran in the hook, so the sidebar
-      // still lists the conversation the late answer created.
-      if (
-        variables.issuing_draft_id !== undefined &&
-        variables.issuing_draft_id !== chatQueryDraftStore.getState().draftId
-      ) {
-        return;
-      }
+      if (!belongsToThisScreen(variables)) return;
       if (pendingQuestion) {
         setHistory((prev) => [
           ...prev,
@@ -919,40 +1037,48 @@ export function ChatPanel({
         ]);
         setPendingQuestion(null);
       }
-      // query-request-response-carries-conversation-and-message-id: adopt the
-      // server-assigned conversation id for every subsequent turn in this session.
-      //
-      // chat-url-canonicalization: an adoption is only worth announcing when it
-      // ATTACHES this panel to a conversation it was not already on. Comparing
-      // against `activeConversationId` (not against the prop) is what makes this
-      // fire exactly once: TanStack reads `onSuccess` from a mutable options ref on
-      // every render, so this closure sees the current value, and by the second turn
-      // the ids are equal. Announcing on every turn instead would have the page
-      // prefetch and re-navigate after every answer.
-      const isNewAttachment = data.conversation_id !== activeConversationId;
-      // Unconditional, and NOT gated on `isNewAttachment`: a successful
-      // response is the proof that this panel wrote to this conversation with
-      // a scope the server accepted, which is exactly what
-      // `isConversationScopeUnresolved` needs to know. Gating it on the
-      // attachment would leave the flag unset for the second and later turns
-      // of a conversation reached by URL, which is the opposite of the truth.
-      if (isNewAttachment) createdSelectionRef.current = variables.selection ?? GENERAL_SELECTION;
-      conversationCreatedHereRef.current = data.conversation_id;
-      setActiveConversationId(data.conversation_id);
-      if (isNewAttachment) {
-        // `variables.collection_id`, NOT the `collectionId` prop: this closure is the
-        // LATEST render's, so after a mid-query project switch the prop is already
-        // the project the user switched TO, while `variables` still holds the one
-        // this mutation was issued with. See the prop's own doc above.
-        onConversationAdopted?.(
-          data.conversation_id,
-          variables.collection_id,
-          variables.attach_project_id ?? null,
-          variables.issuing_draft_id ?? null
-        );
-      }
+      adoptConversation(data.conversation_id, variables);
+    },
+    // chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar (RELIABILITY-002): a
+    // FIRST question cut after `meta` adopts the conversation the server keeps writing
+    // — otherwise the next question would open a second conversation and split the
+    // thread. The stream is already over, so the canonicalizing navigation the page
+    // derives from the adoption cannot unmount a LIVE stream (what "canonicalize only
+    // on `final`" protects). A follow-up is already on its conversation, and a cut
+    // before `meta` names none: neither adopts.
+    onInterrupted(announcedConversationId, variables) {
+      if (announcedConversationId === null || variables.conversation_id !== null) return;
+      if (!belongsToThisScreen(variables)) return;
+      adoptConversation(announcedConversationId, variables);
     },
   });
+
+  // chat-query §nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo — the panel
+  // moving to ANOTHER conversation without remounting (`/chat/A` -> `/chat/B`, the same
+  // page file) stops the stream of the one it leaves. The cleanup runs on exactly that:
+  // a change of the `conversationId` PROP (and on unmount, where the hook's own cleanup
+  // aborts too — aborting twice is a no-op). "+ Nueva consulta" needs nothing here: it
+  // starts a new draft and the page remounts this panel (`key={draftId}`).
+  useEffect(() => () => abort(), [conversationId, abort]);
+
+  // ...and the sidebar link to the conversation ALREADY on screen, which changes no
+  // route at all: the click announces the intent (`chatNavigationIntentStore`), and if it
+  // names this conversation the stream in flight is aborted and the pending question
+  // dropped. The turn is not lost — the server persists it, and the hook's abort path
+  // invalidates the caches that will show it.
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  useEffect(
+    () =>
+      chatNavigationIntentStore.subscribe((intent, previous) => {
+        if (intent.nonce === previous.nonce) return;
+        if (intent.conversationId === null) return;
+        if (intent.conversationId !== activeConversationIdRef.current) return;
+        abort();
+        setPendingQuestion(null);
+      }),
+    [abort]
+  );
 
   // turn-conflict-shows-generic-toast-and-refetches: a 409 (concurrent-writer race on
   // turn_index, D3) reuses the existing generic toast (no special-cased UI) and MUST
@@ -1015,14 +1141,43 @@ export function ChatPanel({
     });
   }
 
-  function handleVote(messageId: string, vote: "up" | "down") {
-    setFeedback((prev) => ({ ...prev, [messageId]: vote }));
-  }
 
   const openMessage =
     history.find(
       (m): m is ChatMessage => !isHiddenItem(m) && m.id === openSources?.messageId
     ) ?? null;
+  // The drawer can also be opened from a chip of the answer still streaming.
+  const openSourcesList =
+    openSources?.messageId === STREAMING_MESSAGE_ID
+      ? (streaming?.sources ?? [])
+      : (openMessage?.response.sources ?? []);
+
+  // chat-query §el-texto-streameado-se-muestra-y-el-final-lo-reemplaza. While the
+  // query is in flight the "Procesando" turn shows what the stream delivered so far,
+  // through the SAME renderer as an answered turn (markdown + citations), minus a
+  // citation marker still being written at the tail. Until there is visible text the
+  // Spinner stays. NOT a live region: announcing every fragment would make a screen
+  // reader unusable; the full answer is announced once, when `final` lands it in
+  // `history`. The `final` answer REPLACES this text (the turn is re-rendered from
+  // `final`, not from the deltas), and an `error` discards it — the hook clears
+  // `streaming` when the mutation settles. No thumbs here: the turn has no canonical
+  // `message_id` until `final` (support-agent-answer-experience
+  // §un-turno-fallido-no-ofrece-pulgares).
+  const visibleStreamedText =
+    isPending && streaming ? holdBackPartialCitation(streaming.text) : "";
+  const inFlightAnswer =
+    streaming && visibleStreamedText.trim() !== "" ? (
+      <MessageBubble
+        answer={visibleStreamedText}
+        sources={streaming.sources}
+        confidence={null}
+        usage={null}
+        onOpenSources={(group) => setOpenSources({ messageId: STREAMING_MESSAGE_ID, group })}
+        actions={<></>}
+      />
+    ) : (
+      <ProcessingRow />
+    );
 
   // Bounded to its parent (`h-full min-h-0`): the transcript takes the remaining
   // height and scrolls, the composer sits below it and never scrolls away.
@@ -1143,6 +1298,7 @@ export function ChatPanel({
             );
           }
 
+          const shownFeedback = answerFeedback.displayed(msg.id, msg.feedback);
           return (
             // The user question (pinned at the top while this turn is read),
             // then the assistant answer.
@@ -1157,8 +1313,13 @@ export function ChatPanel({
                   <AnswerFeedbackControls
                     confidence={confidence}
                     usage={msg.response.usage ?? null}
-                    value={feedback[msg.id] ?? null}
-                    onVote={(v) => handleVote(msg.id, v)}
+                    value={shownFeedback?.value ?? null}
+                    comment={shownFeedback?.comment ?? null}
+                    onVote={(value) => answerFeedback.vote({ messageId: msg.id, value })}
+                    onComment={(comment) =>
+                      answerFeedback.vote({ messageId: msg.id, value: "down", comment })
+                    }
+                    disabled={answerFeedback.isVoting(msg.id)}
                     // Integration risk this phase makes real (see file header): an
                     // EARLIER message's confirmation must not coexist with the
                     // transcript's processing Spinner below — both are role="status".
@@ -1179,12 +1340,10 @@ export function ChatPanel({
           (pendingQuestion ? (
             // The in-flight question pins like any answered turn's.
             <TranscriptTurn question={pendingQuestion} scrollerRef={transcriptRef}>
-              <ProcessingRow />
+              {inFlightAnswer}
             </TranscriptTurn>
           ) : (
-            <div className="flex flex-col gap-2">
-              <ProcessingRow />
-            </div>
+            <div className="flex flex-col gap-2">{inFlightAnswer}</div>
           ))}
 
         {/* Error toast */}
@@ -1192,7 +1351,18 @@ export function ChatPanel({
             is available any more — its own message, not the server detail. */}
         {error && !isPending && isScopeRevoked(error) && <NoAvailableScopeMessage asAlert />}
 
-        {error && !isPending && !is401(error) && !isScopeRevoked(error) && (
+        {/* A vote that could not be saved: read IN RENDER from the feedback mutation,
+            so a panel that unmounted before the PUT failed shows nothing. */}
+        {answerFeedback.error && (
+          <div
+            role="alert"
+            className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
+          >
+            No se pudo guardar tu voto. Intentá de nuevo.
+          </div>
+        )}
+
+        {error && !isPending && !is401(error) && !isScopeRevoked(error) && !isAbortError(error) && (
           <div
             role="alert"
             className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
@@ -1212,8 +1382,9 @@ export function ChatPanel({
           this ONE leaf clears its own uncontrolled input state exactly when the
           prop changes, discarding an unsent draft on "Nueva consulta" (same
           behavior as Claude Code). Scoped to this leaf, not a `key` on the whole
-          `ChatPanel`: the rest of this component's state (history, the sources
-          drawer, feedback) must NOT be thrown away by every intent change, and
+          `ChatPanel`: the rest of this component's state (history and the sources
+          drawer; votes are persisted per turn, not held here) must NOT be thrown
+          away by every intent change, and
           `activeConversationId` changing internally from a mutation response must
           NOT remount this either — only the PROP identity does. */}
       <div className="flex shrink-0 flex-col gap-2">
@@ -1257,7 +1428,7 @@ export function ChatPanel({
       {/* ONE drawer for every message (design.md Decisión 4) — cero fetch, reads
           whichever message's sources are already in `history`. */}
       <SourcesDrawer
-        sources={openMessage?.response.sources ?? []}
+        sources={openSourcesList}
         open={openSources !== null}
         focusGroup={openSources?.group}
         onOpenChange={(open) => {

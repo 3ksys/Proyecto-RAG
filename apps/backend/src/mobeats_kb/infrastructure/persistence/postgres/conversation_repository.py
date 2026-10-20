@@ -56,7 +56,9 @@ consulta-multi-area-coleccion (design D7) DROPPED ``conversations.area_id`` and
 row per area in ``conversation_scope_entries`` (``position``, ``area_id``,
 ``sensitivities`` — ``NULL`` = the whole area). Three statements joined the
 module for it — ``_LIST_SCOPE_ENTRIES_SQL``, ``_INSERT_SCOPE_ENTRIES_SQL`` and
-``_DELETE_SCOPE_ENTRIES_SQL`` — so the count above is NINETEEN. No statement
+``_DELETE_SCOPE_ENTRIES_SQL`` — so the count above is NINETEEN (TWENTY-ONE
+since streaming-e-hilo-de-conversacion added ``_LIST_HISTORY_SQL`` and
+``_SET_FEEDBACK_SQL``). No statement
 names ``collection_id`` any more; the two sections below are the history of a
 column that no longer exists and are kept because the identity argument they
 make (``id`` alone, the two delete halves equal) still holds.
@@ -214,6 +216,7 @@ from mobeats_kb.domain.exceptions import ValidationError
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationHistoryTurn,
     ConversationLockTimeoutError,
     ConversationRef,
     ConversationRepositoryPort,
@@ -225,6 +228,8 @@ from mobeats_kb.ports.conversation_repository_port import (
     ConversationVanishedError,
     DeletedConversationRef,
     InsertedMessageRef,
+    RecordedFeedback,
+    TurnFeedback,
 )
 
 
@@ -712,6 +717,11 @@ _GET_CONVERSATION_SQL = sa.text(
 # NULL-tolerant predicate rather than by branching into a ninth statement: one
 # constant, one plan, and no second copy of the projection to drift.
 #
+# THE OWNER'S VOTE (streaming-e-hilo-de-conversacion D6) is two more content
+# columns, appended LAST so every existing column keeps its index, and nulled by
+# the same ``CASE WHEN v.visible`` -- a hidden turn's comment never leaves the
+# database either. ``feedback_updated_at`` is not projected at all.
+#
 # A HIDDEN TURN IS A MARKER, NULLED HERE (D8). ``v.visible`` is evaluated once
 # per row; ``hidden`` reports it, and each of the six content columns goes
 # through ``CASE WHEN v.visible`` so a hidden turn's question, answer,
@@ -726,13 +736,60 @@ _LIST_TURNS_SQL = sa.text(
     "CASE WHEN v.visible THEN retrieval_agreement END AS retrieval_agreement, "
     "CASE WHEN v.visible THEN sources END AS sources, "
     "CASE WHEN v.visible THEN usage END AS usage, "
-    "created_at "
+    "created_at, "
+    "CASE WHEN v.visible THEN feedback_value END AS feedback_value, "
+    "CASE WHEN v.visible THEN feedback_comment END AS feedback_comment "
     "FROM conversation_messages "
     f"CROSS JOIN LATERAL (SELECT {_visible_turn('conversation_messages')} AS visible) v "
     "WHERE conversation_id = :conversation_id "
     "AND (CAST(:before AS integer) IS NULL OR turn_index < CAST(:before AS integer)) "
     "ORDER BY turn_index DESC "
     "LIMIT :limit"
+)
+
+# THE THREAD A FOLLOW-UP MAY SEE (streaming-e-hilo-de-conversacion D5).
+#
+# Membership, ``answer IS NOT NULL`` and the SAME ``_visible_turn`` predicate
+# the detail uses all sit in the WHERE, so they apply BEFORE the LIMIT: the
+# result is the last N VISIBLE answered turns, not the last N turns filtered
+# afterwards (which would hand a follow-up fewer turns -- or none -- whenever
+# the newest ones are hidden). Read ``DESC`` to take the newest window and
+# reversed in Python, same device as ``_LIST_TURNS_SQL``. A failed turn
+# (``answer IS NULL``) is visible under D8 when it cites nothing, so only the
+# second condition keeps it out of a prompt.
+_LIST_HISTORY_SQL = sa.text(
+    "SELECT m.turn_index, m.question, m.answer, m.source_collection_ids::text[] "  # noqa: S608 - only module constants are interpolated
+    "FROM conversation_messages m "
+    "WHERE m.conversation_id = :conversation_id "
+    "AND m.answer IS NOT NULL "
+    f"AND {_visible_turn('m')} "
+    "ORDER BY m.turn_index DESC "
+    "LIMIT :limit"
+)
+
+# THE OWNER'S VOTE (streaming-e-hilo-de-conversacion D6) -- the FIRST runtime
+# UPDATE of ``conversation_messages``, and the app role holds UPDATE on exactly
+# the three columns it writes (migration ``b7c8d9e0f1a2``), so a bug here is a
+# permission error rather than a rewritten answer or provenance.
+#
+# ONE WHERE carries identity (``id`` AND ``conversation_id`` -- ``id`` alone
+# would accept a turn of ANOTHER own conversation), the shared ``_visible_turn``
+# (a turn hidden by D8 accepts no vote and echoes nothing back) and
+# ``answer IS NOT NULL`` (a failed turn is not votable). Zero rows is the single
+# 404 signal for all of them. ``feedback_updated_at`` follows the vote: NULL
+# when it is cleared. Both binds are CAST so asyncpg types the NULL of a
+# cleared vote. There is NO statement on ``conversations``: voting is not
+# activity, and the ``updated_at`` trigger lives on the parent.
+_SET_FEEDBACK_SQL = sa.text(
+    "UPDATE conversation_messages AS m "  # noqa: S608 - only module constants are interpolated
+    "SET feedback_value = CAST(:value AS text), "
+    "feedback_comment = CAST(:comment AS text), "
+    "feedback_updated_at = CASE WHEN CAST(:value AS text) IS NULL THEN NULL ELSE now() END "
+    "WHERE m.id = :message_id "
+    "AND m.conversation_id = :conversation_id "
+    "AND m.answer IS NOT NULL "
+    f"AND {_visible_turn('m')} "
+    "RETURNING m.id::text, m.feedback_value, m.feedback_comment"
 )
 
 # A DATA-MODIFYING CTE, so the rename stays ONE statement and still reports
@@ -1262,6 +1319,9 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 sources=None if row[2] else list(row[7] or []),
                 usage=row[8],
                 created_at=row[9],
+                feedback=(
+                    None if row[10] is None else TurnFeedback(value=row[10], comment=row[11])
+                ),
             )
             for row in reversed(page)
         )
@@ -1291,6 +1351,61 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         if row is None:
             return None
         return _summary_from_row(row)
+
+    async def list_history(
+        self, conversation_id: str, limit: int, *, readable: tuple[str, ...]
+    ) -> tuple[ConversationHistoryTurn, ...]:
+        """See ``ConversationRepositoryPort.list_history``.
+
+        ``readable`` is bound as a list for ``uuid[]``. The page arrives DESC
+        (the newest window) and is reversed here, so the tuple is oldest first.
+        """
+        page = (
+            await self._conn.execute(
+                _LIST_HISTORY_SQL,
+                {"conversation_id": conversation_id, "limit": limit, "readable": list(readable)},
+            )
+        ).fetchall()
+        return tuple(
+            ConversationHistoryTurn(
+                turn_index=int(row[0]),
+                question=row[1],
+                answer=row[2],
+                # NOT NULL here: `_visible_turn` already excluded a NULL provenance.
+                source_collection_ids=tuple(row[3]),
+            )
+            for row in reversed(page)
+        )
+
+    async def set_feedback(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        value: str | None,
+        comment: str | None,
+        readable: tuple[str, ...],
+    ) -> RecordedFeedback | None:
+        """See ``ConversationRepositoryPort.set_feedback``.
+
+        ``None`` when the UPDATE matched no row -- the caller cannot (and must
+        not) tell hidden, foreign, unknown, misplaced and failed apart.
+        """
+        row = (
+            await self._conn.execute(
+                _SET_FEEDBACK_SQL,
+                {
+                    "conversation_id": conversation_id,
+                    "message_id": message_id,
+                    "value": value,
+                    "comment": comment,
+                    "readable": list(readable),
+                },
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        return RecordedFeedback(message_id=str(row[0]), value=row[1], comment=row[2])
 
     async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:
         """See ``ConversationRepositoryPort.delete_own``.

@@ -71,6 +71,7 @@ test.describe("chat has no horizontal overflow", () => {
         {
           id: "turn-1",
           hidden: false as const,
+          feedback: null,
           turn_index: 0,
           question: "Cómo conecto NetSuite",
           answer: ANSWER,

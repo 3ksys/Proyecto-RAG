@@ -294,7 +294,34 @@ const conversationTurnAnswered: ConversationTurn = {
   sources: [querySource],
   usage: queryUsage,
   created_at: "2026-08-21T00:00:00Z",
+  feedback: { value: "down", comment: "x" },
 };
+
+// streaming-e-hilo-de-conversacion (conversation-endpoints §el-turno-visible-expone-su-
+// feedback): `feedback` is REQUIRED and nullable — "no vote" and "the server did not
+// send it" must stay distinguishable, the thumbs' initial state is decided on it.
+const conversationTurnNotVoted: ConversationTurn = {
+  hidden: false,
+  id: "turn-1b",
+  turn_index: 0,
+  question: "q",
+  answer: "a",
+  confidence: null,
+  retrieval_agreement: null,
+  sources: [],
+  usage: null,
+  created_at: "2026-08-21T00:00:00Z",
+  feedback: null,
+};
+
+// @ts-expect-error visible turn must carry feedback
+const _badVisibleTurnWithoutFeedback: ConversationTurn = { hidden: false, id: "t", turn_index: 0, question: "q", answer: "a", confidence: null, retrieval_agreement: null, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z" };
+
+// @ts-expect-error visible turn must carry feedback
+const _badVisibleTurnFeedbackValue: ConversationTurn = { hidden: false, id: "t", turn_index: 0, question: "q", answer: "a", confidence: null, retrieval_agreement: null, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z", feedback: { value: "meh", comment: null } };
+
+// @ts-expect-error hidden turn carries no content
+const _badHiddenTurnWithFeedback: ConversationTurn = { hidden: true, id: "t", turn_index: 0, created_at: "2026-08-21T00:00:00Z", question: null, answer: null, sources: null, usage: null, confidence: null, retrieval_agreement: null, feedback: { value: "up", comment: null } };
 
 const conversationTurnNullAnswer: ConversationTurn = {
   hidden: false,
@@ -307,6 +334,7 @@ const conversationTurnNullAnswer: ConversationTurn = {
   sources: [],
   usage: null,
   created_at: "2026-08-21T00:01:00Z",
+  feedback: null,
 };
 
 // The hidden-turn marker (conversation-endpoints §la-lectura-de-una-conversacion-
@@ -322,10 +350,11 @@ const conversationTurnHidden: ConversationTurn = {
   usage: null,
   confidence: null,
   retrieval_agreement: null,
+  feedback: null,
 };
 
 // @ts-expect-error hidden turn carries no content
-const _badHiddenTurnWithContent: ConversationTurn = { hidden: true, id: "t", turn_index: 0, created_at: "2026-08-21T00:00:00Z", question: null, answer: "texto", sources: null, usage: null, confidence: null, retrieval_agreement: null };
+const _badHiddenTurnWithContent: ConversationTurn = { hidden: true, id: "t", turn_index: 0, created_at: "2026-08-21T00:00:00Z", question: null, answer: "texto", sources: null, usage: null, confidence: null, retrieval_agreement: null, feedback: null };
 
 // After discriminating on `hidden === false`, `answer` is `string | null` again.
 function visibleAnswer(turn: ConversationTurn): string | null {
@@ -355,7 +384,7 @@ const _badDetailEntryNoAvailable: ConversationDetail = { id: "c", title: "x", up
 // lands on the line immediately after the directive (see comment convention
 // above for _badQueryUsage).
 // @ts-expect-error confidence must not be a string
-const _badConversationTurnConfidence: ConversationTurn = { hidden: false, id: "turn-x", turn_index: 0, question: "q", answer: "a", confidence: "high", retrieval_agreement: 0.5, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z" };
+const _badConversationTurnConfidence: ConversationTurn = { hidden: false, feedback: null, id: "turn-x", turn_index: 0, question: "q", answer: "a", confidence: "high", retrieval_agreement: 0.5, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z" };
 
 // ---------------------------------------------------------------------------
 // ValidateRequest — correct shape
@@ -678,6 +707,10 @@ export {
   _badConversationAccessState,
   conversationTurnHidden,
   _badHiddenTurnWithContent,
+  conversationTurnNotVoted,
+  _badVisibleTurnWithoutFeedback,
+  _badVisibleTurnFeedbackValue,
+  _badHiddenTurnWithFeedback,
   visibleAnswer,
   _badDetailEntryNoAvailable,
   queryReqWithConversation,

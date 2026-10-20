@@ -1568,9 +1568,10 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
     in ``tests/unit/test_require_dependency.py``, which spies the SESSION FACTORY:
     that proves literally what the scenario name says (*before opening
     transaction*), it is unitary, and it cannot skip itself away. This one adds
-    the other half over all FIVE routes — the four conversation routes and
-    ``POST /query`` — against a real engine: not one business statement reached
-    PostgreSQL.
+    the other half over the conversation routes — list, detail, rename, delete
+    and, since streaming-e-hilo-de-conversacion, the vote (``PUT …/feedback``) —
+    and ``POST /query``, against a real engine: not one business statement
+    reached PostgreSQL.
 
     conversation-hard-delete extends this to the DELETE route with the extra
     obligation the spec names for it: not merely "no business SQL", but "no
@@ -1637,6 +1638,12 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
                 _detail_path(conversation_id), json={"title": "x"}, headers=_BEARER
             ),
             "delete": client.delete(_detail_path(delete_target), headers=_BEARER),
+            # streaming-e-hilo-de-conversacion D6: the sixth conversation route.
+            "feedback": client.put(
+                f"/conversations/{delete_target}/messages/{uuid.uuid4()}/feedback",
+                json={"value": "up"},
+                headers=_BEARER,
+            ),
             "query": client.post(
                 "/query",
                 json={"scope_kind": "general", "question": "anything"},

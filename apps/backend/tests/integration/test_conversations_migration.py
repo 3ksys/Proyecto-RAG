@@ -173,6 +173,11 @@ _EXPECTED_COLUMNS = {
             "usage",
             "created_at",
             "source_collection_ids",
+            # streaming-e-hilo-de-conversacion D6: the owner's vote on the turn.
+            # The only columns of this table the app role may UPDATE.
+            "feedback_value",
+            "feedback_comment",
+            "feedback_updated_at",
         }
     ),
 }
@@ -785,25 +790,63 @@ async def test_conversation_delete_privilege_is_granted_on_both_tables(
 async def test_conversation_select_insert_update_are_granted(
     owner_conn: AsyncConnection,
 ) -> None:
-    """The composed grant after ``a8b9c0d1e2f3``: all FOUR privileges are held.
+    """The composed grant at head: four table privileges on the parent, three on the child.
 
-    Name kept (pinned, extended never renamed): only the DELETE assertion
-    flips ``False`` → ``True``. Without this, revoking every privilege by
-    accident — or granting a fifth nobody asked for — would make the other
-    tests in this module pass for the wrong reason.
+    Name kept (pinned, extended never renamed). ``a8b9c0d1e2f3`` flipped DELETE
+    to ``True`` on both tables; the answer-feedback migration
+    (streaming-e-hilo-de-conversacion, design D6) REVOKES the table-level
+    UPDATE of ``conversation_messages`` and grants UPDATE on exactly the three
+    feedback columns, so a feedback bug cannot rewrite ``answer`` or
+    ``source_collection_ids`` (a D8 bypass). Without this, revoking every
+    privilege by accident — or granting one nobody asked for — would make the
+    other tests in this module pass for the wrong reason.
     """
-    for table in _TABLES:
-        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+    expected_table = {
+        "conversations": {"SELECT": True, "INSERT": True, "UPDATE": True, "DELETE": True},
+        "conversation_messages": {
+            "SELECT": True,
+            "INSERT": True,
+            "UPDATE": False,
+            "DELETE": True,
+        },
+    }
+    for table, privileges in expected_table.items():
+        for privilege, expected in privileges.items():
             row = (
                 await owner_conn.execute(
                     sa.text("SELECT has_table_privilege(:role, :t, :p)"),
                     {"role": _APP_USER, "t": table, "p": privilege},
                 )
             ).first()
-            assert row is not None and row[0] is True, (
-                f"{_APP_USER} must hold {privilege} on {table} "
-                f"(SELECT/INSERT/UPDATE from f7a8b9c0d1e2 + DELETE from a8b9c0d1e2f3)"
+            assert row is not None and row[0] is expected, (
+                f"{_APP_USER} {privilege} on {table} must be {expected} "
+                f"(SELECT/INSERT/UPDATE from f7a8b9c0d1e2 + DELETE from a8b9c0d1e2f3, "
+                f"child UPDATE narrowed to columns by the feedback migration)"
             )
+
+    expected_columns = {
+        "feedback_value": True,
+        "feedback_comment": True,
+        "feedback_updated_at": True,
+        "answer": False,
+        "question": False,
+        "sources": False,
+        "source_collection_ids": False,
+        "turn_index": False,
+        "owner_user_id": False,
+    }
+    for column, expected in expected_columns.items():
+        row = (
+            await owner_conn.execute(
+                sa.text(
+                    "SELECT has_column_privilege(:role, 'conversation_messages', :c, 'UPDATE')"
+                ),
+                {"role": _APP_USER, "c": column},
+            )
+        ).first()
+        assert row is not None and row[0] is expected, (
+            f"column UPDATE on conversation_messages.{column} must be {expected}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1105,14 +1148,18 @@ async def test_hard_delete_migration_is_reversible_and_downgrade_revokes_only_de
         async with engine.connect() as conn:
             for table in _TABLES:
                 for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    # The answer-feedback migration narrows the child's UPDATE to
+                    # three columns, so at head the TABLE-level UPDATE is gone there.
+                    expected = not (table == "conversation_messages" and privilege == "UPDATE")
                     row = (
                         await conn.execute(
                             sa.text("SELECT has_table_privilege(:role, :t, :p)"),
                             {"role": _APP_USER, "t": table, "p": privilege},
                         )
                     ).first()
-                    assert row is not None and row[0] is True, (
-                        f"after re-upgrade to head, {_APP_USER} must hold {privilege} on {table}"
+                    assert row is not None and row[0] is expected, (
+                        f"after re-upgrade to head, {_APP_USER} {privilege} on {table} "
+                        f"must be {expected}"
                     )
             stamped = (
                 await conn.execute(sa.text("SELECT version_num FROM alembic_version"))

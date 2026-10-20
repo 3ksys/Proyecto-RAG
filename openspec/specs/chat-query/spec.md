@@ -95,6 +95,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-07-citas-antes-del-markdown/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-07-citas-antes-del-markdown/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/citas-antes-del-markdown/archive-report` (Engram).
 > Se quitó la marca "a crear" de los 8 verificadores fusionados: los tests existen (incluidos los cinco `it.each`).
+>
+> **Modificado por `streaming-e-hilo-de-conversacion`** (carril Grande, archivado el 2026-10-10). **Modificó 4**: `use-query-knowledge-mutation-solo-en-lib-api`, `spinner-durante-loading`, `types-api-includes-conversation-and-query-identity-fields`, `e2e-mock-backend-stubs-conversation-routes`. **Agregó 8**: `post-query-en-este-spec-designa-la-request-de-consulta`, `el-cliente-consume-el-stream-con-timeout-de-inactividad-y-cae-a-json`, `el-texto-streameado-se-muestra-y-el-final-lo-reemplaza`, `la-canonicalizacion-ocurre-solo-con-el-evento-final`, `nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo`, `un-corte-del-stream-avisa-y-recarga-sin-navegar`, `un-evento-error-se-maneja-igual-que-el-error-http-equivalente`, `use-answer-feedback-persiste-el-voto-desde-lib-api`. **Retiró 1**: `answer-feedback-persists-in-memory-only-declared-deviation` (aplicado antes de gates en `6077f5be`).
+> Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 | Campo | Valor |
 |-------|-------|
@@ -232,7 +237,10 @@ llevar el campo.
 ### Requirement: use-query-knowledge-mutation-solo-en-lib-api
 
 El hook `useQueryKnowledge` MUST vivir exclusivamente en `lib/api/useQueryKnowledge.ts`. MUST usar
-`useMutation` de TanStack Query. MUST hacer un `POST` a `/query`. Para una **consulta nueva**
+`useMutation` de TanStack Query. Su `mutationFn` MUST hacer un `POST` a `/query/stream` y resolver
+con el `QueryResponse` del evento `final`; MUST hacer un `POST` a `/query` en su lugar cuando el
+streaming está apagado (`§el-cliente-consume-el-stream-con-timeout-de-inactividad-y-cae-a-json`). El
+**body** es el mismo en los dos endpoints. Para una **consulta nueva**
 (`conversation_id: null`) el **body** MUST ser exactamente
 `{ scope_kind: "general", question, top_k: 10, conversation_id }` o
 `{ scope_kind: "selection", entries, question, top_k: 10, conversation_id }`
@@ -243,8 +251,10 @@ Para una **repregunta** (`conversation_id` no nulo) el body MUST ser exactamente
 10, conversation_id }`, **sin** ningún campo de alcance: el servidor usa el alcance persistido e
 ignora el del cliente (`query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`),
 y un campo que parece decidir algo y no decide nada es peor que uno ausente. MUST NO hardcodear la
-URL base — el `client.ts` prepende `NEXT_PUBLIC_API_URL`. El `top_k` por defecto MUST ser 10
-(consistente con el backend schema). MUST exponer `{ mutate, isPending, data, error }`.
+URL base — la capa `lib/api` prepende `NEXT_PUBLIC_API_URL`. El `top_k` por defecto MUST ser 10
+(consistente con el backend schema). MUST exponer `{ mutate, isPending, data, error, streaming,
+abort }`, donde `streaming` es `{ text, sources } | null` (lo recibido del stream en vuelo) y `abort()`
+cancela la mutación en vuelo.
 
 **El body MUST NOT transportar `collection_id`.** El eje de `/query` es el scope autorizado, no una
 colección escalar (`api-endpoints` → `post-query`).
@@ -263,22 +273,32 @@ decidir nada sobre autorización ni retrieval. La entrada de la mutación y el b
 **dos contratos distintos**; tratarlos como uno es lo que reintroduce el campo en el payload.
 
 Ningún componente (`atoms/`, `molecules/`, `organisms/`, `app/`) MUST importar
-`lib/api/client.ts` directamente. Si un test de componente tiene que mockear `client.ts`
-para que el componente funcione, ese componente violó la frontera — el apply MUST corregirlo.
+`lib/api/client.ts` ni el lector de stream directamente. Si un test de componente tiene que mockear
+la red para que el componente funcione, ese componente violó la frontera — el apply MUST corregirlo.
+(Previously, `streaming-e-hilo-de-conversacion`: la `mutationFn` hacía siempre `POST /query` y
+resolvía con el JSON; el hook exponía `{ mutate, isPending, data, error }`.)
 (Previously: el body era siempre `{ scope_kind, question, top_k: 10, conversation_id }`, más
 `area_id` si y solo si `scope_kind === "area"`, y una repregunta MUST viajar con el scope persistido
 de la fila. Antes de eso: *"Mientras no exista el selector 'Área de consulta' (PR6a), el hook MUST
 enviar `scope_kind: "general"` explícitamente"*, y el body era exactamente las cuatro claves, sin
 `area_id`.)
 
-#### Scenario: useQueryKnowledge envía POST /query con el body correcto
+#### Scenario: useQueryKnowledge envía POST /query/stream con el body correcto
 
-- **GIVEN** un mock del cliente HTTP que captura el cuerpo de la request
+- **GIVEN** un mock de la red que captura la request y responde un stream completo
 - **AND** el hook montado con `renderHook(() => useQueryKnowledge())`
 - **WHEN** `result.current.mutate({ collection_id: 'p1', question: '¿qué es un acorde?', conversation_id: null })`
-- **THEN** la request es un `POST` a `/query` con body
+- **THEN** la request es un `POST` a `/query/stream` con body
   `{ scope_kind: 'general', question: '¿qué es un acorde?', top_k: 10, conversation_id: null }`
-- _Verificación vitest:_ `test_use_query_knowledge_posts_to_query_with_correct_body`
+- **AND** `data` termina siendo el `QueryResponse` del evento `final`
+- _Verificación vitest:_ `test_use_query_knowledge_posts_to_query_with_correct_body` — test EXISTENTE, **cuerpo modificado** (endpoint de stream; el nombre se conserva)
+
+#### Scenario: con el streaming apagado el mismo body va a /query
+
+- **GIVEN** el flag de build `NEXT_PUBLIC_QUERY_STREAMING=false`
+- **WHEN** se emite la misma mutación
+- **THEN** la request es un `POST` a `/query` con el mismo body y `data` es el JSON de la respuesta
+- _Verificación vitest:_ `test_use_query_knowledge_posts_to_json_query_when_streaming_is_off`
 
 #### Scenario: el body declara General explícitamente
 
@@ -294,10 +314,7 @@ enviar `scope_kind: "general"` explícitamente"*, y el body era exactamente las 
 - **THEN** el body lleva `scope_kind: "selection"` y
   `entries: [{area_id: "a-1", sensitivities: null}, {area_id: "a-2", sensitivities: ["restringido", "confidencial"]}]`,
   en ese orden, y ningún id de colección
-- _Verificación vitest:_ `test_query_body_sends_the_selection_as_area_entries` — **a crear**;
-  reemplaza a `test_query_body_sends_area_id_when_scope_kind_is_area`, y
-  `test_query_body_omits_area_id_for_general_scope_even_if_the_caller_passed_one` se reapunta a
-  `test_query_body_omits_entries_for_general_scope_even_if_the_caller_passed_them`
+- _Verificación vitest:_ `test_query_body_sends_the_selection_as_area_entries`
 
 #### Scenario: una repregunta no envía ningún alcance
 
@@ -305,7 +322,7 @@ enviar `scope_kind: "general"` explícitamente"*, y el body era exactamente las 
   de la mutación
 - **WHEN** la request se resuelve
 - **THEN** las claves del body son exactamente `["conversation_id", "question", "top_k"]`
-- _Verificación vitest:_ `test_follow_up_body_carries_no_scope` — **a crear**
+- _Verificación vitest:_ `test_follow_up_body_carries_no_scope`
 
 #### Scenario: el body no lleva ningún id de colección escalar
 
@@ -320,37 +337,43 @@ Par deliberado con el anterior: el primero afirma el valor que SÍ se manda, és
 
 #### Scenario: useQueryKnowledge retorna isPending=true durante la request
 
-- **GIVEN** el hook montado y el cliente HTTP bloqueado (Promise pendiente)
+- **GIVEN** el hook montado y un stream que entregó `meta` y un `delta` pero no su terminal
 - **WHEN** `result.current.mutate({ collection_id: 'p1', question: 'q', conversation_id: null })`
-- **THEN** `result.current.isPending === true`
-- _Verificación vitest:_ `test_use_query_knowledge_is_pending_during_request`
+- **THEN** `result.current.isPending === true` y `result.current.streaming.text` es el texto del `delta`
+- _Verificación vitest:_ `test_use_query_knowledge_is_pending_during_request` — test EXISTENTE, **cuerpo modificado**
 
 #### Scenario: ningún componente importa client.ts directamente
 
 - **GIVEN** el grafo de imports del proyecto (verificado con `tsc --noEmit` + análisis estático)
-- **WHEN** se busca importaciones de `lib/api/client` en `components/` y `app/`
-- **THEN** no se encuentra ninguna (solo `lib/api/useQueryKnowledge.ts` y `lib/api/useCreateSource.ts` importan `client.ts`)
-- _Verificación vitest:_ `test_no_component_imports_api_client_directly`
+- **WHEN** se busca importaciones de `lib/api/client` y del lector de stream en `components/` y `app/`
+- **THEN** no se encuentra ninguna: sólo módulos de `lib/api/` los importan
+- _Verificación vitest:_ `test_no_component_imports_api_client_directly` — test EXISTENTE, **cuerpo modificado** (cubre también el lector de stream)
 
 ### Requirement: spinner-durante-loading
 
-Durante la ejecución de la mutation (`isPending === true`), la UI MUST mostrar un componente
-`Spinner` accesible. El `Spinner` MUST tener `role="status"` y un texto accesible
-(`aria-label` o `aria-live` region) que indique que se está procesando la consulta. El
-botón de submit MUST estar deshabilitado mientras `isPending === true` para evitar envíos
-duplicados. El `Spinner` MUST desaparecer del DOM cuando `isPending === false`.
+Durante la ejecución de la mutation (`isPending === true`) y **mientras todavía no llegó texto del
+stream**, la UI MUST mostrar un componente `Spinner` accesible. El `Spinner` MUST tener
+`role="status"` y un texto accesible (`aria-label` o `aria-live` region) que indique que se está
+procesando la consulta. Cuando llega el primer texto, la burbuja de "Procesando" MUST reemplazar el
+`Spinner` por el texto parcial (`§el-texto-streameado-se-muestra-y-el-final-lo-reemplaza`). El botón
+de submit MUST estar deshabilitado mientras `isPending === true` —hasta el evento terminal, no hasta
+el primer texto— para evitar envíos duplicados. El `Spinner` MUST desaparecer del DOM cuando
+`isPending === false`.
 
 El `Spinner` es un átomo puro: recibe props opcionales (`label?: string`) y no tiene
 lógica interna más allá de la presentación.
 
 Además, la burbuja de "Procesando" que `ChatPanel` renderiza en el historial mientras espera
 respuesta MUST usar el átomo `Spinner` existente — los tres puntos animados (`animate-bounce`)
-que hoy renderiza ese bloque MUST NOT seguir shipeándose. En TODO momento MUST existir como
-máximo un único elemento `role="status"` en el DOM durante `isPending === true` — no dos: si el
-`Spinner` se agrega al bloque de "Procesando" del transcript, MUST retirarse del botón de envío
-de `ChatComposer` (donde vive hoy), para no duplicar el rol y romper cualquier consulta que
-espere un único `role="status"` (`getByRole` lanza excepción con más de una coincidencia).
-
+MUST NOT shipearse. En TODO momento MUST existir como
+máximo un único elemento `role="status"` en el DOM durante `isPending === true` — no dos: el
+`Spinner` vive en el bloque de "Procesando" del transcript y no en el botón de envío de
+`ChatComposer`, para no duplicar el rol y romper cualquier consulta que
+espere un único `role="status"` (`getByRole` lanza excepción con más de una coincidencia). El texto
+parcial MUST NOT ser una región `aria-live`: anunciar cada fragmento haría inutilizable un lector de
+pantalla; la respuesta completa se anuncia una vez, al llegar `final`.
+(Previously, `streaming-e-hilo-de-conversacion`: el `Spinner` se mostraba durante todo
+`isPending`, porque la respuesta llegaba entera.)
 (Previamente: el bloque "Procesando" de `ChatPanel` renderizaba tres `<span>` con
 `animate-bounce`, sin relación con el átomo `Spinner`, que solo se usaba dentro del botón de
 envío de `ChatComposer` — dos indicadores de carga distintos y sin invariante de unicidad entre
@@ -358,11 +381,18 @@ ellos.)
 
 #### Scenario: Spinner aparece al enviar la pregunta
 
-- **GIVEN** `ChatPanel` con `useQueryKnowledge` mockeado en estado `isPending=true`
+- **GIVEN** `ChatPanel` con `useQueryKnowledge` mockeado en estado `isPending=true` y `streaming=null`
 - **WHEN** se renderiza el componente
 - **THEN** existe un elemento con `role="status"` en el DOM
 - **AND** el botón de submit está deshabilitado (`disabled` attribute)
-- _Verificación vitest:_ `test_spinner_visible_when_is_pending_true`
+- _Verificación vitest:_ `test_spinner_visible_when_is_pending_true` — test EXISTENTE, **cuerpo modificado** (`streaming=null`)
+
+#### Scenario: con texto parcial el Spinner cede su lugar y el envío sigue deshabilitado
+
+- **GIVEN** `ChatPanel` con `isPending=true` y `streaming.text = "Un acorde es"`
+- **WHEN** se renderiza
+- **THEN** la burbuja muestra `"Un acorde es"`, no hay ningún `role="status"` de carga en ella, el texto no está dentro de una región `aria-live`, y el botón de submit sigue deshabilitado
+- _Verificación vitest:_ `test_partial_text_replaces_the_spinner_and_submit_stays_disabled`
 
 #### Scenario: Spinner desaparece cuando llega la respuesta
 
@@ -374,7 +404,7 @@ ellos.)
 
 #### Scenario: la burbuja de Procesando usa el átomo Spinner, no puntos animados
 
-- **GIVEN** `ChatPanel` con `isPending=true` y una `pendingQuestion`
+- **GIVEN** `ChatPanel` con `isPending=true`, `streaming=null` y una `pendingQuestion`
 - **WHEN** se renderiza el bloque de "Procesando"
 - **THEN** ese bloque contiene el átomo `Spinner` (role="status")
 - **AND** no existe ningún elemento con la clase `animate-bounce` en ese bloque
@@ -382,11 +412,10 @@ ellos.)
 
 #### Scenario: nunca hay más de un role="status" simultáneo mientras isPending
 
-- **GIVEN** `ChatPanel` con `isPending=true` (con o sin `pendingQuestion`)
+- **GIVEN** `ChatPanel` con `isPending=true` (con o sin `pendingQuestion`, con o sin texto parcial)
 - **WHEN** se cuentan los elementos `role="status"` en el DOM
-- **THEN** hay como máximo uno — `ChatComposer` ya no monta su propio `Spinner` en el botón de
-  envío una vez que el transcript lo muestra
-- _Verificación vitest:_ `test_at_most_one_role_status_element_while_pending`
+- **THEN** hay como máximo uno — `ChatComposer` no monta su propio `Spinner` en el botón de envío
+- _Verificación vitest:_ `test_at_most_one_role_status_element_while_pending` — test EXISTENTE, **cuerpo modificado** (parametriza el texto parcial)
 
 ---
 
@@ -1679,28 +1708,6 @@ defaults `mutations: { retry: false }` que vivían en el provider anidado MUST m
 
 ---
 
-### Requirement: answer-feedback-persists-in-memory-only-declared-deviation (agregado por `figma-conversation-domain`)
-
-**Desviación declarada (D6), no un descubrimiento.** El voto de feedback por turno (`up`/`down`)
-MUST permanecer en estado de componente (`Record<string, "up" | "down">` en `ChatPanel`, llaveado
-por el `id` string del turno) para esta slice. `localStorage` MUST NOT usarse (rechazado ya por la
-slice (a)). Persistencia durable del feedback (columna + endpoint) queda explícitamente fuera de
-esta slice y se abre como un change de backend propio.
-
-**Consecuencia conocida y aceptada, no un bug:** al recargar la página con historial cargado del
-servidor, el `answer` de un turno sobrevive pero su voto de feedback vuelve a `null` — una
-inconsistencia real entre respuesta y voto que no existía cuando todo el historial era efímero.
-
-#### Scenario: recargar la página conserva el answer pero pierde el voto de feedback
-
-- GIVEN un turno con un voto `"up"` registrado en `feedback`
-- WHEN la página se recarga y `ChatPanel` vuelve a montar cargando el historial del servidor
-- THEN el `answer` de ese turno sigue visible
-- AND `feedback[turnId]` es `null` (sin voto), no `"up"`
-- _Verificación vitest:_ `test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation`
-
----
-
 ### Requirement: null-answer-turn-renders-retry-affordance (agregado por `figma-conversation-domain`)
 
 Un turno persistido con `answer === null` (el pipeline RAG falló al generar respuesta) MUST
@@ -1731,11 +1738,12 @@ sensitivities: string[] | null}[]` en el orden persistido, y `access_state: "ok"
 sensitivities: string[] | null; available: boolean}[]}`), y `ConversationTurn` como unión
 discriminada por `hidden`: el turno visible (`hidden: false`, `id`, `turn_index`, `question`,
 `answer: string | null`, `confidence: number | null`, `retrieval_agreement: number | null`,
-`sources: QuerySource[]`, `usage`, `created_at`) y el **turno oculto** (`hidden: true`, `id`,
-`turn_index`, `created_at`, y `question`, `answer`, `sources`, `usage`, `confidence` y
-`retrieval_agreement` tipados `null`)
-(`conversation-endpoints §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`).
-Un literal de turno oculto con contenido MUST NOT compilar.
+`sources: QuerySource[]`, `usage`, `created_at` y `feedback: {value: "up" | "down"; comment: string
+| null} | null`) y el **turno oculto** (`hidden: true`, `id`, `turn_index`, `created_at`, y
+`question`, `answer`, `sources`, `usage`, `confidence`, `retrieval_agreement` y `feedback` tipados
+`null`) (`conversation-endpoints §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`,
+`conversation-endpoints §el-turno-visible-expone-su-feedback`).
+Un literal de turno oculto con contenido o con voto MUST NOT compilar.
 `QueryRequest` MUST ganar `conversation_id: string | null`; `QueryResponse` MUST ganar
 `conversation_id: string` y `message_id: string`. MUST NOT omitir `confidence` ni
 `retrieval_agreement` de `ConversationTurn` (el turno persistido emite ambos).
@@ -1746,6 +1754,10 @@ siempre, con `null` para una conversación no agrupada
 Tipar el campo como opcional haría indistinguibles "no agrupada" de "el servidor no lo mandó", y esa
 es exactamente la distinción sobre la que UC-P3 decide si ofrece la acción de quitar.
 
+**`feedback` MUST ser requerido y nullable, por la misma razón**: opcional, "sin voto" y "el servidor
+no lo mandó" serían indistinguibles, y el estado inicial de los pulgares se decide sobre esa
+distinción.
+
 **`scope_entries` MUST ser un arreglo requerido —vacío en modo General—, y `scope_kind` y
 `access_state` MUST ser uniones cerradas, no `string`.** El backend emite el eje siempre
 (`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`).
@@ -1753,6 +1765,7 @@ Declararlo opcional volvería indistinguible "esta conversación es General" de 
 el campo", y la etiqueta de la fila se decide precisamente sobre esa distinción. Y tipar
 `scope_kind` como `string` dejaría pasar cualquier literal: la unión cerrada es lo que hace que el
 `switch` de la etiqueta sea exhaustivo en compilación.
+(Previously, `streaming-e-hilo-de-conversacion`: `ConversationTurn` no tenía `feedback`.)
 (Previously: `Conversation` llevaba `scope_kind: "area" | "general"`, `area_id: string | null` y
 `area_name: string | null` —un único área—; no existían `access_state`, `scope` en el detalle ni la
 forma de turno oculto. Antes de eso, `Conversation` se declaraba con cinco campos —`id`,
@@ -1788,42 +1801,57 @@ forma de turno oculto. Antes de eso, `Conversation` se declaraba con cinco campo
 
 #### Scenario: un turno oculto no expone su contenido al tipo
 
-- GIVEN un literal `ConversationTurn` con `hidden: true` y `answer: "texto"`
+- GIVEN un literal `ConversationTurn` con `hidden: true` y `answer: "texto"`, y otro con `hidden: true` y `feedback: {value: "up", comment: null}`
 - WHEN `tsc --noEmit` corre
-- THEN el `@ts-expect-error hidden turn carries no content` se cumple, y un literal con `hidden: true`
-  y los campos de contenido en `null` compila
+- THEN los dos `@ts-expect-error hidden turn carries no content` se cumplen, y un literal con `hidden: true`
+  y los campos de contenido y `feedback` en `null` compila
 - AND después de discriminar por `hidden === false`, `answer` se tipa `string | null`
 - _Verificación:_ `tsc --noEmit` sobre `types/api.test-types.ts`
 
-#### Scenario: el fixture del contrato transporta el agrupador
+#### Scenario: un turno visible exige feedback y admite null
 
-La mitad de runtime, no redundante con la anterior: `tsc` se borra en compilación, así que sólo un
-`in` ejecutado prueba que el **fixture** dejó de espejar la forma vieja de cuatro campos.
+- GIVEN un literal de turno visible **sin** `feedback` y otro con `feedback: {value: "meh", comment: null}`
+- WHEN `tsc --noEmit` corre
+- THEN los dos `@ts-expect-error` se cumplen, y literales con `feedback: null` y con `{value: "down", comment: "x"}` compilan
+- _Verificación:_ `tsc --noEmit` sobre `types/api.test-types.ts` (`@ts-expect-error visible turn must carry feedback`)
 
-- GIVEN el fixture de `Conversation` de `types/api.test-types.ts`
-- WHEN se inspecciona en runtime
-- THEN `"project_id" in conversation === true`
-- _Verificación vitest:_ `types/api.test.ts`, caso
-  `Conversation carries the personal project grouping id`
+#### Scenario: el fixture del contrato transporta el agrupador y el voto
 
-> **El instrumento de los escenarios de forma es el typecheck, NO vitest.** Sus cláusulas `THEN` afirman la forma de una interfaz de TypeScript, y las interfaces se borran en compilación: un test de vitest no puede leerlas en runtime. Las citas anteriores nombraban tres tests de vitest que nunca existieron — no por un olvido, sino porque no podían hacer el trabajo. Este repo no usa `expectTypeOf` ni `assertType` en ninguna parte. Los requirements SÍ están verificados: `tsc --noEmit` corre en cada pipeline. Si alguna vez hace falta afirmar una forma de tipo desde la suite, eso exige adoptar el testeo de tipos de vitest primero, y esa es una decisión aparte.
+La mitad de runtime, no redundante con las anteriores: `tsc` se borra en compilación, así que sólo
+un `in` ejecutado prueba que el **fixture** espeja la forma vigente.
+
+- GIVEN los fixtures de `Conversation` y de un turno visible de `types/api.test-types.ts`
+- WHEN se inspeccionan en runtime
+- THEN `"project_id" in conversation === true` y `"feedback" in visibleTurn === true`
+- _Verificación vitest:_ `types/api.test.ts`, casos
+  `Conversation carries the personal project grouping id` (EXISTENTE) y
+  `a visible turn carries its feedback`
 
 ### Requirement: e2e-mock-backend-stubs-conversation-routes (agregado por `figma-conversation-domain`)
 
 `tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET **/conversations` (con y sin query
-string), `GET **/conversations/*` y `PATCH **/conversations/*` (además de las rutas ya stubeadas
-`**/query` y `**/collections/*/sources`), devolviendo respuestas fijas consistentes con el contrato de
-`conversation-endpoints`, para que los E2E de `/chat` no dependan de un backend real para el
-historial o el renombrado.
+string), `GET **/conversations/*`, `PATCH **/conversations/*` y
+`PUT **/conversations/*/messages/*/feedback` (además de las rutas ya stubeadas `**/query`,
+`**/query/stream` y `**/collections/*/sources`), devolviendo respuestas fijas consistentes con el
+contrato de `conversation-endpoints` y de `answer-feedback`, para que los E2E de `/chat` no dependan
+de un backend real para el historial, el renombrado o el voto.
+
+`**/query/stream` MUST responder `text/event-stream` con el cuerpo SSE **completo** —`meta`,
+`sources`, al menos un `delta` y un `final` cuyo `data` es exactamente el `QueryResponse` que el stub
+de `**/query` devuelve para el mismo caso—. El stub entrega el cuerpo entero de una vez, así que los
+E2E **no** prueban el render incremental (límite declarado; lo cubre vitest). El detalle de una
+conversación MUST traer `feedback` en cada turno visible y MUST reflejar el último voto que el stub
+de feedback recibió, para que el E2E de "el voto sobrevive a la recarga" pueda pasar.
 
 Ningún stub de conversación MUST llevar un segmento de proyecto en su patrón. Si el mock deja de
-interceptar alguna de las tres, los E2E de `/chat` pasan a pegarle a un backend inexistente y el
-sidebar —o el renombrado— falla en E2E por una razón distinta a la del producto.
+interceptar alguna, los E2E de `/chat` pasan a pegarle a un backend inexistente y el
+sidebar —o el renombrado, o el voto— falla en E2E por una razón distinta a la del producto.
 
-**El patrón `**/conversations/*` MUST NOT solaparse con `**/conversations`.** Con las rutas
-desanidadas los dos patrones comparten prefijo, cosa que no pasaba cuando el detalle vivía bajo
-`/projects/*/`. Un glob demasiado ancho hace que el stub del detalle atienda el listado y devuelva la
-forma equivocada, y el E2E falla con un error de render en vez de con un error de ruteo.
+**El patrón `**/conversations/*` MUST NOT solaparse con `**/conversations` ni con la ruta de
+feedback.** Un glob demasiado ancho hace que el stub del detalle atienda el listado o el voto y
+devuelva la forma equivocada, y el E2E falla con un error de render en vez de con un error de ruteo.
+(Previously, `streaming-e-hilo-de-conversacion`: no se stubeaban `**/query/stream` ni la ruta de
+feedback, y el detalle no traía `feedback`.)
 (Previously: interceptaba `GET **/projects/*/conversations` —la ruta anidada—, y luego
 `GET **/conversations` para el listado pero `GET|PATCH **/projects/*/conversations/*` para el detalle
 y el renombrado, rutas que A3 retira.)
@@ -1852,6 +1880,20 @@ y el renombrado, rutas que A3 retira.)
   nuevo título
 - _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por el spec de renombrado de
   `/chat` que lo usa)
+
+#### Scenario: el mock sirve el stream completo con el mismo final que el JSON
+
+- GIVEN el mock y el fixture de respuesta del analyst
+- WHEN el navegador hace `POST /query/stream`
+- THEN recibe `text/event-stream` con `meta, sources, delta, final` y el `final` es igual al JSON del stub de `/query`
+- _Verificación playwright:_ `mock-backend.ts`, verificado por `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence`
+
+#### Scenario: el voto sobrevive a la recarga en E2E
+
+- GIVEN `/chat/{id}` con un turno respondido
+- WHEN el usuario vota `down`, recarga la página
+- THEN el pulgar `down` sigue marcado
+- _Verificación playwright:_ `feedback_vote_survives_a_reload`
 
 ### Requirement: chat-page-comment-does-not-claim-removed-search-capability (agregado por `figma-conversation-domain`)
 
@@ -3025,3 +3067,267 @@ comportamiento de los corchetes MUST NOT cambiar salvo por la regla de `X` vací
 - **WHEN** se corren sin modificar
 - **THEN** todos pasan (incluido el descarte de un corchete no resuelto)
 - _Verificación vitest:_ `test_unmatched_marker_dropped`, `test_source_url_variant_matched`, `test_spaces_tolerant_marker` — EXISTENTES, sin cambios
+
+---
+
+### Requirement: post-query-en-este-spec-designa-la-request-de-consulta
+
+En los requirements y escenarios vigentes de esta capacidad que nombran `POST /query` o `/query`
+como la request que el chat emite para preguntar (selección, repregunta, abandono del contexto
+emisor, conflicto 409, ausencia de request), ese nombre MUST leerse como **la request de consulta
+del cliente**: `POST /query/stream` cuando el streaming está activo y `POST /query` cuando no. Los
+dos llevan el mismo body y terminan en el mismo `QueryResponse`, así que cada aserción sobre el body,
+sobre la emisión o sobre la ausencia de la request aplica a cualquiera de los dos. Un test que
+intercepta la request de consulta MUST interceptar los dos endpoints, para no volverse vacuo cuando
+el cliente usa el otro.
+
+#### Scenario: un test de "no se emite la request" ve los dos endpoints
+
+- **GIVEN** un `ChatPanel` con el composer deshabilitado por una conversación bloqueada
+- **WHEN** el usuario intenta enviar
+- **THEN** no hay ninguna request ni a `/query` ni a `/query/stream`
+- _Verificación vitest:_ `test_no_query_request_reaches_either_endpoint_when_submit_is_blocked`
+
+---
+
+### Requirement: el-cliente-consume-el-stream-con-timeout-de-inactividad-y-cae-a-json
+
+El lector de stream de `lib/api` MUST: enviar la request con el mismo bearer y el mismo manejo de
+401 que `apiClient`; leer el cuerpo incrementalmente decodificando UTF-8 en modo streaming (un
+carácter multibyte partido entre dos lecturas MUST reconstruirse); separar eventos por línea en
+blanco; ignorar comentarios (`: ping`); y entregar `meta`, `sources`, `delta`, `final` y `error` en
+orden. MUST NOT aplicar un límite de tiempo total: MUST aplicar un **timeout de inactividad** de
+`3 × meta.heartbeat_interval_s`, reiniciado por **cualquier** byte recibido (incluidos los pings).
+MUST aceptar un `AbortSignal`; abortado, MUST dejar de entregar eventos de inmediato.
+
+**Caída a JSON.** Si `POST /query/stream` responde 503 con `type` terminado en `streaming-disabled`,
+el hook MUST reemitir la misma consulta por `POST /query` y MUST recordar la caída por el resto de
+la sesión de la pestaña (las consultas siguientes van directo a `/query`). Con
+`NEXT_PUBLIC_QUERY_STREAMING=false` el cliente MUST usar `/query` sin intentar el stream (respaldo
+para fallas que el servidor no ve, como un proxy que bufferea).
+
+#### Scenario: un carácter multibyte partido entre lecturas se reconstruye
+
+- **GIVEN** un `ReadableStream` falso que parte `"acción 🎵"` en bytes arbitrarios entre lecturas
+- **WHEN** el lector consume el stream
+- **THEN** el `delta` entregado es exactamente `"acción 🎵"`
+- _Verificación vitest:_ `test_stream_reader_reassembles_utf8_split_across_chunks`
+
+#### Scenario: los pings mantienen viva la lectura y el silencio la corta
+
+- **GIVEN** fake timers, `heartbeat_interval_s = 15` y un stream que envía `meta`, pings cada 15 s durante 120 s y luego calla
+- **WHEN** corre el lector
+- **THEN** no hay timeout mientras llegan pings, y 45 s después del último byte la lectura falla con un error de inactividad identificable
+- _Verificación vitest:_ `test_stream_reader_idle_timeout_resets_on_any_byte_including_pings`
+
+#### Scenario: un 503 streaming-disabled cae a /query y se recuerda
+
+- **GIVEN** `/query/stream` responde 503 `…/streaming-disabled` y `/query` responde 200
+- **WHEN** el usuario hace dos preguntas seguidas
+- **THEN** la primera emite `/query/stream` y luego `/query` con el mismo body y se resuelve; la segunda va directo a `/query`
+- _Verificación vitest:_ `test_streaming_disabled_falls_back_to_json_and_is_remembered_for_the_session`
+
+#### Scenario: abortar deja de entregar eventos
+
+- **GIVEN** un stream en vuelo que entregó un `delta`
+- **WHEN** se aborta la señal y luego el stream falso entrega otro `delta` y un `final`
+- **THEN** ninguno de los dos llega al consumidor
+- _Verificación vitest:_ `test_aborted_stream_delivers_no_late_events`
+
+---
+
+### Requirement: el-texto-streameado-se-muestra-y-el-final-lo-reemplaza
+
+Mientras la consulta está en vuelo, `ChatPanel` MUST mostrar en la burbuja de respuesta el texto
+acumulado de los `delta`, con el mismo renderer de respuesta (markdown y citas). Un marcador de cita
+**incompleto** al final del texto (desde el último `[` sin su `]`) MUST retenerse y no mostrarse
+hasta completarse; si lo retenido supera 300 caracteres MUST liberarse como texto. Un markdown
+parcial MAY verse transitoriamente mal formado. Al llegar `final`, el turno MUST renderizarse con el
+`answer` y las `sources` de `final`, reemplazando el texto streameado aunque difiera. Al llegar
+`error`, el texto parcial MUST descartarse y aplicar el manejo de error vigente.
+
+#### Scenario: un marcador de cita a medio llegar no se muestra
+
+- **GIVEN** deltas `"Sí, se configura en el panel [sour"` y luego `"ce: guia.pdf]."`
+- **WHEN** se renderiza después del primer delta y después del segundo
+- **THEN** tras el primero el DOM muestra `"Sí, se configura en el panel"` sin `[sour`; tras el segundo muestra la cita resuelta como chip, sin texto crudo
+- _Verificación vitest:_ `test_a_partial_citation_marker_is_held_back_until_complete`
+
+#### Scenario: un corchete suelto largo se libera como texto
+
+- **GIVEN** un delta con `"[" + 301 caracteres sin "]"`
+- **WHEN** se renderiza
+- **THEN** el texto completo es visible
+- _Verificación vitest:_ `test_an_unclosed_bracket_longer_than_the_limit_is_released`
+
+#### Scenario: final reemplaza al texto streameado
+
+- **GIVEN** deltas que suman `"borrador"` y un `final` con `answer: "respuesta final [source: a.pdf]"`
+- **WHEN** llega `final`
+- **THEN** el turno muestra `"respuesta final"` con su cita y no queda `"borrador"` en el DOM
+- _Verificación vitest:_ `test_final_event_replaces_the_streamed_text`
+
+#### Scenario: un error descarta el parcial
+
+- **GIVEN** deltas mostrados y luego un `error` 503
+- **WHEN** se procesa el `error`
+- **THEN** el texto parcial desaparece y aparece el toast del `detail`
+- _Verificación vitest:_ `test_error_event_discards_the_partial_text`
+
+---
+
+### Requirement: la-canonicalizacion-ocurre-solo-con-el-evento-final
+
+La adopción de `conversation_id` y la canonicalización `?new=1` → `/chat/{id}`
+(`§new-chat-url-is-canonicalized-after-first-answer`) MUST ocurrir sólo al resolver la mutación con
+`final`. Mientras el stream está **vivo**, `meta.conversation_id` MUST NOT adoptarse, anunciarse ni
+usarse para navegar: `router.replace` cruza dos archivos de página, desmonta el panel y mataría el
+stream en vuelo. Única excepción, cuando el stream ya terminó: el corte de una primera pregunta
+después de `meta` (`§un-corte-del-stream-avisa-y-recarga-sin-navegar`).
+
+#### Scenario: meta no canonicaliza y final sí
+
+- **GIVEN** `/chat?new=1` y un stream que entregó `meta` con `conversation_id: "c-9"` y dos `delta`
+- **WHEN** se inspecciona el router antes del terminal, y luego llega `final` con `conversation_id: "c-9"`
+- **THEN** antes del terminal `router.replace` no fue llamado y `onConversationAdopted` no fue invocada; después de `final` la página canonicaliza a `/chat/c-9` exactamente una vez
+- _Verificación vitest (mutación obligatoria):_ `test_canonicalization_happens_only_on_the_final_event`
+
+---
+
+### Requirement: nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo
+
+Toda activación de reinicio por intención de navegación
+(`§la-seleccion-de-una-consulta-nueva-se-reinicia-por-intencion-de-navegacion`) —`+ Nueva consulta`,
+las barras de nueva consulta en proyecto, una tarjeta de inicio, y el sidebar hacia la misma
+conversación en vuelo— MUST abortar el stream en vuelo y reiniciar la mutación, **aunque la URL de
+destino sea la actual**. El desmontaje del panel MUST abortar también. Un evento que llegue después
+de abortar MUST NOT renderizarse, MUST NOT hacer `setState` ni mostrar un toast. Abortar MUST NOT
+producir un toast de error. El servidor sigue y persiste el turno; la invalidación de
+`["conversations"]` hace que aparezca en el sidebar.
+
+#### Scenario: Nueva consulta a mitad del stream no deja tokens viejos en el chat vacío
+
+- **GIVEN** `/chat?new=1` con un stream que ya mostró `"Primera parte"`
+- **WHEN** el usuario activa `+ Nueva consulta` (misma URL) y después el stream falso entrega `"segunda parte"` y un `final`
+- **THEN** el chat queda vacío: no aparece `"Primera parte"` ni `"segunda parte"` ni el turno del `final`, la URL no cambia y no hay toast
+- _Verificación vitest (mutación obligatoria):_ `test_new_query_mid_stream_aborts_and_renders_no_old_tokens`
+
+#### Scenario: desmontar el panel aborta y descarta eventos tardíos
+
+- **GIVEN** un stream en vuelo en `/chat/c-1`
+- **WHEN** el usuario navega a otra pantalla y luego llegan `delta` y `final`
+- **THEN** la señal quedó abortada, no hubo `setState` sobre el panel desmontado (sin advertencia de React) ni toast
+- _Verificación vitest (mutación obligatoria):_ `test_unmount_aborts_the_stream_and_drops_late_events`
+
+---
+
+### Requirement: un-corte-del-stream-avisa-y-recarga-sin-navegar
+
+Si el stream termina sin evento terminal (corte de red —`reader.read()` rechaza a mitad del
+cuerpo— , cierre sin terminal o timeout de inactividad), la UI MUST descartar el texto parcial,
+mostrar un toast que diga que la respuesta se sigue generando, e invalidar `["conversations"]` y el
+detalle de la conversación del turno para recargarlo cuando el servidor lo persista. Lo mismo vale
+para `POST /query` (transporte JSON) cuando vence el límite propio del cliente (`ApiTimeoutError`):
+el servidor sigue y persiste el turno. MUST NOT reintentar la consulta por su cuenta (un reintento
+crea otro turno). Un abort NO es un corte: es silencioso.
+
+MUST NOT navegar, con **una sola excepción**: una **primera** pregunta (`conversation_id: null`)
+cortada **después** de `meta` adopta la conversación que `meta` anunció —la que el servidor sigue
+escribiendo— y canonicaliza a `/chat/{id}` con el mismo mecanismo que el `final` (adopción anunciada
+por el panel, la página navega). No contradice `§la-canonicalizacion-ocurre-solo-con-el-evento-final`,
+que protege un stream **vivo**: acá el stream ya terminó y desmontar no corta nada. Sin esta
+adopción la siguiente pregunta abriría una segunda conversación y partiría el hilo. Un corte
+**antes** de `meta` no nombra conversación: no adopta ni navega. Una repregunta ya está en su
+conversación: no navega.
+
+#### Scenario: un corte invalida y avisa sin navegar ni reintentar
+
+- **GIVEN** `/chat/c-1` y un stream que entrega dos `delta` y se corta
+- **WHEN** el lector reporta el corte
+- **THEN** el parcial desaparece, aparece el toast de "se sigue generando", se invalidan `["conversations"]` y `["conversation", "c-1"]`, `router.replace` no fue llamado y no se emitió otra request de consulta
+- _Verificación vitest:_ `test_stream_cut_invalidates_and_warns_without_navigating_or_retrying`
+
+#### Scenario: una caída de red a mitad del cuerpo es un corte, no un error de conexión
+
+- **GIVEN** `/chat/c-1` y un cuerpo cuyo `reader.read()` rechaza (`TypeError`) después de `meta` y un `delta`
+- **WHEN** el lector real procesa el rechazo
+- **THEN** rechaza con `StreamInterruptedError` (`reason: "network"`, con el rechazo original como `cause` y la conversación de `meta` como `conversationId`), y la UI cumple el contrato del corte: toast de "se sigue generando" (nunca "Intentá de nuevo"), invalidaciones, una sola request
+- _Verificación vitest:_ `test_a_network_drop_mid_body_is_an_interruption_that_keeps_its_cause`, `test_a_network_drop_mid_body_warns_refreshes_and_never_retries`, `test_a_body_failure_caused_by_the_abort_is_still_a_silent_abort`
+
+#### Scenario: el timeout del cliente en `POST /query` se trata como un corte
+
+- **GIVEN** el streaming apagado y `POST /query` que vence `QUERY_TIMEOUT_MS`
+- **WHEN** la mutación rechaza con `ApiTimeoutError`
+- **THEN** aparece el toast de "se sigue generando", se invalidan `["conversations"]` y el detalle de la conversación, y no se emite otra request
+- _Verificación vitest:_ `test_a_json_query_that_times_out_warns_and_refreshes_like_a_cut`
+
+#### Scenario: una primera pregunta cortada después de meta adopta su conversación
+
+- **GIVEN** `/chat?new=1`, una primera pregunta y un stream que entrega `meta` con `conversation_id: "c-9"` y se corta
+- **WHEN** el lector reporta el corte
+- **THEN** se invalida `["conversation", "c-9"]`, el panel adopta `c-9` (la siguiente pregunta es una repregunta de `c-9`) y la página canonicaliza con `router.replace("/chat/c-9")`
+- _Verificación vitest:_ `test_a_cut_after_meta_on_a_new_query_adopts_the_announced_conversation`, `test_a_stream_cut_after_meta_canonicalizes_the_new_query_url`
+
+#### Scenario: un corte antes de meta no navega
+
+- **GIVEN** `/chat?new=1` y un stream que se corta antes de `meta`
+- **WHEN** el lector reporta el corte
+- **THEN** el panel no adopta ninguna conversación y `router.replace` no es llamado
+- _Verificación vitest:_ `test_a_cut_before_meta_on_a_new_query_adopts_nothing`, `test_a_stream_cut_before_meta_does_not_navigate`, `test_a_cut_before_meta_names_no_conversation`
+
+---
+
+### Requirement: un-evento-error-se-maneja-igual-que-el-error-http-equivalente
+
+Un evento `error` del stream MUST rechazar la mutación con el mismo `ApiError` (mismos `status`,
+`type` y `detail`) que produciría la respuesta HTTP equivalente de `POST /query`, de modo que el toast
+de `§api-error-rfc7807-dispara-toast` y el refetch de `§turn-conflict-shows-generic-toast-and-refetches`
+se apliquen sin código específico de stream.
+
+#### Scenario: un error 409 en banda refetchea los turnos
+
+- **GIVEN** `ChatPanel` con una conversación activa y un stream que termina en `error` con `status: 409`
+- **WHEN** se procesa el evento
+- **THEN** aparece un `role="alert"` con el `detail` y se refetchea `GET /conversations/{id}`
+- _Verificación vitest:_ `test_in_band_409_error_event_shows_toast_and_refetches_turns`
+
+---
+
+### Requirement: use-answer-feedback-persiste-el-voto-desde-lib-api
+
+El voto MUST enviarse con un hook `useAnswerFeedback` que vive en `lib/api/` y hace
+`PUT /conversations/{id}/messages/{mid}/feedback` (`answer-feedback`). Su `onSuccess` MUST ser el de
+**nivel hook** y sólo MUST invalidar el detalle de la conversación: MUST NOT depender de callbacks
+pasados a `mutate(vars, {...})` (un segundo `mutate` los descarta) y MUST NOT hacer `setState` ni
+mostrar un toast después del desmontaje. El estado mostrado MUST partir de `turn.feedback` y MAY ser
+optimista por `message_id`, revirtiendo si el `PUT` falla; mientras un `PUT` de ese turno está en
+vuelo, sus controles MUST estar deshabilitados (evita que dos votos lleguen en otro orden).
+`localStorage` MUST NOT usarse para el voto.
+
+#### Scenario: el voto se relee del turno al recargar
+
+- **GIVEN** un turno cargado del servidor con `feedback: {value: "down", comment: "incompleta"}`
+- **WHEN** `ChatPanel` monta
+- **THEN** el pulgar `down` está marcado y el comentario disponible
+- _Verificación vitest:_ `test_reload_restores_the_persisted_vote_from_the_turn`
+
+#### Scenario: un PUT fallido revierte el voto optimista
+
+- **GIVEN** un turno sin voto y un `PUT` que responde 404
+- **WHEN** el usuario marca `up`
+- **THEN** el pulgar vuelve a no marcado y aparece un toast de error
+- _Verificación vitest:_ `test_failed_feedback_put_reverts_the_optimistic_vote`
+
+#### Scenario: un PUT que resuelve después de desmontar no toca estado ni muestra toast
+
+- **GIVEN** un `PUT` en vuelo
+- **WHEN** el panel se desmonta y luego el `PUT` rechaza
+- **THEN** no hay `setState` sobre el componente desmontado ni toast, y la invalidación de caché sí corre
+- _Verificación vitest:_ `test_feedback_resolution_after_unmount_sets_no_state_and_shows_no_toast`
+
+#### Scenario: los controles se deshabilitan mientras el voto viaja
+
+- **GIVEN** un `PUT` de ese turno en vuelo
+- **WHEN** se renderiza el turno
+- **THEN** los pulgares de ese turno están deshabilitados y los de otros turnos no
+- _Verificación vitest:_ `test_vote_controls_are_disabled_while_that_turns_put_is_in_flight`

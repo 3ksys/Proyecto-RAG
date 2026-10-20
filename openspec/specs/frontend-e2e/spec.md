@@ -18,6 +18,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/frontend-e2e/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. Ajustes de archivado: la "Nota de testing" y el punto 1 de la "Nota de reconciliacion" dejan de describir `sources` sólo con `source_url` y `chunk_index`.
+>
+> **Modificado por `streaming-e-hilo-de-conversacion`** (carril Grande, archivado el 2026-10-10). **Modificó 1**: `boundary-arquitectonico-verificado-en-e2e`. **Agregó 1**: `en-e2e-el-backend-de-test-responde-la-consulta-por-json-y-por-stream`.
+> Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/frontend-e2e/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 > Esta tabla registra el estado al cierre de su ciclo (`bloque-6-frontend`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement — y antes que cualquiera de ellos, la **Declaración de estado de la suite E2E**.
 
@@ -399,22 +404,27 @@ y despues de un reload de pagina.
 ### Requirement: boundary-arquitectonico-verificado-en-e2e
 
 Los tests E2E MUST verificar indirectamente que la frontera arquitectonica del design §0 no
-fue rota: el cliente HTTP del browser (TanStack Query hooks + `lib/api/client.ts`) MUST
-enviar el header `Authorization: Bearer <token>` en los requests a `POST /query`. El test
-MUST interceptar el request con `page.route()` o `page.on('request', ...)` de Playwright y
-verificar la presencia del header. MUST NOT verificar el valor del token (es un detalle
+fue rota: el cliente HTTP del browser (TanStack Query hooks + la capa `lib/api`) MUST
+enviar el header `Authorization: Bearer <token>` en la request de consulta —`POST /query/stream`
+con el streaming activo, `POST /query` sin él—. El test
+MUST interceptar **los dos** endpoints con `page.route()` o `page.on('request', ...)` de Playwright,
+MUST aseverar que al menos una request de consulta fue observada (para no ser verde por vacuidad) y
+verificar la presencia del header en ella. MUST NOT verificar el valor del token (es un detalle
 interno del `authStore`), solo que el header existe y tiene el formato `Bearer <algo>`.
 Este requirement NO testea la logica interna del componente — testea el comportamiento
 observable del browser en el flujo completo.
+(Previously: el header se exigía "en los requests a `POST /query`" y el interceptor era
+`page.route('**/query', ...)`, que no ve `/query/stream`.)
 
-#### Scenario: POST /query incluye el header Authorization Bearer en el request del browser
+#### Scenario: la request de consulta incluye el header Authorization Bearer en el browser
 
 - **GIVEN** `auth.loginAs('analyst', 'proj-1')` ejecutado
-- **AND** un interceptor Playwright `page.route('**/query', ...)` que captura los headers del request
+- **AND** interceptores Playwright sobre `**/query` y `**/query/stream` que capturan los headers del request
 - **WHEN** el analyst envia una pregunta en el `ChatComposer`
-- **THEN** el request interceptado tiene el header `Authorization` con valor que empieza por `"Bearer "`
+- **THEN** se observó exactamente una request de consulta
+- **AND** tiene el header `Authorization` con valor que empieza por `"Bearer "`
 - **AND** el valor no es `"Bearer null"` ni `"Bearer undefined"`
-- _Verificacion playwright:_ `post_query_envia_authorization_bearer`
+- _Verificacion playwright:_ `post_query_envia_authorization_bearer` — test EXISTENTE, **cuerpo modificado** (intercepta los dos endpoints y asevera que hubo request)
 
 ---
 
@@ -569,3 +579,21 @@ real de la latencia contra `HANDOFF_WAIT_MS = 400`, que el design declara hipót
 - **WHEN** A cierra sesión desde el menú de usuario
 - **THEN** B termina en `/login`
 - _Verificación playwright:_ `logout_en_una_pestana_cierra_las_demas` (`tests/e2e/session-handoff.spec.ts`)
+
+---
+
+### Requirement: en-e2e-el-backend-de-test-responde-la-consulta-por-json-y-por-stream
+
+Donde un requirement o escenario vigente de esta capacidad dice que "el backend de test responde a
+`POST /query` con X", o intercepta el body de `POST /query`, MUST leerse como la request de consulta
+que el browser emita: el mock MUST servir el mismo `QueryResponse` X como cuerpo JSON en `**/query` y
+como `data` del evento `final` en `**/query/stream`, y una aserción sobre el body MUST aplicarse a la
+request que efectivamente se emitió. Los E2E MUST correr con el streaming activo (la configuración
+por defecto) para ejercer el camino real.
+
+#### Scenario: el flujo del analyst renderiza la respuesta llegada por stream
+
+- **GIVEN** el mock de la configuración por defecto (streaming activo)
+- **WHEN** el analyst pregunta "que es un acorde?"
+- **THEN** la request emitida es `POST /query/stream` y el `ChatPanel` muestra el `answer`, las fuentes y la confianza del fixture
+- _Verificacion playwright:_ `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence` — test EXISTENTE, **cuerpo modificado** (asevera el endpoint emitido)

@@ -11,7 +11,8 @@ account/credits needed).
 
 Method mapping (Anthropic-shaped port → Gemini):
 - ``generate()``     → ``models.generate_content`` → ``response.text``.
-- ``stream()``       → ``models.generate_content_stream`` → yield each chunk.text.
+- ``stream_with_usage()`` → the port default: ``generate()`` emitted as ONE delta
+  (no native streaming here; dev/local keeps working with streaming on).
 - ``generate_tool()``→ Gemini function calling. The Anthropic tool ``input_schema``
   is JSON Schema, passed verbatim to ``FunctionDeclaration.parameters_json_schema``.
   ``tool_choice={"type":"tool","name":X}`` is mapped to function-calling mode=ANY
@@ -28,7 +29,6 @@ Error mapping (fail-explicit, never fail-open):
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -151,35 +151,6 @@ class VertexGeminiAdapter(LLMPort):
                 )
             span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
             return resp.text or ""
-
-    async def stream(
-        self,
-        system: str,
-        messages: list[dict[str, str]],
-        max_tokens: int = 2048,
-    ) -> AsyncIterator[str]:
-        """Stream a text completion chunk by chunk."""
-        with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
-            span.set_attribute("llm.model", self._model)
-            t0 = time.perf_counter()
-            config = types.GenerateContentConfig(
-                system_instruction=system,
-                max_output_tokens=max_tokens,
-            )
-            try:
-                stream = await self._client.aio.models.generate_content_stream(
-                    model=self._model,
-                    contents=self._to_contents(messages),  # type: ignore[arg-type]
-                    config=config,
-                )
-                async for chunk in stream:
-                    if chunk.text:
-                        yield chunk.text
-            except Exception as exc:
-                span.record_exception(exc)
-                raise self._map_error(exc) from exc
-            finally:
-                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
 
     async def generate_tool(
         self,

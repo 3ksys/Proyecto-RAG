@@ -23,6 +23,11 @@
 > El unico escenario que cae de `dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion` es *"el indice de actividad existe con las columnas renombradas"*, y **no se pierde**: lo reemplaza el requirement ADDED `indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal`, que redefine el indice sin eje de agrupamiento. Su verificador viejo (`test_conversations_activity_index_covers_org_owner_project_updated_at`) **no existe**; el vivo es `test_conversations_activity_index_covers_org_owner_updated_at`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/conversation-persistence/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `streaming-e-hilo-de-conversacion`** (carril Grande, archivado el 2026-10-10). **Modificó 3**: `dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion`, `proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion`, `cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`. **Agregó 4**: `las-columnas-de-feedback-son-lo-unico-actualizable-del-turno`, `la-proyeccion-de-detalle-del-turno-incluye-el-feedback`, `la-copia-al-compartir-no-arrastra-votos`, `el-downgrade-de-la-migracion-de-feedback-pierde-los-votos-y-restaura-el-grant`.
+> Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/conversation-persistence/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 ---
 
@@ -198,6 +203,15 @@ un listado no tiene necesidad de producto), `org_id`, ni `question`/`answer`, ni
 de colección. La proyección de detalle MUST exponer el turno —o su marcador oculto— y MUST NOT
 exponer `owner_user_id`, `org_id` ni `source_collection_ids` tampoco.
 
+**Una excepción declarada: `ConversationHistoryTurn`** (`list_history`, streaming-e-hilo-de-conversacion).
+Es la única proyección que MUST llevar `source_collection_ids`: la procedencia de una repregunta es la
+unión de sus citas y la de cada turno del historial que entró a su prompt
+(`§cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`), y esa unión necesita la procedencia
+de cada turno leído. Es una lectura **sólo de servidor**: alimenta el armado del prompt y la unión,
+MUST NOT llegar a ninguna respuesta ni a ningún prompt, y ningún módulo de `api/` MUST nombrarla. La
+excepción se fija en el test en vez de ser un agujero en la guarda: todas las demás proyecciones
+siguen sin poder declarar el campo.
+
 **Por qué el eje de alcance entra, y por qué cada `area_name` se resuelve en la LECTURA.** El
 historial del sidebar y el detalle de proyecto muestran el alcance de **cada fila** (Figma
 `2395:20846`, P7), y la proyección es lo único con qué construirlo. Las entradas salen de
@@ -275,7 +289,7 @@ que copie el nombre al crear la conversación pasa el escenario de arriba idént
 - **THEN** la primera entrada trae `area_name == 'Tecnología y Datos'` y la segunda sigue con `Marketing`
 - **AND** no se ejecutó ninguna escritura sobre `conversations` ni sobre sus entradas
 - _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
-  `test_list_projection_area_name_follows_the_area_rename_without_backfill` — **a crear**
+  `test_list_projection_area_name_follows_the_area_rename_without_backfill`
 
 #### Scenario: el listado resuelve nombres y estado sin una consulta por fila
 
@@ -299,7 +313,8 @@ enumeración de campos exactamente igual que la implementación correcta.
 
 - **GIVEN** todas las dataclasses de proyección del puerto de conversación
 - **WHEN** se enumeran sus campos
-- **THEN** ninguna declara `owner_user_id`, `org_id` ni `source_collection_ids`
+- **THEN** ninguna declara `owner_user_id` ni `org_id`, y ninguna salvo `ConversationHistoryTurn` declara `source_collection_ids`
+- **AND** ningún archivo de `mobeats_kb/api/` nombra `ConversationHistoryTurn`
 - _Verificación pytest:_ `test_conversation_projections_never_expose_owner_user_id_or_org_id`
 
 #### Scenario: las proyecciones son inmutables
@@ -320,6 +335,13 @@ La cláusula del índice se retira de este requirement y pasa a
 `indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal`, porque la clave del
 índice dejó de ser una consecuencia de esta migración: la fija el modelo de historial del MVP1.
 
+El privilegio de `mobeats_app` sobre `conversations` MUST ser `SELECT`, `INSERT`, `UPDATE` y `DELETE`
+de tabla. Sobre `conversation_messages` MUST ser `SELECT`, `INSERT` y `DELETE` de tabla, **sin**
+`UPDATE` de tabla, más `UPDATE` **sólo** sobre las columnas `feedback_value`, `feedback_comment` y
+`feedback_updated_at` (`§las-columnas-de-feedback-son-lo-unico-actualizable-del-turno`).
+
+(Previously, `streaming-e-hilo-de-conversacion`: `mobeats_app` tenía `UPDATE` de tabla sobre las dos
+tablas, y el escenario del grant exigía los cuatro privilegios en las dos.)
 (Previously: el requirement cerraba exigiendo el índice
 `(org_id, owner_user_id, project_id, updated_at DESC)`. Esa tupla es falsa desde la migración
 `a4b5c6d7e8f9`.)
@@ -346,13 +368,15 @@ La cláusula del índice se retira de este requirement y pasa a
 - **THEN** las dos contienen el término sobre `owner_user_id`
 - _Verificación pytest:_ `test_conversation_messages_policy_includes_owner_user_id_term` — test EXISTENTE, sin cambios
 
-#### Scenario: el grant compuesto de las dos tablas incluye DELETE
+#### Scenario: el grant de las dos tablas, con UPDATE acotado a columnas en la hija
 
-- **GIVEN** las migraciones aplicadas
+- **GIVEN** las migraciones aplicadas hasta head
 - **WHEN** se consulta `has_table_privilege('mobeats_app', <tabla>, <privilegio>)` para `SELECT`,
-  `INSERT`, `UPDATE`, `DELETE`
-- **THEN** los cuatro son `true` en las dos tablas
-- _Verificación pytest:_ `test_conversation_select_insert_update_are_granted` — test EXISTENTE, sin cambios
+  `INSERT`, `UPDATE`, `DELETE`, y `has_column_privilege('mobeats_app', 'conversation_messages', <columna>, 'UPDATE')`
+- **THEN** los cuatro son `true` en `conversations`
+- **AND** en `conversation_messages` `SELECT`, `INSERT` y `DELETE` son `true` y `UPDATE` de tabla es `false`
+- **AND** `UPDATE` de columna es `true` exactamente para `feedback_value`, `feedback_comment` y `feedback_updated_at`, y `false` para `answer`, `question`, `sources`, `source_collection_ids`, `turn_index` y `owner_user_id`
+- _Verificación pytest (integración):_ `test_conversation_select_insert_update_are_granted` — test EXISTENTE, **cuerpo modificado** (el `UPDATE` de la hija pasa a ser por columna)
 
 ### Requirement: migracion-a8b9c0d1e2f3-amplia-el-grant-en-un-privilegio-sin-politica-nueva
 
@@ -1062,8 +1086,17 @@ El alcance de una conversación MUST persistirse en `conversation_scope_entries`
 
 Todo turno escrito después de este cambio MUST persistir, en la misma transacción que el turno,
 `conversation_messages.source_collection_ids`: el conjunto ordenado y sin repetidos de las
-colecciones de las que provienen los chunks que cita en `sources`. Un turno sin citas —incluidos el
-rechazo agregado y el turno fallido— MUST persistir `'{}'`. Si algún chunk citado llega sin
+colecciones de las que provienen los chunks que cita en `sources`, **unido** —en una repregunta— a
+la procedencia de cada turno del historial que llegó al prompt del generador
+(`query-answering §el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`; sólo los turnos que
+efectivamente entraron, después del filtro D8, del límite y de omitir las respuestas vacías). El
+modelo puede reformular una respuesta previa: un turno que sólo registrara sus propias citas podría
+guardar contenido de la colección X bajo `{Y}` o bajo `'{}'`, y sobreviviría a la revocación de X y a
+una copia compartida a quien no lee X. Como cada turno del historial era visible para el lector, la
+unión nunca excede su conjunto legible. Una repregunta **sin citas pero con historial** MUST
+persistir la procedencia del historial, nunca `'{}'`. Un turno sin citas y sin historial —una
+primera pregunta sin contexto, el rechazo agregado (estático, no usa historial) y el turno fallido
+(sin respuesta)— MUST persistir `'{}'`. Si algún chunk citado llega sin
 `collection_id`, el turno MUST persistir el **conjunto autorizado entero** de esa pregunta: un
 superconjunto seguro, porque el chunk salió necesariamente de ahí. La semántica de lectura es la de
 `conversation-endpoints §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`:
@@ -1107,6 +1140,24 @@ borrada deja un id que ningún perfil contiene, y el turno queda oculto.
 - **THEN** ninguna contiene el id de la colección `Tecnología/C`
 - _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
   `test_turn_provenance_never_appears_in_an_api_response`
+
+#### Scenario: una repregunta registra sus citas unidas a la procedencia de su historial
+
+- **GIVEN** una repregunta cuyos fragmentos vienen de `C` y un turno de historial con procedencia `{P}`
+- **WHEN** se calcula la procedencia que se escribe en T2
+- **THEN** es `{P, C}`; con cero fragmentos y el mismo historial es `{P}`, nunca `'{}'`; una primera pregunta registra sólo sus citas
+- _Verificación pytest (unit, por el grafo real):_ `test_a_follow_up_stores_its_citations_and_the_provenance_of_its_history`,
+  `test_a_follow_up_without_citations_stores_the_provenance_of_its_history`,
+  `test_a_first_question_stores_only_the_provenance_of_its_citations`
+
+#### Scenario: revocar la colección del historial oculta la repregunta, también en la copia compartida
+
+- **GIVEN** un turno 1 que cita sólo `Tecnología/C` (X) y una repregunta que recupera sólo `Marketing/C` (Y), de un lector con X e Y
+- **WHEN** se lee la procedencia de la repregunta, y después el lector pierde X
+- **THEN** la repregunta tiene `{X, Y}`; el detalle la muestra oculta; `list_history` con `readable = {Y}` no devuelve ningún turno del hilo
+- **AND** compartida a un receptor que sólo lee Y, la copia muestra los dos turnos ocultos
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end`
 
 ### Requirement: la-copia-preserva-la-procedencia-de-cada-turno
 
@@ -1248,3 +1299,105 @@ verificarse bajando a la revisión **explícita** anterior, nunca con `-1`
 - **AND** `alembic upgrade head` vuelve a dejar `[A1:toda]` y General
 - _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
   `test_downgrade_rebuilds_the_single_area_pair_when_every_scope_is_representable`
+
+---
+
+### Requirement: las-columnas-de-feedback-son-lo-unico-actualizable-del-turno
+
+Una migración con `down_revision = "a6b7c8d9e0f1"` MUST agregar a `conversation_messages`:
+
+- `feedback_value text NULL` con `CHECK (feedback_value IN ('up', 'down'))`
+- `feedback_comment text NULL` con `CHECK (char_length(feedback_comment) BETWEEN 1 AND 1000)`
+- `CHECK (feedback_comment IS NULL OR feedback_value = 'down')`
+- `feedback_updated_at timestamptz NULL`
+
+y MUST ejecutar `REVOKE UPDATE ON conversation_messages FROM mobeats_app` seguido de
+`GRANT UPDATE (feedback_value, feedback_comment, feedback_updated_at) ON conversation_messages TO mobeats_app`.
+MUST NOT crear ni alterar ninguna política RLS (la política `FOR ALL` de dos ejes ya cubre el
+`UPDATE`), ni tocar ninguna otra tabla, FK o índice. Los turnos existentes MUST quedar con las tres
+columnas en `NULL` (sin voto).
+
+El adaptador MUST exponer la escritura del voto como un método del puerto que corre dentro de la
+transacción ajena (`§puerto-de-conversacion-corre-dentro-de-transaccion-ajena`) y cuyo `UPDATE` lleva
+en el mismo `WHERE` la identidad (`id`, `conversation_id`), el predicado de visibilidad D8 contra el
+conjunto legible recibido y `answer IS NOT NULL`, devolviendo si afectó una fila
+(`answer-feedback §un-turno-no-votable-responde-404-indistinguible`). MUST NOT ejecutar un `UPDATE`
+sobre `conversations`.
+
+#### Scenario: el rol de la app no puede reescribir la respuesta ni la procedencia de un turno
+
+- **GIVEN** una conexión como `mobeats_app` con el GUC del dueño y un turno propio
+- **WHEN** ejecuta `UPDATE conversation_messages SET answer = 'x' WHERE id = :id`, y luego lo mismo con `source_collection_ids = '{}'`
+- **THEN** las dos fallan con permiso denegado (`42501`) y la fila no cambió
+- **AND** control positivo: `UPDATE … SET feedback_value = 'up' WHERE id = :id` afecta 1 fila
+- _Verificación pytest (integración, como rol `mobeats_app`, mutación obligatoria del GRANT por columna):_ `test_app_role_cannot_update_answer_or_provenance_only_feedback_columns`
+
+#### Scenario: las columnas nacen nulas y con sus CHECK
+
+- **GIVEN** la migración aplicada sobre una base con turnos previos
+- **WHEN** se leen los turnos y se inspecciona `pg_constraint`
+- **THEN** los tres campos son `NULL` en todos los turnos previos, y existen los tres CHECK descriptos
+- _Verificación pytest (integración):_ `test_feedback_migration_adds_nullable_columns_with_checks`
+
+#### Scenario: el UPDATE de feedback lleva identidad, visibilidad y respuesta no nula en un solo WHERE
+
+- **GIVEN** el texto SQL del método de escritura del voto
+- **WHEN** se inspecciona
+- **THEN** su `WHERE` nombra `id`, `conversation_id`, el predicado de visibilidad compartido y `answer IS NOT NULL`, y el statement no toca `conversations`
+- _Verificación pytest (unit):_ `test_set_feedback_sql_carries_identity_visibility_and_non_null_answer`
+
+#### Scenario: el adaptador de feedback no commitea ni setea el GUC
+
+- **GIVEN** el adaptador sobre una conexión espiada
+- **WHEN** se ejecuta el método de escritura del voto
+- **THEN** no hay `commit`, `rollback` ni `set_config`
+- _Verificación pytest:_ `test_conversation_repository_never_commits_or_rollbacks` y `test_conversation_repository_does_not_set_tenant_guc` — tests EXISTENTES, **cobertura ampliada** al método nuevo
+
+---
+
+### Requirement: la-proyeccion-de-detalle-del-turno-incluye-el-feedback
+
+La proyección de detalle de un turno **visible** MUST incluir `feedback`: `{value, comment}` cuando
+hay voto, `None` cuando no lo hay. La de un turno **oculto** MUST traer `feedback = None`, anulado en
+la propia consulta SQL junto con el resto del contenido. `feedback_updated_at` MUST NOT exponerse.
+
+#### Scenario: un turno oculto no expone su voto
+
+- **GIVEN** un turno votado `down` con comentario cuya procedencia el lector ya no puede leer
+- **WHEN** se lee la proyección de detalle
+- **THEN** el turno es un marcador oculto con `feedback is None`, y el comentario no aparece en ninguna columna devuelta por la consulta
+- _Verificación pytest (integración):_ `test_hidden_turn_projection_nulls_feedback_in_sql`
+
+---
+
+### Requirement: la-copia-al-compartir-no-arrastra-votos
+
+El `INSERT … SELECT` que copia los turnos al compartir MUST listar sus columnas explícitamente y MUST
+NOT incluir `feedback_value`, `feedback_comment` ni `feedback_updated_at`: la copia nace sin votos.
+Las demás garantías de la copia (`turn_index` verbatim, procedencia verbatim, `answer` nulo copiado
+como nulo) no cambian.
+
+#### Scenario: la copia nace con las columnas de feedback nulas
+
+- **GIVEN** una conversación con un turno votado `down` con comentario
+- **WHEN** se comparte
+- **THEN** el turno copiado tiene las tres columnas de feedback en `NULL`, y el original las conserva
+- _Verificación pytest (integración):_ `test_shared_copy_insert_does_not_copy_feedback_columns`
+
+---
+
+### Requirement: el-downgrade-de-la-migracion-de-feedback-pierde-los-votos-y-restaura-el-grant
+
+`downgrade()` de la migración de feedback MUST eliminar las tres columnas y sus CHECK y MUST
+restaurar `GRANT UPDATE ON conversation_messages TO mobeats_app` de tabla, dejando el privilegio
+como estaba en `a6b7c8d9e0f1`. **Pérdida declarada:** los votos y comentarios se pierden; MUST NOT
+volcarse a otro lado. La reversibilidad MUST verificarse bajando a la revisión **explícita**
+`a6b7c8d9e0f1` —nunca `-1`— y volviendo a `head`.
+
+#### Scenario: downgrade explícito borra los votos y restaura el UPDATE de tabla
+
+- **GIVEN** la migración aplicada y un turno votado
+- **WHEN** `alembic downgrade a6b7c8d9e0f1` y luego `alembic upgrade head`
+- **THEN** tras el downgrade las columnas no existen y `has_table_privilege('mobeats_app', 'conversation_messages', 'UPDATE')` es `true`
+- **AND** tras volver a head las columnas existen, el turno no tiene voto y el `UPDATE` vuelve a ser sólo por columna
+- _Verificación pytest (integración):_ `test_feedback_migration_downgrade_loses_votes_and_restores_the_table_grant`

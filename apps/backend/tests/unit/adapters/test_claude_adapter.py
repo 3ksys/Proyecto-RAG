@@ -8,6 +8,8 @@ They test the full LLMPort contract for ClaudeAdapter:
     raises LLMResponseError if no tool_use block.
   - Error mapping: RateLimitError/APITimeoutError → LLMUnavailableError;
     generic APIError → LLMResponseError.
+  - stream_with_usage(): native SDK stream, deltas in order, usage of the final
+    message (error mapping and closing: test_anthropic_stream_adapters.py).
 
 The anthropic SDK is mocked via AsyncMock — no real API calls.
 """
@@ -23,7 +25,15 @@ import pytest
 
 # These imports will fail RED until the adapter is created.
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
-from mobeats_kb.ports.llm_port import LLMError, LLMPort, LLMResponseError, LLMUnavailableError
+from mobeats_kb.ports.llm_port import (
+    LLMDelta,
+    LLMError,
+    LLMPort,
+    LLMResponseError,
+    LLMResult,
+    LLMUnavailableError,
+)
+from tests.support.anthropic_stream import FakeRawStream, fake_messages_stream, text_events
 
 # ---------------------------------------------------------------------------
 # Helpers for building fake SDK response objects
@@ -362,85 +372,55 @@ async def test_generate_tool_maps_api_error_to_llm_response_error(adapter_and_mo
 
 
 # ===========================================================================
-# Requirement: stream-yields-tokens-y-mapea-errores (cobertura del metodo stream)
+# Requirement: stream-with-usage-entrega-texto-incremental-y-usage-al-final
 # ===========================================================================
 
 
-class _FakeStreamCtx:
-    """Fake async context manager mimicking client.messages.stream() — yields tokens."""
-
-    def __init__(self, tokens: list[str]) -> None:
-        self._tokens = tokens
-
-    async def __aenter__(self) -> Any:
-        tokens = self._tokens
-
-        async def _text_stream():
-            for token in tokens:
-                yield token
-
-        return SimpleNamespace(text_stream=_text_stream())
-
-    async def __aexit__(self, *args: Any) -> bool:
-        return False
-
-
 @pytest.mark.asyncio
-async def test_stream_yields_tokens_from_text_stream(adapter_and_mock):
-    """stream() reemite los tokens del text_stream del SDK, en orden."""
-    adapter, _ = adapter_and_mock
-    adapter._client.messages.stream = MagicMock(return_value=_FakeStreamCtx(["Hola", " ", "mundo"]))
+async def test_claude_stream_with_usage_yields_deltas_then_result_with_usage(adapter_and_mock):
+    """Native stream: one LLMDelta per SDK text delta, then the LLMResult with the final usage."""
+    adapter, mock_create = adapter_and_mock
+    raw = FakeRawStream(text_events("Hola ", "mundo", input_tokens=120, output_tokens=8))
+    adapter._client.messages.stream = fake_messages_stream(raw)
 
-    tokens = [
-        tok
-        async for tok in adapter.stream(system="sys", messages=[{"role": "user", "content": "q"}])
+    items = [
+        item
+        async for item in adapter.stream_with_usage(
+            system="sys", messages=[{"role": "user", "content": "q"}], temperature=0.2
+        )
     ]
 
-    assert tokens == ["Hola", " ", "mundo"]
+    assert items == [
+        LLMDelta(text="Hola "),
+        LLMDelta(text="mundo"),
+        LLMResult(text="Hola mundo", model="claude-sonnet-4-6", input_tokens=120, output_tokens=8),
+    ]
+    kwargs = adapter._client.messages.stream.call_args.kwargs
+    assert kwargs["model"] == "claude-sonnet-4-6"
+    assert kwargs["messages"] == [{"role": "user", "content": "q"}]
+    assert kwargs["system"] == [
+        {"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}
+    ]
+    assert kwargs["max_tokens"] == 512  # the adapter default
+    assert kwargs["temperature"] == 0.2
+    mock_create.assert_not_called()  # streamed, not a blocking create()
+    assert raw.closed
 
 
 @pytest.mark.asyncio
-async def test_stream_maps_rate_limit_error_to_llm_unavailable(adapter_and_mock):
-    """RateLimitError al abrir el stream se mapea a LLMUnavailableError."""
-    import anthropic
-
+async def test_claude_stream_with_usage_takes_usage_from_the_final_message_delta(
+    adapter_and_mock,
+):
+    """Triangulation: a final message_delta that restates input tokens wins over message_start."""
     adapter, _ = adapter_and_mock
-    adapter._client.messages.stream = MagicMock(
-        side_effect=anthropic.RateLimitError(
-            "rate limit", response=_fake_http_response(429), body=None
-        )
+    raw = FakeRawStream(text_events("ok", input_tokens=10, output_tokens=3, final_input_tokens=300))
+    adapter._client.messages.stream = fake_messages_stream(raw)
+
+    items = [
+        item async for item in adapter.stream_with_usage(system="s", messages=[], max_tokens=64)
+    ]
+
+    assert items[-1] == LLMResult(
+        text="ok", model="claude-sonnet-4-6", input_tokens=300, output_tokens=3
     )
-
-    with pytest.raises(LLMUnavailableError):
-        async for _tok in adapter.stream(system="sys", messages=[]):
-            pass
-
-
-@pytest.mark.asyncio
-async def test_stream_maps_timeout_error_to_llm_unavailable(adapter_and_mock):
-    """APITimeoutError al abrir el stream se mapea a LLMUnavailableError."""
-    import anthropic
-
-    adapter, _ = adapter_and_mock
-    adapter._client.messages.stream = MagicMock(
-        side_effect=anthropic.APITimeoutError(_fake_request())
-    )
-
-    with pytest.raises(LLMUnavailableError):
-        async for _tok in adapter.stream(system="sys", messages=[]):
-            pass
-
-
-@pytest.mark.asyncio
-async def test_stream_maps_api_error_to_llm_response_error(adapter_and_mock):
-    """APIError generico al abrir el stream se mapea a LLMResponseError."""
-    import anthropic
-
-    adapter, _ = adapter_and_mock
-    adapter._client.messages.stream = MagicMock(
-        side_effect=anthropic.APIError("fallo", _fake_request(), body=None)
-    )
-
-    with pytest.raises(LLMResponseError):
-        async for _tok in adapter.stream(system="sys", messages=[]):
-            pass
+    assert adapter._client.messages.stream.call_args.kwargs["max_tokens"] == 64

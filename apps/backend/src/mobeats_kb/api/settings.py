@@ -23,6 +23,8 @@ from typing import Any
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from mobeats_kb.ports.query_tuning_port import QueryTuning
+
 # The TWO spellings Google's own "Verify the ID token" guidance says an `iss`
 # may carry. Order is irrelevant (jose does a membership test), but keep both:
 # dropping either one re-opens RISK-003. See `Settings.oidc_issuers`.
@@ -503,7 +505,7 @@ class Settings(BaseSettings):
     # as the direct Anthropic path, so it reuses the Claude adapter shape via
     # AsyncAnthropicBedrock. Authentication is the AWS credential chain (IRSA on
     # EKS / instance profile / AWS_PROFILE locally) — NO API key. The pod's IAM
-    # role needs bedrock:InvokeModel (+ ...WithResponseStream for stream()).
+    # role needs bedrock:InvokeModel (+ ...WithResponseStream for stream_with_usage()).
     #   BEDROCK_REGION   : AWS region serving the model (e.g. "us-east-1").
     #   BEDROCK_MODEL_ID : Bedrock model id / inference profile. Override per the
     #                      models enabled in your account ("request model access").
@@ -1000,6 +1002,39 @@ class Settings(BaseSettings):
     # graph logic itself never changes, and the frontend needs no action either way
     # (`confidence` never stops being emitted regardless of this flag).
     aggregate_guard_enabled: bool = True
+
+    # --- Tunables of a query turn (streaming-e-hilo-de-conversacion, design D7) --- #
+    # Served to the handlers ONLY through ``QueryTuningPort`` (``get_query_tuning``):
+    # ``EnvQueryTuningProvider`` copies these five once and every request resolves
+    # them through the port, never by reading Settings. Bounds have ONE owner,
+    # ``QueryTuning`` (ports/query_tuning_port.py), and ``_validate_query_tuning``
+    # below runs that same rule at boot, so a bad env var stops the pod instead of
+    # failing every turn. Same operational model as ``aggregate_guard_enabled``:
+    # env var (Helm ConfigMap) + pod restart.
+    #   HISTORY_TURNS            0..10, 0 disables the thread AND the rewrite
+    #   HISTORY_ANSWER_MAX_CHARS 200..8000, per-answer truncation of the thread
+    #   STREAMING_ENABLED        false -> POST /query/stream answers 503 and the
+    #                            client falls back to POST /query (rollback level 1)
+    #   HEARTBEAT_INTERVAL_S     5..20, SSE ": ping" after this much silence (ALB idle 60 s)
+    #   TURN_MAX_DURATION_S      30..120, hard ceiling of a turn on BOTH transports
+    #                            (/query and /query/stream; past it: failed turn, 503)
+    history_turns: int = 3
+    history_answer_max_chars: int = 2000
+    streaming_enabled: bool = True
+    heartbeat_interval_s: float = 15.0
+    turn_max_duration_s: float = 120.0
+
+    @model_validator(mode="after")
+    def _validate_query_tuning(self) -> Settings:
+        """Refuse an out-of-range tunable at boot, with ``QueryTuning``'s own rule."""
+        QueryTuning(
+            history_turns=self.history_turns,
+            history_answer_max_chars=self.history_answer_max_chars,
+            streaming_enabled=self.streaming_enabled,
+            heartbeat_interval_s=self.heartbeat_interval_s,
+            turn_max_duration_s=self.turn_max_duration_s,
+        )
+        return self
 
     @field_validator("identity_database_url")
     @classmethod

@@ -24,6 +24,11 @@
 > **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 1**: `retriever-embeddea-query-y-lanza-busquedas-en-paralelo` (consume el vector del state y MUST NOT embeber; el id se conserva por trazabilidad).
 > Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/hybrid-search-fusion/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
+>
+> **Modificado por `streaming-e-hilo-de-conversacion`** (carril Grande, archivado el 2026-10-10). **Modificó 1**: `retriever-embeddea-query-y-lanza-busquedas-en-paralelo`.
+> Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/hybrid-search-fusion/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 | Campo | Valor |
 |-------|-------|
@@ -79,13 +84,15 @@ El nodo `retriever` MUST leer el vector de la pregunta de `state["query_embeddin
 nodo `embedder`, que corre antes) y MUST NOT llamar `embedding_port.embed`. Con ese vector, MUST
 invocar `RetrievalPort.semantic_search` y `SearchPort.lexical_search` EN PARALELO mediante
 `asyncio.gather` — MUST NOT secuenciar las dos llamadas (RED si se hace `await sem(); await lex()` en
-lugar de `gather`). La búsqueda léxica sigue usando `state["question"]`.
+lugar de `gather`). La búsqueda léxica MUST usar `state["retrieval_question"]` —la misma pregunta que
+embebió el `embedder`— y, si falta, `state["question"]`. Las dos ramas MUST buscar por el mismo texto.
 
 Los filtros de ambas llamadas MUST expresar el **mismo** scope: el `org_id` (de `state["org_id"]`),
 el **conjunto de colecciones** autorizadas. Para `semantic_search`, el `org_id` viaja implicito via
 el GUC seteado por el router y el conjunto de colecciones MUST pasarse explicitamente como
 argumento. Para `lexical_search`, MUST pasarse un `filters` que contenga `org_id` y el conjunto de
-colecciones, y **ninguna clave adicional no documentada**.
+colecciones, y **ninguna clave adicional no documentada**. Ni el texto de búsqueda ni su reescritura
+MUST influir en esos filtros.
 
 **Las dos ramas MUST recibir el MISMO conjunto, leído UNA sola vez.** No "conjuntos equivalentes":
 el mismo valor, resuelto en un solo lugar del nodo y entregado a las dos ramas. Leerlo dos veces
@@ -104,6 +111,9 @@ queda fuera). La funcion de fabrica `make_retriever(embedding, retrieval, search
 retornar una corrutina `async def retriever(state: RAGState) -> dict` que captura los
 ports por closure (el `embedding` se conserva solo para el atributo `rag.embed_model` del span).
 
+(Previously, `streaming-e-hilo-de-conversacion`: "La búsqueda léxica sigue usando
+`state["question"]`" — no existía la pregunta de recuperación.)
+
 (Previously, `query-latency-baseline`: el retriever llamaba `await embedding_port.embed(question)`
 antes del `gather`, en serie con todo lo anterior del grafo.)
 
@@ -116,13 +126,20 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **GIVEN** `EmbeddingPort` mockeado (para detectar llamadas)
 - **AND** `RetrievalPort` mockeado que retorna una lista vacia de `RetrievedChunk`
 - **AND** `SearchPort` mockeado que retorna una lista vacia de dicts
-- **AND** `state` con `question="como configurar autenticacion"`, `query_embedding` = un vector fake de 1024 floats, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
+- **AND** `state` con `question="como configurar autenticacion"`, `retrieval_question="como configurar autenticacion"`, `query_embedding` = un vector fake de 1024 floats, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
 - **WHEN** `await retriever_node(state)`
 - **THEN** `embedding_port.embed` NO fue llamado
 - **AND** `retrieval_port.semantic_search` fue llamado exactamente una vez con el vector del state y ese scope
 - **AND** `search_port.lexical_search` fue llamado exactamente una vez con `filters` conteniendo `org_id="org-a"` y el conjunto `[col-1]`
 - **AND** el resultado contiene las claves `"semantic_hits"` y `"lexical_hits"`
-- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, modificado por `query-latency-baseline` (vector en el state; `embed` no se llama)
+- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, **cuerpo modificado** (state con `retrieval_question`)
+
+#### Scenario: la búsqueda léxica usa la pregunta de recuperación
+
+- **GIVEN** `question = "¿y el segundo?"` y `retrieval_question = "segundo paso del alta de usuario"`
+- **WHEN** `await retriever_node(state)`
+- **THEN** `lexical_search` recibe `query == "segundo paso del alta de usuario"`, y sus `filters` son idénticos a los de un state sin reescritura
+- _Verificacion pytest:_ `test_lexical_search_uses_the_retrieval_question_and_same_filters`
 
 #### Scenario: retriever pasa el mismo scope a las dos busquedas
 

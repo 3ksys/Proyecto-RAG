@@ -9,6 +9,12 @@
  *   - confidence_badge_verde_para_confidence_alto
  *   - admin_ve_control_alta_source  (own describe: the Admin subject, not the analyst)
  *   - post_query_envia_authorization_bearer
+ *   - feedback_vote_survives_a_reload
+ *
+ * streaming-e-hilo-de-conversacion: the E2E run with streaming ON (the default), so
+ * the browser asks through POST /query/stream; the mock serves the whole SSE body at
+ * once, with `final` equal to the JSON `/query` answer. Incremental rendering is NOT
+ * proven here (declared limit) — vitest covers it.
  *
  * Strategy: programmatic login via page.addInitScript (sessionStorage injection)
  * + page.route for backend mock. No real Keycloak required.
@@ -16,7 +22,20 @@
 
 import { test, expect } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
-import { mockQueryEndpoint } from "./fixtures/mock-backend";
+import {
+  mockConversationEndpoints,
+  mockQueryEndpoint,
+  queryStreamBody,
+} from "./fixtures/mock-backend";
+import type { QueryResponse } from "@/types/api";
+
+/** The `final` event's data of a complete SSE body. */
+function finalEventData(sse: string): QueryResponse {
+  const block = sse.split("\n\n").find((frame) => frame.includes("event: final"));
+  if (!block) throw new Error("the stream carried no final event");
+  const data = block.split("\n").find((line) => line.startsWith("data: "));
+  return JSON.parse((data ?? "").slice("data: ".length)) as QueryResponse;
+}
 
 /** The fragment the model saw — rendered as plain text in the sources panel. */
 const FRAGMENT_TEXT =
@@ -70,9 +89,12 @@ test.describe("analyst flow", () => {
 
     // Wait for /query response then verify the answer is rendered
     const queryResponse1 = await queryResponsePromise1;
-    // Req: e2e-flujo-chat-completo-analyst — the mock /query response MUST carry
+    // Req: e2e-flujo-chat-completo-analyst — the mock response MUST carry
     // conversation_id/message_id alongside answer/sources/confidence.
-    const queryBody1 = await queryResponse1.json();
+    // Streaming is on by default: the request emitted is the STREAM, and its `final`
+    // carries the same QueryResponse the JSON endpoint would.
+    expect(new URL(queryResponse1.url()).pathname).toMatch(/\/query\/stream$/);
+    const queryBody1 = finalEventData(await queryResponse1.text());
     expect(queryBody1.conversation_id).toBeTruthy();
     expect(queryBody1.message_id).toBeTruthy();
     await expect(
@@ -155,24 +177,35 @@ test.describe("analyst flow", () => {
   //      replacement asserts, by role and name, on the control the page really mounts.
 
   test("post_query_envia_authorization_bearer", async ({ page }) => {
-    let capturedAuthHeader: string | null = null;
-
-    // Intercept /query and capture the Authorization header
-    await page.route("**/query", async (route, request) => {
-      capturedAuthHeader = request.headers()["authorization"] ?? null;
-
-      // Fulfill with a valid response so the UI doesn't hang
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          answer: "Test answer",
-          sources: [],
-          confidence: 0.5,
-          status: "ok",
-        }),
+    // BOTH query endpoints are intercepted (frontend-e2e
+    // §boundary-arquitectonico-verificado-en-e2e): watching only one would go vacuous
+    // the day the client used the other.
+    const queryRequests: { path: string; authorization: string | null }[] = [];
+    const answer: QueryResponse = {
+      answer: "Test answer",
+      sources: [],
+      confidence: 0.5,
+      status: "ok",
+      usage: null,
+      conversation_id: "conv-bearer",
+      message_id: "msg-bearer",
+      scope_notice: null,
+    };
+    for (const pattern of ["**/query", "**/query/stream"]) {
+      await page.route(pattern, async (route, request) => {
+        if (request.method() !== "POST") return route.continue();
+        queryRequests.push({
+          path: new URL(request.url()).pathname,
+          authorization: request.headers()["authorization"] ?? null,
+        });
+        const isStream = new URL(request.url()).pathname.endsWith("/stream");
+        await route.fulfill({
+          status: 200,
+          contentType: isStream ? "text/event-stream; charset=utf-8" : "application/json",
+          body: isStream ? queryStreamBody(answer) : JSON.stringify(answer),
+        });
       });
-    });
+    }
 
     await page.goto("/chat");
     await expect(page).toHaveURL("/chat", { timeout: 30000 });
@@ -193,10 +226,57 @@ test.describe("analyst flow", () => {
     await expect(page.getByText("Test answer")).toBeVisible({ timeout: 10000 });
 
     // Verify the Authorization header was sent and has Bearer format
+    // Exactly one query request was observed — not green by vacuity.
+    expect(queryRequests).toHaveLength(1);
+    const capturedAuthHeader = queryRequests[0].authorization;
     expect(capturedAuthHeader).not.toBeNull();
     expect(capturedAuthHeader).toMatch(/^Bearer .+/);
     expect(capturedAuthHeader).not.toBe("Bearer null");
     expect(capturedAuthHeader).not.toBe("Bearer undefined");
+  });
+
+  // chat-query §e2e-mock-backend-stubs-conversation-routes, scenario "el voto
+  // sobrevive a la recarga en E2E": the stub persists the PUT and the detail reads it
+  // back, the way the endpoint does.
+  test("feedback_vote_survives_a_reload", async ({ page }) => {
+    await mockConversationEndpoints(page, {
+      conversationId: "conv-vote-001",
+      turns: [
+        {
+          id: "turn-vote-1",
+          hidden: false,
+          feedback: null,
+          turn_index: 0,
+          question: "que es un acorde?",
+          answer: "Un acorde es la combinacion de tres o mas notas",
+          confidence: 0.82,
+          retrieval_agreement: null,
+          sources: [],
+          usage: null,
+          created_at: new Date().toISOString(),
+        },
+      ],
+    });
+
+    await page.goto("/chat/conv-vote-001");
+    const down = page.getByRole("button", { name: "Marcar como no relevante" });
+    await expect(down).toHaveAttribute("aria-pressed", "false", { timeout: 15000 });
+
+    const put = page.waitForResponse(
+      (resp) =>
+        resp.request().method() === "PUT" &&
+        resp.url().includes("/conversations/conv-vote-001/messages/turn-vote-1/feedback"),
+      { timeout: 10000 }
+    );
+    await down.click();
+    expect((await put).status()).toBe(200);
+
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Marcar como no relevante" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+      { timeout: 15000 }
+    );
   });
 
   // Req: e2e-mock-backend-stubs-conversation-routes. On mount, /chat calls

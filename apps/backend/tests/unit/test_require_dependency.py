@@ -2198,6 +2198,9 @@ _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
             ("PATCH", "/conversations/{conversation_id}"),
             ("DELETE", "/conversations/{conversation_id}"),
             ("POST", "/conversations/{conversation_id}/share"),
+            # streaming-e-hilo-de-conversacion D6: the vote on one of your own turns.
+            # Same reason as its siblings -- its body carries a vote, never a scope.
+            ("PUT", "/conversations/{conversation_id}/messages/{message_id}/feedback"),
         ),
         _UNNESTED_CONVERSATION_REASON,
     )
@@ -2210,6 +2213,8 @@ _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
 _REQUIRE_SCOPE_DECLARING_ITS_SCOPE: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/query"),
+        # streaming-e-hilo-de-conversacion: same QueryRequest, same scope in the body.
+        ("POST", "/query/stream"),
     }
 )
 

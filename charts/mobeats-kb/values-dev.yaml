@@ -42,6 +42,21 @@ appConfig:
   # un solo origen (settings.frontend_origin); el frontend local quedaría fuera de CORS contra
   # este api — si hace falta, se extiende a lista separada por comas en el backend.
   frontendOrigin: "https://rag-kb-dev.tekiio.mobeats.io"
+  # streaming-e-hilo-de-conversacion D7 — tunables del turno, EXPLICITOS en dev para
+  # que el rollback sea editar una linea aca (los defaults de values.yaml son los
+  # mismos). Palancas, de menor a mayor:
+  #   streamingEnabled: false -> /query/stream da 503 `streaming-disabled` y el
+  #     cliente vuelve a /query JSON (el kill switch de build del frontend,
+  #     NEXT_PUBLIC_QUERY_STREAMING=false, queda para fallas que el server no ve:
+  #     buffering de un proxy).
+  #   historyTurns: 0 -> sin historial ni reescritura de la repregunta.
+  # heartbeatIntervalS: 15 deja margen 4x contra el idle de 60 s del ALB.
+  # Cualquier cambio = env + restart del pod (get_settings() esta cacheado).
+  historyTurns: 3
+  historyAnswerMaxChars: 2000
+  streamingEnabled: true
+  heartbeatIntervalS: 15
+  turnMaxDurationS: 120
   bedrockRegion: "us-east-1"
   # drive-shared-drive-sync + drive-sync-event-log. `driveSyncEnabled` es LA PALANCA
   # DE ROLLBACK de toda la feature: apaga los DOS disparadores (el cron y el encolado

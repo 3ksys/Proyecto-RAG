@@ -7,7 +7,7 @@ is called ONLY when ``intent == "aggregate"`` — zero cost on every other query
 Port lives in mobeats_kb.ports so rag/ nodes can depend on it WITHOUT importing
 anything from infrastructure. The concrete implementation
 (PostgresSourceFormatReader) lives in infrastructure/persistence/postgres/ and
-is injected by the composition root (api/routers/query.py), built on the
+is injected by the turn orchestrator (api/query_turn.py), built on T1's
 connection AFTER set_tenant_guc.
 
 NO org_id parameter: isolation is the RLS GUC, so a caller cannot address

@@ -222,9 +222,6 @@ class _FakeLLM(LLMPort):
     ) -> dict[str, Any]:
         return {"intent": "query", "filters": {}}
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        yield "A suspended chord replaces the third with a second or a fourth."
-
 
 class _ExplodingLLM(_FakeLLM):
     """Classifies fine and then FAILS TO GENERATE — the hard-failure path.
@@ -1485,6 +1482,10 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
     matters is that PostgreSQL saw ``set_config`` for ``app.current_user_id``
     before it saw any statement naming a conversation table. A read of
     ``conversations`` with the GUCs unset is a read with no person axis at all.
+
+    Body modified for T0/T1/T2 (streaming-e-hilo-de-conversacion D4): the
+    assertion is PER TRANSACTION. The GUC is LOCAL and dies at each COMMIT, so a
+    GUC armed in T0 says nothing about T2's writes.
     """
     engine = client_factory.engine
     statements: list[str] = []
@@ -1494,6 +1495,10 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
         con: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
     ) -> None:
         statements.append(statement)
+
+    @sa_event.listens_for(engine.sync_engine, "begin")
+    def _begin(con: Any) -> None:
+        statements.append(_TXN_MARKER)
 
     try:
         owner = f"auth0|guc-order-{uuid.uuid4()}"
@@ -1511,9 +1516,34 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
         _assert_guc_precedes_conversation_sql(statements)
     finally:
         sa_event.remove(engine.sync_engine, "before_cursor_execute", _spy)
+        sa_event.remove(engine.sync_engine, "begin", _begin)
+
+
+#: Inserted by a ``begin`` listener: splits the captured statements per transaction.
+_TXN_MARKER = "<begin>"
+
+
+def _transactions(statements: list[str]) -> list[list[str]]:
+    groups: list[list[str]] = []
+    for statement in statements:
+        if statement == _TXN_MARKER or not groups:
+            groups.append([])
+        if statement != _TXN_MARKER:
+            groups[-1].append(statement)
+    return groups
 
 
 def _assert_guc_precedes_conversation_sql(statements: list[str]) -> None:
+    """In EVERY transaction that touches a conversation table, the GUC comes first."""
+    touching = [
+        txn for txn in _transactions(statements) if any("conversation" in s.lower() for s in txn)
+    ]
+    assert touching, f"no conversation SQL ran at all: {statements}"
+    for txn in touching:
+        _assert_guc_precedes_conversation_sql_in(txn)
+
+
+def _assert_guc_precedes_conversation_sql_in(statements: list[str]) -> None:
     guc_index = next(
         (i for i, s in enumerate(statements) if "app.current_user_id" in s),
         None,
@@ -1663,6 +1693,10 @@ async def test_updated_at_touch_is_the_last_statement_of_the_query_transaction(
     ) -> None:
         statements.append(statement)
 
+    @sa_event.listens_for(engine.sync_engine, "begin")
+    def _begin(con: Any) -> None:
+        statements.append(_TXN_MARKER)
+
     try:
         second = _post_query(
             client, conversation_id=conversation_id, question="And an added ninth?"
@@ -1670,8 +1704,21 @@ async def test_updated_at_touch_is_the_last_statement_of_the_query_transaction(
         assert second.status_code == 200, second.text
     finally:
         sa_event.remove(engine.sync_engine, "before_cursor_execute", _spy)
+        sa_event.remove(engine.sync_engine, "begin", _begin)
 
-    business = [s for s in statements if _is_business_statement(s)]
+    # Body modified for T0/T1/T2 (streaming-e-hilo-de-conversacion D4): the
+    # recorder is scoped to T2, the WRITE transaction -- the one that INSERTs
+    # the turn. Its last business statement is the touch.
+    t2 = next(
+        (
+            txn
+            for txn in reversed(_transactions(statements))
+            if any("insert into conversation_messages" in s.lower() for s in txn)
+        ),
+        None,
+    )
+    assert t2 is not None, f"no transaction inserted the turn: {statements}"
+    business = [s for s in t2 if _is_business_statement(s)]
     assert business, f"no business statement was captured at all: {statements}"
     last = business[-1]
     assert "update conversations" in last.lower(), (
@@ -1793,10 +1840,17 @@ async def _run_query_turn(
     question: str,
     after_insert: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
-    """Mirrors ``api/routers/query.py``'s PERSISTENCE slice for a
-    PRE-EXISTING conversation: ``find_own`` (no lock) then
-    ``insert_message``, in the SAME transaction — the exact statement pair
-    the design's interleave scenarios are about.
+    """The PERSISTENCE statement pair of a turn on a PRE-EXISTING conversation:
+    ``find_own`` (no lock) then ``insert_message``, here in ONE transaction.
+
+    Production no longer runs them together: ``api/query_turn.py`` reads
+    ``find_own`` in T0 and writes ``insert_message`` in T2, two short
+    transactions with the generation between them. The interleave scenarios
+    still hold, because what they exercise is the INSERT's composite-FK check
+    (its ``FOR KEY SHARE`` lock on the parent) against the delete's gate -- and
+    that check runs at T2's INSERT either way. A delete that commits between T0
+    and T2 is the wider window, covered end to end by
+    ``test_query_stream_conversation_deleted_mid_generation_is_in_band_410``.
 
     ``after_insert``, when given, runs INSIDE the still-open transaction
     right after ``insert_message`` returns — the hook the reverse interleave
@@ -2381,6 +2435,86 @@ async def test_turn_provenance_never_appears_in_an_api_response(client_factory: 
     for label, text in (("POST /query", posted.text), ("detail", detail.text)):
         assert hidden_id not in text, f"{label} leaked the turn's provenance: {text}"
         assert "source_collection_ids" not in text, f"{label} exposes the provenance field"
+
+
+@contextlib.contextmanager
+def _retrieve_only(*folders: tuple[str, str]) -> Iterator[None]:
+    """The REAL semantic search, narrowed to ``folders``: which chunks a question
+    happens to match, pinned so the test decides what each turn cites."""
+    from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
+        PgVectorRetrievalAdapter,
+    )
+
+    real = PgVectorRetrievalAdapter.semantic_search
+    allowed = set(_cols(*folders))
+
+    async def _narrowed(self: Any, query_vector: Any, collection_ids: Any, top_k: int = 10) -> Any:
+        narrowed = tuple(c for c in collection_ids if c in allowed)
+        return await real(self, query_vector, narrowed, top_k)
+
+    with patch.object(PgVectorRetrievalAdapter, "semantic_search", _narrowed):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end(
+    client_factory: Any, app_conn: AsyncConnection, pg_container: PostgresEndpoint
+) -> None:
+    """RISK-001: turn 1 cites X, the follow-up retrieves only Y -> the follow-up is {X, Y}.
+
+    Turn 1's answer travels in the follow-up's prompt, so the follow-up can restate
+    X content. Recorded as {Y} it would survive the revocation of X and a share
+    copy to a reader without X. With the union it is hidden on both reads, and it
+    never reaches a later prompt through ``list_history`` either.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    sharer, recipient = await _seed_share_pair(pg_container.owner_url())
+    x, y = (_TEC, _C), (_MKT, _C)
+    client = client_factory(_grants(sharer, x, y))
+
+    with _retrieve_only(x):
+        first = _post_query(client, entries=[_entry(*x), _entry(*y)])
+    assert first.status_code == 200, first.text
+    assert _urls(first) == {_folder_url(*x)}, "precondition: turn 1 cites X only"
+    conversation_id = first.json()["conversation_id"]
+
+    with _retrieve_only(y):
+        follow_up = _post_query(client, conversation_id=conversation_id)
+    assert follow_up.status_code == 200, follow_up.text
+    assert _urls(follow_up) == {_folder_url(*y)}, "precondition: the follow-up cites Y only"
+    follow_up_id = follow_up.json()["message_id"]
+    assert await _provenance(app_conn, sharer, follow_up_id) == list(_cols(x, y))
+
+    # X revoked for the reader: the follow-up is hidden on read...
+    revoked = client_factory(_grants(sharer, y))
+    detail = revoked.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    by_id = {turn["id"]: turn for turn in detail.json()["turns"]}
+    assert by_id[follow_up_id]["hidden"] is True, "the follow-up restates X: hidden without X"
+
+    # ...and never reaches a later prompt.
+    async with app_conn.begin():
+        await _as_owner(app_conn, sharer)
+        history = await PostgresConversationRepository(app_conn).list_history(
+            conversation_id, 10, readable=_cols(y)
+        )
+    assert history == (), f"no turn of this thread is readable with Y alone: {history}"
+
+    # A share copy to a recipient without X hides it as well.
+    shared = client.post(
+        f"/conversations/{conversation_id}/share",
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+    assert shared.status_code == 201, shared.text
+    copy = client_factory(_grants(recipient, y)).get(
+        f"/conversations/{shared.json()['id']}", headers=_BEARER
+    )
+    assert copy.status_code == 200, copy.text
+    assert [turn["hidden"] for turn in copy.json()["turns"]] == [True, True]
 
 
 # --- 3.3 the initial selection -----------------------------------------------

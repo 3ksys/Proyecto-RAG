@@ -9,11 +9,13 @@ No Docker. All ports are faked via AsyncMock / simple callables.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.llm_stream import scripted_stream
 
 # ---------------------------------------------------------------------------
 # Route function tests
@@ -88,7 +90,8 @@ def test_route_after_guard_unknown_decision_raises_value_error():
 # ---------------------------------------------------------------------------
 
 
-def test_build_graph_returns_compiled_graph():
+@pytest.mark.parametrize("followup", [False, True])
+def test_build_graph_returns_compiled_graph(followup):
     from mobeats_kb.rag.graph import build_graph
 
     llm = AsyncMock()
@@ -96,7 +99,9 @@ def test_build_graph_returns_compiled_graph():
     search = AsyncMock()
     retrieval = AsyncMock()
 
-    graph = build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
+    graph = build_graph(
+        llm=llm, embedding=embedding, search=search, retrieval=retrieval, followup=followup
+    )
     # compiled LangGraph graphs expose .ainvoke
     assert hasattr(graph, "ainvoke")
     assert set(graph.nodes) - {"__start__"} == {
@@ -138,8 +143,8 @@ async def test_build_graph_ainvoke_query_path_returns_answer():
     # generate_tool is called by query_analyzer; branch by tool name
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
     llm.generate = AsyncMock(return_value="answer text")
-    # generate_with_usage is called by the generator node (B8-usage feature)
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer text"))
+    # The generator node consumes stream_with_usage (streaming-e-hilo-de-conversacion).
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer text"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -234,11 +239,11 @@ async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generat
 
     primary = AsyncMock()
     primary.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    primary.generate_with_usage = AsyncMock(return_value=LLMResult(text="PRIMARY"))
+    primary.stream_with_usage = scripted_stream(LLMResult(text="PRIMARY"))
 
     fast = AsyncMock()
     fast.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    fast.generate_with_usage = AsyncMock(return_value=LLMResult(text="FAST"))
+    fast.stream_with_usage = scripted_stream(LLMResult(text="FAST"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -260,8 +265,8 @@ async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generat
     )
 
     assert result["answer"] == "FAST"
-    fast.generate_with_usage.assert_awaited()  # generator used the fast llm
-    primary.generate_with_usage.assert_not_awaited()
+    fast.stream_with_usage.assert_called()  # generator used the fast llm
+    primary.stream_with_usage.assert_not_called()
     fast.generate_tool.assert_awaited()  # analyzer used the fast llm
     primary.generate_tool.assert_not_awaited()
 
@@ -331,6 +336,7 @@ _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 @pytest.mark.asyncio
 async def test_build_graph_aggregate_over_tabular_source_declines():
     """Full graph: intent=aggregate + tabular source -> the decline response shape."""
+    from mobeats_kb.ports.llm_port import LLMResult
     from mobeats_kb.rag.graph import build_graph
 
     chunk = RetrievedChunk(
@@ -345,10 +351,10 @@ async def test_build_graph_aggregate_over_tabular_source_declines():
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
     # Post-apply-review W6: NO node calls llm.generate() — the generator node calls
-    # generate_with_usage() (llm_port.py). Asserting generate.assert_not_called() was
+    # stream_with_usage() (llm_port.py). Asserting generate.assert_not_called() was
     # vacuous: it would pass unconditionally even if the decline path were rewired
     # straight to the generator, because nothing ever calls that method regardless.
-    llm.generate_with_usage = AsyncMock(return_value="should not be called on decline path")
+    llm.stream_with_usage = scripted_stream(LLMResult(text="should not be called on decline path"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -373,7 +379,7 @@ async def test_build_graph_aggregate_over_tabular_source_declines():
     assert result["sources"] == []
     assert result["confidence"] is None
     assert "fila" in result["answer"].lower()
-    llm.generate_with_usage.assert_not_called()
+    llm.stream_with_usage.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -394,7 +400,7 @@ async def test_build_graph_aggregate_over_non_tabular_source_proceeds_to_generat
 
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="generator answer"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -437,7 +443,7 @@ async def test_build_graph_aggregate_guard_disabled_bypasses_guard_entirely():
 
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="generator answer"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -489,8 +495,8 @@ async def test_build_graph_generator_usage_reflects_fast_model():
 
     primary = AsyncMock()
     primary.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    primary.generate_with_usage = AsyncMock(
-        return_value=LLMResult(
+    primary.stream_with_usage = scripted_stream(
+        LLMResult(
             text="SONNET",
             model="us.anthropic.claude-sonnet-4-6",
             input_tokens=999,
@@ -500,8 +506,8 @@ async def test_build_graph_generator_usage_reflects_fast_model():
 
     fast = AsyncMock()
     fast.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    fast.generate_with_usage = AsyncMock(
-        return_value=LLMResult(
+    fast.stream_with_usage = scripted_stream(
+        LLMResult(
             text="FAST",
             model="us.anthropic.claude-haiku-4-5",
             input_tokens=100,
@@ -547,7 +553,7 @@ def _answering_llm(generate_tool):
 
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(side_effect=generate_tool)
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
     return llm
 
 
@@ -830,12 +836,6 @@ async def test_build_graph_generator_runs_once_after_the_join():
     from mobeats_kb.ports.llm_port import LLMResult
     from mobeats_kb.rag.graph import build_graph
 
-    prompts: list[str] = []
-
-    async def _generate_with_usage(*_a, messages, **_k):
-        prompts.append(messages[0]["content"])
-        return LLMResult(text="answer")
-
     async def _generate_tool(*_a, **_k):
         return {"intent": "query", "filters": {}}
 
@@ -858,11 +858,202 @@ async def test_build_graph_generator_runs_once_after_the_join():
         ]
     )
     llm = _answering_llm(_generate_tool)
-    llm.generate_with_usage = AsyncMock(side_effect=_generate_with_usage)
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
     graph = build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
 
     result = await graph.ainvoke(dict(_QUERY_STATE))
+    prompts = [
+        call.kwargs["messages"][0]["content"] for call in llm.stream_with_usage.call_args_list
+    ]
 
     assert result["answer"] == "answer"
     assert len(prompts) == 1
     assert "the reranked chunk text" in prompts[0]
+
+
+# ---------------------------------------------------------------------------
+# streaming-e-hilo-de-conversacion: a follow-up with history runs the analyzer
+# BEFORE the retrieval (the retrieval consumes its rewrite); a first question keeps
+# the two-entry parallel topology and pays no rewrite (rag-graph §build-graph-...,
+# §query-analyzer-y-embedder-corren-concurrentes).
+# ---------------------------------------------------------------------------
+
+_REWRITE = "¿cuál es el segundo paso del alta?"
+
+_FOLLOWUP_STATE = {
+    "question": "¿y el segundo?",
+    "retrieval_question": "¿y el segundo?",
+    "history": [
+        {
+            "question": "¿Cómo es el alta?",
+            "answer": "Tiene tres pasos.",
+            "source_collection_ids": (),
+        }
+    ],
+    "collection_ids": ("p",),
+    "org_id": "o",
+    "top_k": 5,
+}
+
+
+def _entry_and_retrieval_edges(graph) -> set[tuple[str, str]]:
+    return {
+        (e.source, e.target)
+        for e in graph.get_graph().edges
+        if e.target in {"query_analyzer", "retrieval"}
+    }
+
+
+@pytest.mark.asyncio
+async def test_followup_topology_runs_the_analyzer_before_retrieval():
+    """``followup=True``: the analyzer's end precedes the embedding's start, and the
+    embedding receives the rewritten question."""
+    from mobeats_kb.rag.graph import build_graph
+
+    events: list[str] = []
+    embedded: list[str] = []
+    vector_holder = []
+
+    async def _generate_tool(*_a, **_k):
+        events.append("analyzer_start")
+        await asyncio.sleep(0.05)
+        events.append("analyzer_end")
+        return {"intent": "query", "filters": {}, "standalone_question": _REWRITE}
+
+    async def _embed(text):
+        events.append("embed_start")
+        embedded.append(text)
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        followup=True,
+    )
+
+    result = await graph.ainvoke(dict(_FOLLOWUP_STATE))
+
+    assert events == ["analyzer_start", "analyzer_end", "embed_start"]
+    assert embedded == [_REWRITE]
+    assert result["answer"] == "answer"
+    assert _entry_and_retrieval_edges(graph) == {
+        ("__start__", "query_analyzer"),
+        ("query_analyzer", "retrieval"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_first_question_keeps_the_parallel_topology_and_no_rewrite():
+    """``followup=False`` (the default): two entry nodes from START, the embedding
+    starts while the analyzer is still running, and the tool schema carries no
+    ``standalone_question``."""
+    from mobeats_kb.rag.graph import build_graph
+
+    events: list[str] = []
+    vector_holder = []
+    schemas: list[dict] = []
+
+    async def _generate_tool(*_a, tools, **_k):
+        schemas.append(tools[0]["input_schema"]["properties"])
+        events.append("analyzer_start")
+        await asyncio.sleep(0.05)
+        events.append("analyzer_end")
+        return {"intent": "query", "filters": {}}
+
+    async def _embed(_text):
+        events.append("embed_start")
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert events.index("embed_start") < events.index("analyzer_end")
+    assert "standalone_question" not in schemas[0]
+    assert "retrieval_question" not in result
+    assert _entry_and_retrieval_edges(graph) == {
+        ("__start__", "query_analyzer"),
+        ("__start__", "retrieval"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_rewritten_question_survives_the_state_merge_and_feeds_retrieval():
+    """The analyzer's ``retrieval_question`` reaches ``embed`` AND ``lexical_search``
+    through the graph's state merge (an undeclared key would be dropped silently, the
+    ``guard_degraded`` defect); the final ``question`` is still the original."""
+    from mobeats_kb.rag.graph import build_graph
+
+    vector_holder = []
+    embedded: list[str] = []
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}, "standalone_question": _REWRITE}
+
+    async def _embed(text):
+        embedded.append(text)
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        followup=True,
+    )
+
+    result = await graph.ainvoke(dict(_FOLLOWUP_STATE))
+
+    assert embedded == [_REWRITE]
+    assert search.lexical_search.call_args.args[1] == _REWRITE
+    assert result["question"] == "¿y el segundo?"
+    assert result["retrieval_question"] == _REWRITE
+
+
+@pytest.mark.asyncio
+async def test_astream_and_ainvoke_reach_the_same_final_state():
+    """The compiled graph reaches the same final state through ainvoke and through astream.
+
+    The use case consumes ``astream(stream_mode=["custom", "values"])`` (its last
+    ``values`` chunk) while ``ainvoke`` was the historical path: they MUST agree.
+    """
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}}
+
+    def _graph():
+        embedding, retrieval, search, vector = _ports_with_embed(None)
+        embedding.embed = AsyncMock(return_value=vector)
+        llm = _answering_llm(_generate_tool)
+        llm.stream_with_usage = scripted_stream(
+            LLMResult(text="a b", model="m", input_tokens=3, output_tokens=2), deltas=["a ", "b"]
+        )
+        return build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
+
+    invoked = await _graph().ainvoke(dict(_QUERY_STATE))
+    streamed: dict = {}
+    custom: list = []
+    async for mode, chunk in _graph().astream(dict(_QUERY_STATE), stream_mode=["custom", "values"]):
+        if mode == "values":
+            streamed = chunk
+        else:
+            custom.append(chunk)
+
+    assert streamed == invoked
+    assert invoked["answer"] == "a b"
+    assert [event["type"] for event in custom] == ["sources", "delta", "delta"]

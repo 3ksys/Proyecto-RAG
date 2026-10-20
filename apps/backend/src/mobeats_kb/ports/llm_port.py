@@ -14,7 +14,7 @@ importing anything from infrastructure.
 from __future__ import annotations
 
 import abc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +38,17 @@ class LLMResult:
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class LLMDelta:
+    """One incremental text fragment of ``stream_with_usage()``.
+
+    The concatenation of every delta's ``text`` equals the ``text`` of the
+    ``LLMResult`` that closes the stream.
+    """
+
+    text: str
 
 
 class LLMError(Exception):
@@ -74,25 +85,6 @@ class LLMPort(abc.ABC):
         """Generate a text completion."""
         ...
 
-    @abc.abstractmethod
-    def stream(
-        self,
-        system: str,
-        messages: list[dict[str, str]],
-        max_tokens: int = 2048,
-    ) -> AsyncIterator[str]:
-        """Stream a text completion token by token.
-
-        Declarado SIN ``async`` a propósito: las implementaciones son
-        async generators (``async def`` con ``yield``), y un async generator
-        DEVUELVE un ``AsyncIterator`` en lugar de un ``Coroutine`` que lo
-        resuelve. Marcar el método del ABC como ``async`` haría que mypy
-        infiriera ``Coroutine[..., AsyncIterator[str]]`` y rompería el
-        override. Los consumidores usan ``async for x in port.stream(...)``,
-        nunca ``await`` — por lo que el contrato runtime es idéntico.
-        """
-        ...
-
     async def generate_with_usage(
         self,
         system: str,
@@ -121,6 +113,36 @@ class LLMPort(abc.ABC):
         """
         text = await self.generate(system, messages, max_tokens, temperature)
         return LLMResult(text=text)
+
+    async def stream_with_usage(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> AsyncGenerator[LLMDelta | LLMResult, None]:
+        """Stream a completion: zero or more ``LLMDelta`` and, LAST and always, one ``LLMResult``.
+
+        The ``LLMResult`` has the same shape as ``generate_with_usage()`` (text plus
+        usage), and its ``text`` is the concatenation of the deltas. A provider error
+        raises the ``LLMError`` family and no ``LLMResult`` follows it.
+
+        Default implementation (adapters without native streaming, e.g. Ollama and
+        Vertex): ``generate_with_usage()`` emitted as ONE delta followed by the
+        result. It does not improve time-to-first-token, but it honours the
+        contract. Bedrock and Claude override it with the SDK's native stream.
+
+        ``max_tokens=None`` means "the implementation's default". Typed as an
+        ``AsyncGenerator`` (not a bare ``AsyncIterator``) so consumers can close it
+        with ``contextlib.aclosing`` -- which releases the provider stream.
+        """
+        kwargs: dict[str, Any] = {"temperature": temperature}
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        result = await self.generate_with_usage(system=system, messages=messages, **kwargs)
+        if result.text:
+            yield LLMDelta(text=result.text)
+        yield result
 
     @abc.abstractmethod
     async def generate_tool(

@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 from opentelemetry import trace
 
 from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, StaleSearchIndexError
-from mobeats_kb.rag.state import RAGState
+from mobeats_kb.rag.state import RAGState, retrieval_text
 
 _TRACER_NAME = __name__
 _logger = logging.getLogger(__name__)
@@ -74,10 +74,12 @@ def make_retriever(
     """
 
     async def retriever(state: RAGState) -> dict[str, Any]:
-        """Retrieve semantic + lexical hits for ``state["question"]`` in parallel.
+        """Retrieve semantic + lexical hits for the retrieval text in parallel.
 
         The semantic branch uses ``state["query_embedding"]`` (set by the embedder
-        node); the lexical branch uses ``state["question"]``.
+        node from ``retrieval_text(state)``); the lexical branch searches that same
+        text — a follow-up's rewrite, else the question. The filters never depend
+        on it.
 
         Partial update — returns ONLY {"semantic_hits": ..., "lexical_hits": ...}.
         LangGraph merges this dict into the existing graph state without overwriting
@@ -132,7 +134,7 @@ def make_retriever(
                 try:
                     hits: list[dict[str, Any]] = await search.lexical_search(
                         "mobeats-kb-chunks",
-                        state["question"],
+                        retrieval_text(state),
                         size=state["top_k"],
                         filters={
                             "org_id": state["org_id"],

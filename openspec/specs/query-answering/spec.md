@@ -34,6 +34,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/query-answering/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `streaming-e-hilo-de-conversacion`** (carril Grande, archivado el 2026-10-10). **Modificó 2**: `execute-retorna-answer-sources-confidence`, `router-composition-root-set-tenant-guc-antes-de-retrieval`. **Agregó 3**: `el-use-case-expone-un-stream-de-eventos-del-turno`, `el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`, `los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto`.
+> Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/query-answering/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 > Esta tabla registra el estado al cierre de su ciclo (`bloque-5-rag-engine`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement. En particular, la celda *Depende de* nombra `require(Action.READ)`: ese eje se retiró y hoy el endpoint autoriza con `require_scope()` (`api/routers/query.py:245`), como ya dice el texto normativo más abajo.
 
@@ -116,36 +121,46 @@ inyectados. MUST NOT instanciar ningun adaptador concreto (`PgVectorRetrievalAda
 ### Requirement: execute-retorna-answer-sources-confidence
 
 `QueryKnowledgeUseCase.execute(question: str, project_id: str, org_id: str, top_k: int)`
-MUST invocar el grafo compilado con `await graph.ainvoke(state)` donde el `RAGState`
-inicial MUST contener al menos `question`, `project_id`, `org_id` y `top_k`. El metodo
-MUST retornar un `dict` con las claves `answer: str`, `sources: list[dict]` y
-`confidence: float | None`. Cada elemento de `sources` MUST contener al menos
-`source_url: str` y `chunk_index: int` (D-citas). Si el grafo retorna `confidence=None`
-(no hubo hits), el use case MUST propagarlo como `None` sin convertirlo a `0.0`.
+MUST producir su resultado consumiendo `QueryKnowledgeUseCase.stream(...)` hasta el estado final
+(`§el-use-case-expone-un-stream-de-eventos-del-turno`), con un `RAGState` inicial que MUST contener
+al menos `question`, `retrieval_question` (igual a `question` al iniciar), `history`,
+`collection_ids`, `org_id` y `top_k`. El metodo MUST retornar un `dict` con las claves
+`answer: str`, `sources: list[dict]` y `confidence: float | None`. Cada elemento de `sources` MUST
+contener al menos `source_url: str` y `chunk_index: int` (D-citas). Si el grafo retorna
+`confidence=None` (no hubo hits), el use case MUST propagarlo como `None` sin convertirlo a `0.0`.
+`execute` y `stream` MUST devolver el mismo estado final para los mismos ports.
+(Previously: `execute` invocaba el grafo con `await graph.ainvoke(state)` y el estado inicial no
+tenía `history` ni `retrieval_question`.)
 
 #### Scenario: execute con contexto suficiente retorna answer, sources y confidence
 
-- **GIVEN** un grafo mock que resuelve `ainvoke` con
+- **GIVEN** un grafo falso cuyo estado final es
   `{"answer": "resp", "sources": [{"source_url": "s3://b/doc.pdf", "chunk_index": 2}], "confidence": 0.82}`
 - **AND** `QueryKnowledgeUseCase` construido con ports mock
 - **WHEN** `await uc.execute(question="q", project_id="p1", org_id="org1", top_k=5)`
 - **THEN** retorna `{"answer": "resp", "sources": [...], "confidence": 0.82}`
-- _Verificacion pytest:_ `test_query_knowledge_use_case_returns_answer_sources_and_confidence`
+- _Verificacion pytest:_ `test_query_knowledge_use_case_returns_answer_sources_and_confidence` — test EXISTENTE, **cuerpo modificado** (el fake del grafo entrega su estado por el stream, no por `ainvoke`)
 
 #### Scenario: execute propaga confidence None cuando el grafo no tiene hits
 
-- **GIVEN** un grafo mock que resuelve con `{"answer": "No hay informacion...", "sources": [], "confidence": None}`
+- **GIVEN** un grafo falso cuyo estado final es `{"answer": "No hay informacion...", "sources": [], "confidence": None}`
 - **WHEN** `await uc.execute(question="q", project_id="p1", org_id="org1", top_k=5)`
 - **THEN** el resultado contiene `confidence=None` (no `0.0`)
-- _Verificacion pytest:_ `test_query_knowledge_use_case_propagates_none_confidence`
+- _Verificacion pytest:_ `test_query_knowledge_use_case_propagates_none_confidence` — test EXISTENTE, **cuerpo modificado** (mismo motivo)
 
 #### Scenario: execute construye el RAGState inicial con los parametros correctos
 
-- **GIVEN** un grafo mock que captura el estado recibido en `ainvoke`
-- **WHEN** `await uc.execute(question="que es un acorde?", project_id="proj-42", org_id="org-7", top_k=8)`
-- **THEN** el estado pasado al grafo contiene
-  `{"question": "que es un acorde?", "project_id": "proj-42", "org_id": "org-7", "top_k": 8}`
-- _Verificacion pytest:_ `test_execute_builds_rag_state_with_correct_fields`
+- **GIVEN** un grafo falso que captura el estado recibido
+- **WHEN** `await uc.execute(question="que es un acorde?", project_id="proj-42", org_id="org-7", top_k=8)` sin historial
+- **THEN** el estado pasado al grafo contiene `question` y `retrieval_question` iguales a `"que es un acorde?"`, `history == []`, `org_id == "org-7"` y `top_k == 8`
+- _Verificacion pytest:_ `test_execute_builds_rag_state_with_correct_fields` — test EXISTENTE, **cuerpo modificado**
+
+#### Scenario: execute y stream devuelven el mismo estado final
+
+- **GIVEN** los mismos ports falsos deterministas
+- **WHEN** se ejecuta `execute(...)` y, por separado, se consume `stream(...)` hasta `Completed`
+- **THEN** `answer`, `sources`, `confidence` y `usage` son iguales en los dos
+- _Verificacion pytest (unit):_ `test_execute_and_stream_yield_the_same_final_state`
 
 ---
 
@@ -233,9 +248,11 @@ encontro contexto relevante. Los dos casos MUST permanecer distinguibles por `co
 
 ### Requirement: router-composition-root-set-tenant-guc-antes-de-retrieval
 
-El handler `POST /query` en `api/routers/query.py` MUST instanciar los adaptadores por-request
-dentro de la sesión activa y MUST invocar `set_tenant_guc(conn, claims)` ANTES de construir el use
-case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
+Los handlers `POST /query` y `POST /query/stream` MUST componer el turno a través de **un único
+orquestador de turno** (composition root en `api/`), de modo que el chokepoint tenga una sola
+implementación. El orquestador MUST instanciar los adaptadores por-request dentro de la sesión activa
+de cada transacción y MUST invocar `set_tenant_guc(conn, claims)` al comienzo de **cada** transacción,
+ANTES de construir el use case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 
 1. **Autorizar por scope con `require_scope()`** —de las cinco factories vigentes, ninguna otra
    sirve acá: `require()` fail-cierra sin `project_id`, `require_org()`, `require_admin_subject()` y
@@ -255,55 +272,72 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
    forma legal MUST NOT compararse con el persistido ni rechazarse por sus áreas, y lo que la
    dependencia autorice MUST NOT usarse para el retrieval
    (`query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`).
-2. Abrir sesión y transacción (`async with sm() as session: async with session.begin():`).
-3. Obtener la conexión (`conn = await session.connection()`).
-4. Llamar `await set_tenant_guc(conn, claims)`, que arma los **dos** GUCs de RLS vigentes:
+2. Resolver los tunables del turno **una vez** (`§los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto`).
+3. **T0 — leer y autorizar, antes de responder.** Abrir sesión y transacción, obtener la conexión y
+   llamar `await set_tenant_guc(conn, claims)`, que arma los **dos** GUCs de RLS vigentes:
    `app.current_org_id` y `app.current_user_id`. MUST ser exactamente esos dos. El helper MUST NOT
    armar ningún GUC derivado del eje de colecciones del token: ese tercer GUC se retiró en PR2b
    (unidad 2b.4) por decorativo —ninguna política lo leía— y dos guards vigentes fallan si vuelve
    (`test_set_tenant_guc_sets_current_user_id_as_set_local`,
    `tests/unit/test_require_dependency.py`;
    `test_conversation_handlers_set_guc_before_any_conversation_sql`,
-   `tests/unit/test_conversations_endpoint.py:1023`).
-5. Instanciar los adaptadores por-request sobre esa conexión: `PgVectorRetrievalAdapter(conn)`, el
-   lector de formato de fuente (`PostgresSourceFormatReader(conn)`, ya vigente por
-   `tabular-aggregation-guard` D2) y el repositorio de conversación.
-6. Si el body trae `conversation_id`, resolverlo bajo RLS con una lectura barata: invisible o
-   inexistente ⇒ **404** y **nada escrito**, ANTES de gastar retrieval y generación. Ausente ⇒ no se
-   crea nada todavía.
-6b. **Si el body trae `conversation_id`** (paso 4c del docstring de `query.py`, `design.md` D3): leer
-   el alcance **persistido** de la fila con sus entradas y re-autorizarlo con
-   `reauthorize_persisted_scope` contra el `AccessProfile` del mismo request
-   (`query-scope-selection §revocacion-entre-turnos-degrada-y-avisa`), ANTES de gastar retrieval y
-   generación. Sin ninguna parte disponible ⇒ `ScopeRevokedError` → 403 con `type` propio y **nada
-   escrito**; con partes no disponibles ⇒ se continúa con las disponibles y `scope_notice`.
-7. Construir `QueryKnowledgeUseCase(...)` con los ports inyectados, **filtrando el retrieval por el
-   conjunto `collection_ids` autorizado**: el que devolvió el paso 1 para una consulta nueva, o el
-   del paso 6b para una repregunta —**una** variable asignada en las dos ramas—. Conjunto vacío MUST
-   significar **0 chunks**, NUNCA "sin filtro".
-8. `await uc.execute(...)`.
-9. **Escrituras, al final de la transacción y en este orden**: si no había `conversation_id`, crear
-   la conversación con el título derivado de la primera pregunta (D8, sin LLM) **y con el alcance que
-   autorizó el request** —`scope_kind` y, para una selección, sus filas de
-   `conversation_scope_entries` en el orden enviado—, tomado del `AuthorizedScope` del paso 1 y **no
-   re-derivado**; insertar el turno en `conversation_messages` con `turn_index` siguiente,
-   `question`, `answer` (NULL si no se produjo), `confidence`, `retrieval_agreement`, `sources`,
-   `usage` y `source_collection_ids`
+   `tests/unit/test_conversations_endpoint.py:1023`). Instanciar el repositorio de conversación sobre
+   esa conexión. Dentro de T0:
+   - Si el body trae `conversation_id`, resolverlo bajo RLS con una lectura barata: invisible o
+     inexistente ⇒ **404** y **nada escrito**, ANTES de gastar retrieval y generación. Ausente ⇒ no
+     se crea nada todavía.
+   - **Si el body trae `conversation_id`** (`design.md` D3 de `consulta-multi-area-coleccion`): leer
+     el alcance **persistido** de la fila con sus entradas y re-autorizarlo con
+     `reauthorize_persisted_scope` contra el `AccessProfile` del mismo request
+     (`query-scope-selection §revocacion-entre-turnos-degrada-y-avisa`), ANTES de gastar retrieval y
+     generación. Sin ninguna parte disponible ⇒ `ScopeRevokedError` → 403 con `type` propio y **nada
+     escrito**; con partes no disponibles ⇒ se continúa con las disponibles y `scope_notice`.
+   - Leer el historial del hilo (`§el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`).
+   - COMMIT. Toda excepción de T0 MUST traducirse en status HTTP (también en `/query/stream`, donde
+     ocurre antes del 200).
+4. **T1 — recuperar.** Abrir otra transacción, armar el GUC de nuevo con los mismos `claims`, e
+   instanciar sobre esa conexión `PgVectorRetrievalAdapter(conn)` y el lector de formato de fuente
+   (`PostgresSourceFormatReader(conn)`, ya vigente por `tabular-aggregation-guard` D2). Construir
+   `QueryKnowledgeUseCase(...)` con los ports inyectados, **filtrando el retrieval por el conjunto
+   `collection_ids` autorizado**: el que devolvió el paso 1 para una consulta nueva, o el de la
+   re-autorización de T0 para una repregunta —**una** variable asignada en las dos ramas—. Conjunto
+   vacío MUST significar **0 chunks**, NUNCA "sin filtro". Ejecutar el pipeline. En el camino del
+   generador, T1 MUST cerrarse en cuanto las fuentes están determinadas y **antes** de invocar la
+   generación: ninguna conexión del pool MUST quedar retenida mientras el LLM genera. En los caminos
+   sin generación incremental, T1 dura hasta el fin del grafo. Un adaptador de T1 usado después del
+   cierre MUST fallar cerrado y MUST NOT tomar la conexión de otro request.
+5. **T2 — escribir, en una sola transacción y en este orden.** Abrir otra transacción y armar el GUC
+   de nuevo. Si no había `conversation_id`, crear la conversación con el título derivado de la
+   primera pregunta (D8, sin LLM) **y con el alcance que autorizó el request** —`scope_kind` y, para
+   una selección, sus filas de `conversation_scope_entries` en el orden enviado—, tomado del
+   `AuthorizedScope` del paso 1 y **no re-derivado**; insertar el turno en `conversation_messages`
+   con `turn_index` siguiente, `question`, `answer` (NULL si no se produjo), `confidence`,
+   `retrieval_agreement`, `sources`, `usage` y `source_collection_ids`
    (`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`).
-10. `UPDATE conversations SET updated_at = now() WHERE id = :conversation_id` como **último
-    statement** de la transacción: un INSERT en la hija **no** dispara el `BEFORE UPDATE` del padre,
-    así que sin este *touch* explícito el listado no se ordena por actividad (D9). Ubicarlo al final
-    acota la ventana de lock sobre la fila padre.
-11. Retornar `QueryResponse(...)` con `answer`, `sources`, `status`, `usage`, **los dos** campos de
-    confianza (`confidence` **y** `retrieval_agreement`, valor idéntico), `conversation_id`,
-    `message_id` y `scope_notice` (`null` si no hubo degradación).
-(Previously: el paso 1 autorizaba siempre el scope declarado en el body —área concreta o General—,
-también con `conversation_id`; no existía el paso 6b; el paso 7 filtraba siempre por el conjunto del
-paso 1; el paso 9 persistía `scope_kind` y, si era un área, su `area_id`, sin procedencia por turno; y
-la respuesta no traía aviso de degradación. Antes de eso, el paso 1 autorizaba con
-`require(Action.READ)`, había un paso 6 —hoy retirado— que verificaba con `SELECT 1 FROM projects`
-que el `project_id` del body existiera, la secuencia tenía 12 pasos, y el paso 4 nombraba **tres**
-GUCs.)
+6. `UPDATE conversations SET updated_at = now() WHERE id = :conversation_id` como **último
+   statement** de T2: un INSERT en la hija **no** dispara el `BEFORE UPDATE` del padre, así que sin
+   este *touch* explícito el listado no se ordena por actividad (D9). Ubicarlo al final acota la
+   ventana de lock sobre la fila padre. COMMIT.
+7. Sólo después del COMMIT de T2: retornar `QueryResponse(...)` (`/query`) o emitir el evento `final`
+   con ese mismo cuerpo (`/query/stream`), con `answer`, `sources`, `status`, `usage`, **los dos**
+   campos de confianza (`confidence` **y** `retrieval_agreement`, valor idéntico), `conversation_id`,
+   `message_id` y `scope_notice` (`null` si no hubo degradación).
+(Previously: un solo handler `POST /query` hacía todo dentro de **una** transacción: GUC → resolver
+conversación → re-autorizar → retrieval → **generación** → escrituras → touch, con el touch como
+último statement de esa única transacción y sin lectura de historial. Antes de eso, el paso 1
+autorizaba siempre el scope declarado en el body —área concreta o General—, también con
+`conversation_id`; no existía la re-autorización; el filtrado era siempre por el conjunto del paso 1;
+se persistía `scope_kind` y, si era un área, su `area_id`, sin procedencia por turno; y la respuesta
+no traía aviso de degradación. Antes aún, el paso 1 autorizaba con `require(Action.READ)`, había un
+paso que verificaba con `SELECT 1 FROM projects` que el `project_id` del body existiera, la secuencia
+tenía 12 pasos, y el GUC nombraba **tres** variables.)
+
+**Cada transacción re-arma el GUC y ninguna conexión hereda tenant.** El GUC es `SET LOCAL`
+(`set_config(..., true)`) y muere en cada COMMIT; T0, T1 y T2 MUST armarlo con los mismos `claims`
+del mismo JWT verificado. La ventana entre T0 y T2 no introduce una revocación no vista que hoy sí se
+vea: la re-autorización corre una sola vez, igual que antes. Un `DELETE` concurrente de la
+conversación entre T0 y T2 sigue siendo 410 (`conversation-endpoints
+§conversacion-borrada-durante-la-generacion-de-query-responde-410-gone-terminal`).
 
 **El eje de autorización de este endpoint deja de ser un identificador de colección escalar.** El
 request MUST declarar su alcance —General o una selección— y el endpoint MUST NOT tomar ninguna
@@ -312,15 +346,16 @@ escalar del body. Una conversación nacida en `/query` MUST NOT recibir un ident
 inventado: un área completa abarca N carpetas y elegir una sería la **fila mentirosa** que ADR-040
 rechaza.
 
-**Por qué el paso 6 se retira y qué lo reemplaza, sin perder la guarda de costo.** El paso 6 existía
-porque el eje venía del **token** (`claims.project_ids`), que puede nombrar una colección borrada, y
-el fallo se pagaba tarde: la FK compuesta lo rechazaba con 500 **después** de la generación completa
-del LLM. Con `require_scope()` el conjunto se **deriva de la base en cada request**, así que un id
-que no es fila no puede entrar; y un **área declarada que no está en el mapa resuelto** se rechaza
-con **403 en la dependencia**, o sea **antes** de abrir la transacción y por lo tanto antes del
-retrieval y del LLM. En una repregunta la misma propiedad la sostiene el paso 6b, que corre antes del
-retrieval. La propiedad "un alcance inalcanzable no cuesta ni una búsqueda ni un token de
-generación" MUST seguir verificada en las dos ramas, y sus escenarios están abajo.
+**Por qué el paso de existencia de `project_id` se retiró y qué lo reemplaza, sin perder la guarda de
+costo.** Ese paso existía porque el eje venía del **token** (`claims.project_ids`), que puede nombrar
+una colección borrada, y el fallo se pagaba tarde: la FK compuesta lo rechazaba con 500 **después**
+de la generación completa del LLM. Con `require_scope()` el conjunto se **deriva de la base en cada
+request**, así que un id que no es fila no puede entrar; y un **área declarada que no está en el mapa
+resuelto** se rechaza con **403 en la dependencia**, o sea **antes** de abrir la transacción y por lo
+tanto antes del retrieval y del LLM. En una repregunta la misma propiedad la sostiene la
+re-autorización de T0, que corre antes del retrieval. La propiedad "un alcance inalcanzable no cuesta
+ni una búsqueda ni un token de generación" MUST seguir verificada en las dos ramas y en los dos
+endpoints, y sus escenarios están abajo.
 
 **403 y no 404**, preservando la propiedad de no-oráculo que el paso retirado ya argumentaba: una
 respuesta distinguible convertiría al endpoint en un oráculo de existencia sobre áreas y colecciones.
@@ -328,30 +363,35 @@ respuesta distinguible convertiría al endpoint en un oráculo de existencia sob
 **El guardrail de autorización se generaliza, no se debilita.** Todo endpoint protegido MUST usar
 exactamente una de `require()`, `require_org()`, `require_admin_subject()`,
 `require_admin_subject_many()` o `require_scope()` —
-nunca ninguna. Y `require_scope()` deja de tener cero call sites con este endpoint, así que el
-guardrail que hasta hoy no se podía escribir sin ser verde por vacuidad MUST escribirse **en el
-mismo commit**: una ruta protegida por `require_scope()` que no declara scope MUST estar en una
-lista razonada.
+nunca ninguna. Una ruta protegida por `require_scope()` que no declara scope MUST estar en una
+lista razonada; `POST /query` y `POST /query/stream` declaran su alcance en el body y MUST NOT estar
+en ella.
 
-**El turno se persiste en la MISMA transacción que lo produce.** Un endpoint separado dejaría dos
-round trips y la posibilidad de perder el turno en silencio si el segundo falla. Consecuencias que
-MUST cumplirse:
+**El turno se persiste en UNA transacción de escritura (T2), y la respuesta no lo anuncia antes de
+su COMMIT.** Un endpoint separado dejaría dos round trips y la posibilidad de perder el turno en
+silencio si el segundo falla; partir la escritura en dos transacciones tendría el mismo defecto.
+Consecuencias que MUST cumplirse:
 
 - Si el pipeline RAG falla después de que la conversación quedó resuelta, el turno MUST persistirse
   con `answer = NULL` y quedar visible y reintentable en el detalle (Q4). La respuesta HTTP MUST NOT
-  ser un 200 con forma de respuesta exitosa: MUST ser un error en `application/problem+json`.
+  ser un 200 con forma de respuesta exitosa: MUST ser un error en `application/problem+json` (en
+  `/query/stream`, el evento `error` con ese cuerpo, `query-streaming
+  §los-errores-antes-del-200-son-status-http-y-despues-del-200-viajan-en-banda`).
 - Si el turno **no se puede persistir**, la respuesta MUST NOT emitirse como si se hubiera guardado:
-  MUST NOT devolver 200 con `conversation_id`/`message_id`.
+  MUST NOT devolver 200 con `conversation_id`/`message_id` ni emitir `final`.
 - El endpoint MUST seguir siendo de **lectura de contenido** —`require_scope()` sin permiso nombrado
   (D3)— aunque escriba. La frontera de la escritura la impone RLS por `owner_user_id`, no el código
   de aplicación; exigir un permiso de escritura dejaría a un sujeto que sólo puede leer sin poder
   consultar, regresión fijada por el escenario de sujeto de sólo lectura de este mismo requirement.
+- La generación y T2 MUST correr desacopladas de la respuesta HTTP: que el cliente se desconecte
+  MUST NOT impedir que T2 commitee (`query-streaming §una-desconexion-del-cliente-no-pierde-el-turno`).
+  Esto vale también para `/query`, porque comparte el orquestador.
 
 El router MUST obtener `LLMPort`, `EmbeddingPort` y `SearchPort` via `Depends` (singletons
 `lru_cache` análogos a `get_auth_port`). `PgVectorRetrievalAdapter`, el lector de formato de fuente y
-el repositorio de conversación MUST instanciarse por-request (no singleton) porque llevan la conexión
-de la txn activa. El campo `org_id` MUST tomarse de los `claims` JWT (nunca del body) y `owner_user_id`
-MUST tomarse de `claims.sub` (nunca del body).
+el repositorio de conversación MUST instanciarse por-request y por-transacción (no singleton) porque
+llevan la conexión de la transacción activa. El campo `org_id` MUST tomarse de los `claims` JWT (nunca
+del body) y `owner_user_id` MUST tomarse de `claims.sub` (nunca del body).
 
 MUST reemplazar el stub `not_implemented_until_b5` completamente; ese stub MUST NOT existir en el
 handler definitivo.
@@ -371,8 +411,7 @@ conducta que este requirement fija no cambia; cambia el nombre de la columna y d
 - **AND** body JSON contiene `{"answer": "Un acorde es...", "sources": [...], "confidence": 0.78, "retrieval_agreement": 0.78, "status": "ok"}`
 - **AND** además `conversation_id` y `message_id`, los dos UUID en formato string
 - _Verificación pytest:_ `test_post_query_with_analyst_jwt_returns_200_with_answer_sources_confidence`
-  — test EXISTENTE, **cuerpo modificado** (el body declara scope; el nombre se conserva porque la
-  propiedad que asevera no cambió)
+  — test EXISTENTE, sin cambios
 
 #### Scenario: POST /query sin token retorna 401 RFC 7807
 
@@ -389,18 +428,26 @@ conducta que este requirement fija no cambia; cambia el nombre de la columna y d
 - **WHEN** `POST /query` con body valido
 - **THEN** HTTP 200 — consultar no exige un permiso de escritura, y D3 lo conserva aunque el
   endpoint escriba su propio turno
-- _Verificación pytest:_ `test_post_query_with_read_only_subject_returns_200` — **renombrado** desde
-  `test_post_query_with_viewer_role_returns_200`. El spec original pedía explícitamente NO
-  renombrarlo; esa instrucción queda superada por el retiro del enum `Role`, y
-  `api-endpoints` (tabla de tests de este mismo cambio) declara que este delta lo declara.
+- _Verificación pytest:_ `test_post_query_with_read_only_subject_returns_200` — test EXISTENTE, sin cambios
 
 #### Scenario: set_tenant_guc se invoca antes del retrieval cosine
 
 - **GIVEN** un spy/mock de `set_tenant_guc` que registra el orden de llamadas
 - **AND** un spy de `PgVectorRetrievalAdapter.semantic_search`
 - **WHEN** `POST /query` exitoso
-- **THEN** `set_tenant_guc` se llama ANTES que `semantic_search`
-- _Verificación pytest:_ `test_set_tenant_guc_called_before_semantic_search` — test EXISTENTE, sin cambios
+- **THEN** `set_tenant_guc` se llama ANTES que `semantic_search`, en la misma transacción que la búsqueda
+- _Verificación pytest:_ `test_set_tenant_guc_called_before_semantic_search` — test EXISTENTE, **cuerpo modificado** (la aserción de orden se toma dentro de T1)
+
+#### Scenario: cada una de las tres transacciones arma el GUC antes de su primer SQL
+
+Sin este escenario, una implementación que arme el GUC sólo en T0 pasa todos los demás: T1 y T2
+devolverían 0 filas o fallarían el `WITH CHECK`, o —peor— heredarían el GUC de otro request si el
+GUC no fuera LOCAL.
+
+- **GIVEN** un registrador de statements por transacción
+- **WHEN** `POST /query` exitoso con `conversation_id`
+- **THEN** hay tres transacciones y cada una ejecuta exactamente los dos `set_config(..., true)` como sus primeros statements
+- _Verificación pytest (integración):_ `test_each_turn_transaction_arms_the_tenant_guc_first`
 
 #### Scenario: se arman exactamente los dos GUCs vigentes y el tercero retirado no vuelve
 
@@ -410,10 +457,10 @@ conversaciones devolviendo 0 filas con el test verde. La aserción de conteo y d
 lo impide.
 
 - **GIVEN** un spy sobre las sentencias ejecutadas en la conexión del request
-- **WHEN** `set_tenant_guc(conn, claims)` corre en `POST /query` y en las cuatro rutas de conversación
-- **THEN** (control positivo) se ejecutan **exactamente dos** `set_config`, y son `app.current_org_id`
-  y `app.current_user_id`, las dos en la forma `set_config(..., true)` (SET LOCAL) y con el valor
-  como parámetro ligado
+- **WHEN** `set_tenant_guc(conn, claims)` corre en `POST /query` y en las rutas de conversación
+- **THEN** (control positivo) se ejecutan **exactamente dos** `set_config` por invocación, y son
+  `app.current_org_id` y `app.current_user_id`, las dos en la forma `set_config(..., true)` (SET
+  LOCAL) y con el valor como parámetro ligado
 - **AND** (negativo) ninguna de las dos nombra el GUC de colecciones retirado en PR2b
 - _Verificación pytest:_ `test_set_tenant_guc_sets_current_user_id_as_set_local`
   (`tests/unit/test_require_dependency.py`) y
@@ -425,10 +472,17 @@ lo impide.
 
 - **GIVEN** spies de `set_tenant_guc` y de los métodos del repositorio de conversación
 - **WHEN** `POST /query` exitoso, con y sin `conversation_id`
-- **THEN** `set_tenant_guc` se llamó antes del primer método del repositorio en los dos casos
-- _Verificación pytest:_ `test_set_tenant_guc_called_before_any_conversation_sql` — test EXISTENTE, sin cambios
+- **THEN** en cada transacción, `set_tenant_guc` se llamó antes del primer método del repositorio
+- _Verificación pytest:_ `test_set_tenant_guc_called_before_any_conversation_sql` — test EXISTENTE, **cuerpo modificado** (la aserción es por transacción)
 
-#### Scenario: el turno se persiste en la misma transacción y queda legible
+#### Scenario: ninguna conexión del pool queda retenida mientras el LLM genera
+
+- **GIVEN** un LLM falso con compuerta que bloquea la generación y el engine real de testcontainers
+- **WHEN** `POST /query` y luego `POST /query/stream` quedan bloqueados en la compuerta
+- **THEN** mientras están bloqueados, `engine.pool.checkedout() == 0`
+- _Verificación pytest (integración, mutación obligatoria del cierre de T1):_ `test_no_pooled_connection_is_held_during_generation`
+
+#### Scenario: el turno se persiste en la transacción de escritura y queda legible
 
 - **GIVEN** un `POST /query` exitoso que devolvió `conversation_id` y `message_id`
 - **WHEN** se consulta el detalle de esa conversación
@@ -458,6 +512,19 @@ lo impide.
 - _Verificación pytest:_ `test_failed_pipeline_persists_turn_with_null_answer_and_returns_problem_json`
   — test EXISTENTE, sin cambios
 
+#### Scenario: /query pasado el techo del turno responde 503 y persiste el turno fallido
+
+El techo `turn_max_duration_s` (`§los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto`)
+acota el turno en los **dos** transportes: `/query` lo hereda del orquestador compartido, y se
+conserva a propósito (un proveedor colgado retendría un worker). Pasado el techo, el turno es una
+falla del LLM: se persiste fallido y `/query` responde 503 en `application/problem+json`.
+
+- **GIVEN** `turn_max_duration_s` reducido por debajo de su mínimo y un LLM que nunca termina
+- **WHEN** `POST /query` sobre una conversación propia
+- **THEN** la respuesta es 503 `application/problem+json` antes de que venza el timeout del test
+- **AND** el detalle muestra el turno nuevo con `answer: null`
+- _Verificación pytest (integración):_ `test_json_query_past_the_turn_ceiling_is_503_and_persists_a_failed_turn`
+
 #### Scenario: si el turno no se puede persistir, la respuesta no se emite como guardada
 
 - **GIVEN** un repositorio de conversación cuya escritura del turno falla
@@ -467,41 +534,36 @@ lo impide.
 - _Verificación pytest:_ `test_turn_persistence_failure_is_not_reported_as_saved` — test EXISTENTE,
   sin cambios
 
-#### Scenario: el touch de updated_at es el último statement de la transacción
+#### Scenario: el touch de updated_at es el último statement de la transacción de escritura
 
-- **GIVEN** un registrador de los statements ejecutados en la transacción del request
+- **GIVEN** un registrador de los statements ejecutados en T2
 - **WHEN** `POST /query` exitoso
-- **THEN** el último statement de negocio es el `UPDATE conversations SET updated_at = now()` de la
-  conversación afectada
+- **THEN** el último statement de negocio de T2 es el `UPDATE conversations SET updated_at = now()` de
+  la conversación afectada
 - **AND** el listado de conversaciones devuelve esa conversación primero
 - _Verificación pytest:_ `test_updated_at_touch_is_the_last_statement_of_the_query_transaction` —
-  test EXISTENTE, sin cambios
+  test EXISTENTE, **cuerpo modificado** (el registrador acota a T2; el nombre se conserva)
 
 #### Scenario: un área fantasma en una selección inicial se rechaza antes de invocar retrieval o LLM
 
-Reemplaza a `un project_id fantasma se rechaza antes de invocar retrieval o LLM`. Lo que verifica es
-que **un alcance inalcanzable no cuesta ni una búsqueda ni un token de generación**. Hasta este
-cambio se probaba también con `conversation_id`; ahora esa rama ignora el body y su guarda de costo
-es el escenario siguiente.
+Lo que verifica es que **un alcance inalcanzable no cuesta ni una búsqueda ni un token de
+generación**. Con `conversation_id` la guarda de costo es el escenario siguiente.
 
 - **GIVEN** un JWT válido de un sujeto **sin** grants en el área `A`, y un body sin `conversation_id`
   que declara `[A:toda]` (área existente ajena, y también probado con un `area_id` que no es fila de
   `areas`)
-- **AND** un fake `LLMPort` cuyo `generate`/`generate_tool` lanzan `AssertionError` si se invocan
-  (mismo mecanismo que `_AggregateFakeLLM`, `test_query_endpoint.py:266-289`) y un spy sobre
-  `PgVectorRetrievalAdapter.semantic_search`
-- **WHEN** `POST /query` con ese alcance
-- **THEN** HTTP 403 en `application/problem+json`, y ni el LLM ni `semantic_search` fueron invocados
-  (el test no falla por `AssertionError` y el spy queda en `[]`)
+- **AND** un fake `LLMPort` cuyo `generate`/`generate_tool`/`stream_with_usage` lanzan
+  `AssertionError` si se invocan y un spy sobre `PgVectorRetrievalAdapter.semantic_search`
+- **WHEN** `POST /query` con ese alcance, y luego `POST /query/stream` con el mismo
+- **THEN** HTTP 403 en `application/problem+json` en los dos, y ni el LLM ni `semantic_search` fueron invocados
 - **AND** no se escribió ninguna fila en `conversations` ni en `conversation_messages`
 - _Verificación pytest:_ `test_phantom_area_id_rejected_before_retrieval_and_llm` — test EXISTENTE,
-  **cuerpo modificado** (selección en el body; la rama con `conversation_id` se mueve al escenario
-  siguiente)
+  **cuerpo modificado** (se parametriza por endpoint)
 
 #### Scenario: una repregunta sin ninguna parte disponible no cuesta retrieval ni LLM
 
-Guarda de costo de la rama nueva: sin ella, una re-autorización ubicada después del retrieval pasa
-todos los demás escenarios y paga una búsqueda y una generación por cada repregunta rechazada.
+Guarda de costo de la rama de repregunta: sin ella, una re-autorización ubicada después del retrieval
+pasa todos los demás escenarios y paga una búsqueda y una generación por cada repregunta rechazada.
 
 - **GIVEN** una conversación propia con `[A:{C}]` cuyo dueño perdió `(A, C)`
 - **AND** el mismo fake `LLMPort` que lanza `AssertionError` y el spy sobre `semantic_search`
@@ -525,7 +587,7 @@ Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una im
 - **THEN** HTTP 200, con 0 chunks recuperados y el generador declarando falta de contexto
 - **AND** el status NO es 403 ni 500
 - _Verificación pytest:_ `test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks`
-  (`tests/integration/test_query_persists_turn.py:1060`) — test EXISTENTE, **cuerpo modificado**
+  (`tests/integration/test_query_persists_turn.py:1060`) — test EXISTENTE, sin cambios
 
 #### Scenario: un alcance irresoluble es 403, no 422 ni 500
 
@@ -535,7 +597,7 @@ Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una im
   `scope_kind = 'general'` declarando entradas
 - **THEN** las cuatro respuestas son HTTP 403 en `application/problem+json`
 - **AND** en ninguna se invocó el retrieval ni el LLM
-- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1158`) — test EXISTENTE, **cuerpo modificado**
+- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1158`) — test EXISTENTE, sin cambios
 
 #### Scenario: la conversación creada persiste el alcance que autorizó el request
 
@@ -548,20 +610,15 @@ suite: las dos mitades son observables por separado y ningún test las compara.
 - **AND** repetido con `scope_kind = 'general'`, la fila queda General y sin entradas
 - **AND** en los dos casos ninguna fila guarda un identificador de colección — el endpoint no inventa
   una carpeta
-- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1243`) — test EXISTENTE, **cuerpo modificado**
+- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1243`) — test EXISTENTE, sin cambios
 
 #### Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
 
-Este escenario existe porque hasta este commit el guardrail **no se podía escribir**:
-`require_scope()` tenía cero call sites, así que recorrería un conjunto vacío y pasaría sin poder
-fallar — la clase de test que este repo ya midió tres veces. `POST /query` es su primer call site,
-así que MUST escribirse en el mismo commit.
-
 - **GIVEN** las rutas protegidas por `require_scope()` después de este cambio
 - **WHEN** corre el guardrail
-- **THEN** recorre un conjunto **no vacío** (al menos `POST /query`)
+- **THEN** recorre un conjunto **no vacío** (al menos `POST /query` y `POST /query/stream`)
 - **AND** cada una declara su scope en el request o está en una lista razonada de excepciones
-- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` (`tests/unit/test_require_dependency.py`) — test EXISTENTE
+- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` (`tests/unit/test_require_dependency.py`) — test EXISTENTE, **inventario ampliado**
 
 #### Scenario: el guardrail de require() sigue verde sin modificarse
 
@@ -839,3 +896,147 @@ Este requirement no redefine ese gate.
   `test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read`,
   `test_shared_conversation_hides_turns_after_recipient_level_change` — tests EXISTENTES, sin cambios
   (la columna `sources` ya se anula entera)
+
+---
+
+### Requirement: el-use-case-expone-un-stream-de-eventos-del-turno
+
+`QueryKnowledgeUseCase.stream(...)` MUST ser un iterador asíncrono que produce, en orden:
+`Sources(sources)` a lo sumo una vez y sólo en el camino del generador, cero o más `Delta(text)`, y
+exactamente un `Completed(state)` final con el mismo estado que devolvería `execute`. Los caminos
+`aggregate_decline` y validator MUST producir sólo `Completed`. Una excepción del pipeline MUST
+propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin importar
+`mobeats_kb.infrastructure`.
+
+#### Scenario: el camino del generador produce Sources, Deltas y Completed
+
+- **GIVEN** un LLM falso que emite dos deltas
+- **WHEN** se consume `uc.stream(...)`
+- **THEN** los tipos son `Sources, Delta, Delta, Completed` y la concatenación de deltas es el `answer` del estado final
+- _Verificación pytest (unit):_ `test_use_case_stream_yields_sources_then_deltas_then_completed`
+
+#### Scenario: un rechazo por agregación produce sólo Completed
+
+- **GIVEN** un grafo que resuelve por `aggregate_decline`
+- **WHEN** se consume `uc.stream(...)`
+- **THEN** el único evento es `Completed` con `sources == []` y `confidence is None`
+- _Verificación pytest (unit):_ `test_use_case_stream_aggregate_decline_yields_only_completed`
+
+---
+
+### Requirement: el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos
+
+En una repregunta, el orquestador MUST leer en T0 los últimos `history_turns` turnos **visibles**
+para el lector (default 3), ordenados por `turn_index` ascendente, aplicando en la **misma** consulta
+SQL: pertenencia a la conversación, `answer IS NOT NULL` y el predicado único de visibilidad de D8
+contra `readable = authorized.profile.collection_ids` (el conjunto legible del perfil, **no** el
+conjunto de retrieval de la conversación) —
+`conversation-endpoints §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`. El
+filtro MUST aplicarse **antes** del límite: son los últimos N **visibles**, no los últimos N filtrados.
+Un turno oculto para el lector o fallido MUST NOT llegar a la reescritura ni al prompt del generador.
+
+Cada respuesta del historial MUST truncarse a `history_answer_max_chars` caracteres (default 2000) y
+MUST llevar los marcadores de cita `[source: …]` eliminados antes de entrar a cualquier prompt. Un
+turno cuya respuesta queda **vacía o sólo con espacios** después de eso MUST omitirse: entraría como un
+mensaje `assistant` vacío, que Anthropic y Bedrock rechazan, y como el turno sigue en el hilo, cada
+repregunta posterior fallaría igual. Cada turno del historial MUST llevar su procedencia persistida
+(`source_collection_ids`), que el generador suma a la del turno nuevo
+(`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`); un turno
+omitido no llegó al prompt y su procedencia MUST NOT sumarse. Ningún prompt MUST llevar esa
+procedencia.
+`history_turns = 0` MUST significar sin historial, sin reescritura y topología paralela. Una consulta
+nueva (sin `conversation_id`) MUST NOT leer historial.
+
+#### Scenario: un turno oculto por D8 nunca llega al prompt de reescritura ni al del generador
+
+- **GIVEN** una conversación propia con tres turnos; el del medio cita `Marketing/C` y el lector perdió `(Marketing, C)`; su respuesta contiene el literal `SECRETO-MKT`
+- **AND** un LLM falso que captura todo `system` y `messages` que recibe
+- **WHEN** el dueño hace una repregunta
+- **THEN** `SECRETO-MKT` no aparece en ninguna llamada al LLM (analyzer ni generador), y los dos turnos visibles sí
+- _Verificación pytest (integración, frontera de seguridad, mutación obligatoria del predicado D8 en `list_history`):_ `test_a_d8_hidden_turn_never_reaches_the_rewrite_or_generator_prompt`
+
+#### Scenario: los últimos N son los últimos visibles, no los últimos filtrados
+
+- **GIVEN** cinco turnos con `turn_index` 0..4, donde 3 y 4 están ocultos, y `history_turns = 2`
+- **WHEN** se lee el historial
+- **THEN** vienen los turnos 1 y 2, en ese orden
+- _Verificación pytest (integración):_ `test_history_limit_applies_after_the_visibility_filter`
+
+#### Scenario: un turno fallido y una procedencia NULL no entran al historial
+
+- **GIVEN** un turno con `answer = NULL` y otro con `source_collection_ids IS NULL`
+- **WHEN** se lee el historial
+- **THEN** ninguno de los dos está
+- _Verificación pytest (integración, mutación obligatoria de `answer IS NOT NULL`):_ `test_history_skips_failed_and_null_provenance_turns`
+
+#### Scenario: el historial de otra conversación nunca se lee
+
+- **GIVEN** dos conversaciones propias y una del dueño B
+- **WHEN** se lee el historial de la conversación propia C1
+- **THEN** sólo vienen turnos de C1; los de C2 y los de B no aparecen
+- _Verificación pytest (integración, como rol `mobeats_app`):_ `test_history_is_scoped_to_the_conversation_and_owner`
+
+#### Scenario: respuestas truncadas y sin marcadores de cita
+
+- **GIVEN** un turno previo con una respuesta de 5000 caracteres que contiene `[source: a.pdf]`
+- **WHEN** se arma el historial con el default
+- **THEN** la respuesta entra al prompt con a lo sumo 2000 caracteres y sin el literal `[source: `
+- _Verificación pytest (unit):_ `test_history_answers_are_truncated_and_stripped_of_citation_markers`
+
+#### Scenario: una respuesta vacía tras quitar las citas no entra al historial
+
+- **GIVEN** tres turnos previos: uno cuya respuesta es sólo `[source: a.pdf] [source: b.pdf]`, otro sólo espacios, y un tercero `Tres pasos [source: c.pdf]` con procedencia `{Y}`
+- **WHEN** se arma el historial
+- **THEN** contiene sólo el tercero, con respuesta `Tres pasos` y procedencia `{Y}`
+- _Verificación pytest (unit):_ `test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations`
+
+#### Scenario: cada turno del historial lleva su procedencia y ningún prompt la contiene
+
+- **GIVEN** turnos previos con procedencias `{X}`, `{X, Y}` y `'{}'`
+- **WHEN** se arma el historial y se renderiza para el analyzer y para el generador
+- **THEN** cada turno lleva su procedencia, y ni el bloque del analyzer ni los mensajes del generador contienen un id de colección
+- _Verificación pytest (unit):_ `test_history_carries_the_provenance_of_each_turn`, `test_no_prompt_builder_carries_the_history_provenance`
+
+#### Scenario: history_turns en cero desactiva hilo y reescritura
+
+- **GIVEN** `history_turns = 0` y una repregunta
+- **WHEN** corre el turno
+- **THEN** no se ejecuta la lectura de historial, el analyzer no recibe historial y el grafo usa la topología paralela
+- _Verificación pytest (integración):_ `test_zero_history_turns_disables_history_and_rewrite`
+
+---
+
+### Requirement: los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto
+
+`history_turns` (0..10, default 3), `history_answer_max_chars` (200..8000, default 2000),
+`streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15) y
+`turn_max_duration_s` (30..120, default 120; el máximo es el default por decisión del usuario, porque dimensiona el presupuesto de apagado) MUST obtenerse de un único puerto asíncrono indexado
+por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por request** en el
+handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los **dos** transportes
+(`/query` y `/query/stream`): el nombre es neutro porque el techo no es del streaming
+(`TURN_MAX_DURATION_S` / `turnMaxDurationS` en el chart). El tope de su rango dimensiona el
+presupuesto de apagado del pod (`query-streaming §una-desconexion-del-cliente-no-pierde-el-turno`):
+subirlo obliga a redimensionar ese presupuesto. Ningún nodo del grafo ni adaptador MUST leer settings por su cuenta. Un
+valor fuera de rango MUST rechazarse al construir la configuración, no recortarse en silencio.
+La implementación inicial MAY leer variables de entorno.
+
+#### Scenario: un valor fuera de rango falla al construir
+
+- **GIVEN** `history_turns = 11`, `heartbeat_interval_s = 30` o `turn_max_duration_s = 121`
+- **WHEN** se construye la configuración del turno
+- **THEN** lanza un error de validación
+- _Verificación pytest (unit):_ `test_query_tuning_rejects_out_of_range_values`; en el arranque, `test_settings_cap_the_turn_ceiling_at_120_seconds` (121 rechaza, 120 acepta)
+
+#### Scenario: el techo del turno tiene un nombre neutro de transporte
+
+- **GIVEN** `QueryTuning`, `Settings`, el ConfigMap y los perfiles del chart
+- **WHEN** se enumeran sus claves
+- **THEN** el techo se llama `turn_max_duration_s` / `TURN_MAX_DURATION_S` / `turnMaxDurationS` (120 en los dos perfiles), y ninguno conserva el nombre `stream_max_duration_s`
+- _Verificación pytest (unit):_ `test_the_turn_ceiling_has_a_transport_neutral_name`
+
+#### Scenario: el puerto se consulta una vez por request
+
+- **GIVEN** un `QueryTuningPort` espiado
+- **WHEN** corre una repregunta por `/query/stream`
+- **THEN** `for_org` se llamó exactamente una vez, con el `org_id` de los claims
+- _Verificación pytest (integración):_ `test_query_tuning_is_resolved_once_per_request_from_claims_org`

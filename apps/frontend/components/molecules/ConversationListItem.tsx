@@ -64,6 +64,7 @@
  */
 
 import Link from "next/link";
+import { chatNavigationIntentStore } from "@/stores/chatNavigationIntentStore";
 import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
 import { labelScopeFromRow, scopeEntryLabels, scopeLabel } from "@/lib/chat/querySelection";
@@ -112,6 +113,11 @@ export function ConversationListItem({
     <div className="w-full">
       <Link
         href={`/chat/${id}`}
+        // streaming-e-hilo-de-conversacion: a click on the conversation already on
+        // screen changes no route, so the intent is announced for the panel to abort
+        // the answer still streaming (chat-query
+        // §nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo).
+        onClick={() => chatNavigationIntentStore.getState().reopen(id)}
         aria-current={isSelected ? "page" : undefined}
         className={cn(
           // rebrand-tekiio-ui: 14 Medium (label-lg) in On Surface Variant; the

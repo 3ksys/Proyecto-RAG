@@ -56,12 +56,35 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+  type RenderOptions,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
 // Mock useQueryKnowledge — ChatPanel is a pure component that uses this hook
 vi.mock("@/lib/api/useQueryKnowledge");
+// streaming-e-hilo-de-conversacion: the panel persists votes through the REAL
+// `useAnswerFeedback`; its PUT is answered here with the state the endpoint persists.
+vi.mock("@/lib/api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/client")>();
+  return {
+    ...actual,
+    apiClient: vi.fn(async (path: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { value?: string | null; comment?: string };
+      const messageId = path.split("/messages/")[1]?.split("/")[0];
+      return { message_id: messageId, value: body.value ?? null, comment: body.comment ?? null };
+    }),
+  };
+});
 // figma-conversation-domain slice (b): ChatPanel now loads server history via these
 // two hooks. Mocked here (not wrapped in a real QueryClientProvider) so every existing
 // test in this file keeps working without adopting one — see the default beforeEach
@@ -84,6 +107,21 @@ import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { IntlProvider } from "@/tests/unit/helpers/intl";
 import esMessages from "@/messages/es.json";
 import type { Conversation, ConversationDetail, QueryResponse } from "@/types/api";
+
+/**
+ * Every render gets its own QueryClient (the vote mutation of `useAnswerFeedback` needs
+ * one); a caller's own `wrapper` is kept inside it.
+ */
+function render(ui: React.ReactElement, options: RenderOptions = {}) {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } });
+  const Inner = options.wrapper;
+  return rtlRender(ui, {
+    ...options,
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{Inner ? <Inner>{children}</Inner> : children}</QueryClientProvider>
+    ),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Helpers to mock the hook return value
@@ -114,6 +152,8 @@ function mockHook(overrides: Partial<ReturnType<typeof useQueryKnowledge>>) {
     data: undefined,
     error: null,
     reset: vi.fn(),
+    abort: vi.fn(),
+    streaming: null,
     ...overrides,
   } as ReturnType<typeof useQueryKnowledge>);
 }
@@ -199,6 +239,8 @@ function mockHookWithAsyncSubmit(response: QueryResponse) {
         data: undefined,
         error: null,
         reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
       } as unknown as ReturnType<typeof useQueryKnowledge>;
     }
   );
@@ -260,6 +302,8 @@ function mockHookWithSequentialResponses(responses: QueryResponse[]) {
         data: undefined,
         error: null,
         reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
       } as unknown as ReturnType<typeof useQueryKnowledge>;
     }
   );
@@ -302,6 +346,8 @@ function mockHookWithManuallyResolvedPending() {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as ReturnType<typeof useQueryKnowledge>;
   }
 
@@ -343,6 +389,8 @@ function mockHookWithDeferredSubmit(response: QueryResponse) {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as ReturnType<typeof useQueryKnowledge>;
   });
 
@@ -383,7 +431,8 @@ describe("ChatPanel", () => {
   });
 
   it("test_spinner_visible_when_is_pending_true", () => {
-    mockHook({ isPending: true });
+    // streaming-e-hilo-de-conversacion: pending AND no streamed text yet.
+    mockHook({ isPending: true, streaming: null });
     render(<ChatPanel collectionId="p1" />);
     expect(screen.getByRole("status")).toBeInTheDocument();
     // Submit button disabled while pending
@@ -423,12 +472,36 @@ describe("ChatPanel", () => {
   // Scenario: nunca hay más de un role="status" simultáneo mientras isPending
   // _Verificación vitest:_ test_at_most_one_role_status_element_while_pending
   it("test_at_most_one_role_status_element_while_pending", () => {
-    mockHook({ isPending: true });
+    // Parametrized over the streamed text (streaming-e-hilo-de-conversacion): before
+    // the first delta the Spinner is the one status; after it, the partial text has
+    // replaced it and there is none.
+    const cases: [{ text: string; sources: [] } | null, number][] = [
+      [null, 1],
+      [{ text: "Un acorde es", sources: [] }, 0],
+    ];
+    for (const [streaming, expected] of cases) {
+      mockHook({ isPending: true, streaming });
+      const { unmount } = render(<ChatPanel collectionId="p1" />);
+      // ChatComposer no longer mounts its own Spinner in the submit button once the
+      // transcript's "Procesando" row shows one — at most one role="status" total.
+      expect(screen.queryAllByRole("status")).toHaveLength(expected);
+      unmount();
+    }
+  });
+
+  // Scenario: con texto parcial el Spinner cede su lugar y el envío sigue deshabilitado
+  it("test_partial_text_replaces_the_spinner_and_submit_stays_disabled", () => {
+    mockHook({ isPending: true, streaming: { text: "Un acorde es", sources: [] } });
     render(<ChatPanel collectionId="p1" />);
 
-    // ChatComposer no longer mounts its own Spinner in the submit button once the
-    // transcript's "Procesando" row shows one — at most one role="status" total.
-    expect(screen.getAllByRole("status")).toHaveLength(1);
+    const partial = screen.getByText("Un acorde es");
+    expect(partial).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // Announcing every fragment would make a screen reader unusable: the partial text
+    // lives in NO live region (the full answer is announced once, at `final`).
+    expect(partial.closest("[aria-live]")).toBeNull();
+    expect(partial.closest('[role="status"], [role="log"], [role="alert"]')).toBeNull();
+    expect(screen.getByRole("button", { name: /enviar|send|submit/i })).toBeDisabled();
   });
 
   // -------------------------------------------------------------------------
@@ -446,6 +519,7 @@ describe("ChatPanel", () => {
       {
         id: "turn-1",
         hidden: false,
+        feedback: null,
         turn_index: 0,
         question: "primera pregunta del servidor",
         answer: "primera respuesta del servidor",
@@ -458,6 +532,7 @@ describe("ChatPanel", () => {
       {
         id: "turn-2",
         hidden: false,
+        feedback: null,
         turn_index: 1,
         question: "segunda pregunta del servidor",
         answer: "segunda respuesta del servidor",
@@ -615,6 +690,7 @@ describe("ChatPanel", () => {
           {
             id: "turn-failed",
             hidden: false,
+            feedback: null,
             turn_index: 0,
             question: "¿qué es un acorde?",
             answer: null,
@@ -688,52 +764,11 @@ describe("ChatPanel", () => {
   // route-wiring test, not this file's.
   // -------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // figma-conversation-domain slice (b), task 2.14 —
-  // answer-feedback-persists-in-memory-only-declared-deviation
-  // -------------------------------------------------------------------------
-
-  it("test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation", async () => {
-    const user = userEvent.setup();
-    mockHook({});
-    const conversationWithAnswer: ConversationDetail = {
-      id: "conv-1",
-      title: "conversación votada",
-      updated_at: "2026-08-20T00:00:00Z",
-      access_state: "ok",
-      scope: { kind: "general", entries: [] },
-      turns: [
-        {
-          id: "turn-voted",
-          hidden: false,
-          turn_index: 0,
-          question: "pregunta votada",
-          answer: "respuesta votada",
-          confidence: 0.9,
-          retrieval_agreement: 0.9,
-          sources: [],
-          usage: null,
-          created_at: "2026-08-20T00:00:00Z",
-        },
-      ],
-    };
-    mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
-
-    const { unmount } = render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
-    expect(screen.getByText("respuesta votada")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Marcar como útil" }));
-    expect(screen.getByRole("status")).toBeInTheDocument();
-
-    // Simulate a page reload: unmount and mount a FRESH ChatPanel, seeded again from
-    // the server's turns (the vote was never persisted — D6).
-    unmount();
-    mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
-    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
-
-    expect(screen.getByText("respuesta votada")).toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
+  // streaming-e-hilo-de-conversacion: `test_reload_preserves_answer_but_loses_feedback_
+  // vote_declared_deviation` is DELETED with its requirement (REMOVED in the chat-query
+  // delta) — it asserted the vote's loss as correct behavior. Replaced by
+  // `test_reload_restores_the_persisted_vote_from_the_turn` (ChatPanel.feedback.test.tsx)
+  // and `feedback_vote_survives_a_reload` (Playwright).
 
   // TODO(deuda, ver CHANGELOG): pre-existente rota. El mock del hook (isSuccess+data) no produce
   // el render esperado — ChatPanel muestra la respuesta desde su historial de mensajes (al enviar),
@@ -1210,6 +1245,7 @@ describe("ChatPanel", () => {
       {
         id: "turn-resumed",
         hidden: false,
+        feedback: null,
         turn_index: 0,
         question: "pregunta retomada",
         answer: "respuesta retomada",
@@ -2038,6 +2074,7 @@ const PINNED_CONVERSATION: ConversationDetail = {
     {
       id: "turn-a",
       hidden: false,
+      feedback: null,
       turn_index: 0,
       question: "pregunta fijada uno",
       answer: "respuesta larga uno",
@@ -2050,6 +2087,7 @@ const PINNED_CONVERSATION: ConversationDetail = {
     {
       id: "turn-b",
       hidden: false,
+      feedback: null,
       turn_index: 1,
       question: "pregunta fijada dos",
       answer: "respuesta larga dos",
@@ -2404,6 +2442,7 @@ function visibleTurn(n: number) {
   return {
     id: `t-${n}`,
     hidden: false as const,
+    feedback: null,
     turn_index: n,
     question: `pregunta ${n}`,
     answer: `respuesta ${n}`,
@@ -2419,6 +2458,7 @@ function hiddenTurn(n: number) {
   return {
     id: `t-${n}`,
     hidden: true as const,
+    feedback: null,
     turn_index: n,
     question: null,
     answer: null,
@@ -2513,6 +2553,56 @@ describe("ChatPanel — access notices (consulta-multi-area-coleccion 4.10)", ()
     expect(screen.getAllByTestId("scope-notice")).toHaveLength(1);
   });
 
+  // RELIABILITY-001: a vote invalidates the conversation, and its refetch rebuilds the
+  // transcript from the server's turns, which do not carry the notice (it is not
+  // persisted). The notice of the answer just received MUST survive that rebuild.
+  it("test_a_scope_notice_survives_the_refetch_that_follows_a_vote", async () => {
+    mockConversationTurns({ data: accessDetail([visibleTurn(0)], "ok") });
+    mockHookWithAsyncSubmit({
+      ...FULL_RESPONSE,
+      answer: "respuesta degradada",
+      conversation_id: "conv-access",
+      message_id: "msg-degraded",
+      scope_notice: { unavailable_folder_count: 1, unavailable_area_count: 0 },
+    });
+    const view = renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Pregunta"), "una de seguimiento");
+    await user.click(screen.getByRole("button", { name: /enviar/i }));
+    await screen.findByText("respuesta degradada");
+    expect(screen.getByTestId("scope-notice")).toBeInTheDocument();
+
+    const upButtons = screen.getAllByRole("button", { name: "Marcar como útil" });
+    await user.click(upButtons[upButtons.length - 1]);
+
+    // The refetch resolves: the persisted turn now comes from the server, with the vote
+    // and WITHOUT the notice.
+    mockConversationTurns({
+      data: accessDetail(
+        [
+          visibleTurn(0),
+          {
+            ...visibleTurn(1),
+            id: "msg-degraded",
+            question: "una de seguimiento",
+            answer: "respuesta degradada",
+            feedback: { value: "up", comment: null },
+          },
+        ],
+        "ok"
+      ),
+    });
+    view.rerender(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+
+    await waitFor(() => expect(screen.getAllByText("respuesta degradada")).toHaveLength(1));
+    const notice = screen.getByTestId("scope-notice");
+    expect(notice).toHaveTextContent(/1 carpeta\b/);
+    // Still only next to the answer that brought it.
+    expect(screen.getAllByTestId("scope-notice")).toHaveLength(1);
+    const answer = screen.getByText("respuesta degradada");
+    expect(answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   // Scenario: el rechazo sin carpetas disponibles tiene mensaje propio
   it("test_the_no_available_folder_rejection_has_its_own_message", () => {
     const err = new Error("HTTP 403: scope revoked") as Error & {
@@ -2565,6 +2655,7 @@ describe("ChatPanel — citation chip opens the sources drawer on its group", ()
       {
         id: "turn-cited",
         hidden: false,
+        feedback: null,
         turn_index: 0,
         question: "¿qué es un acorde?",
         answer:
@@ -2688,6 +2779,7 @@ describe("ChatPanel — citation chip opens the sources drawer on its group", ()
           {
             id: "turn-drive",
             hidden: false,
+            feedback: null,
             turn_index: 0,
             question: "Listame las ultimas propuestas comerciales",
             confidence: 0.9,

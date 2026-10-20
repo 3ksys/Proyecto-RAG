@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import sqlalchemy as sa
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from mobeats_kb.application.services.rbac import RbacService
@@ -85,6 +86,16 @@ _BACKEND_DIR = Path(__file__).resolve().parents[2]
 #: the explicit id, never ``-1`` (``§reversibilidad-...-a-revision-explicita``).
 _REVISION = "a6b7c8d9e0f1"
 _DOWN_REVISION = "f5a6b7c8d9e0"
+
+#: Where a REFUSED or lock-timed-out downgrade leaves the stamp: the chain's head,
+#: not ``_REVISION``. The run starts at head and is ONE transaction, so a failure
+#: anywhere rolls back every step it took on the way down -- including revisions
+#: stacked on top of ``_REVISION`` (``b7c8d9e0f1a2``, answer feedback). Comparing
+#: against a hardcoded ``_REVISION`` went red the moment the first migration
+#: landed on top, pointing at nothing actually broken.
+_HEAD_REVISION = ScriptDirectory(
+    str(_BACKEND_DIR / "src" / "mobeats_kb" / "infrastructure" / "persistence" / "postgres")
+).get_current_head()
 
 #: The phrase the refusal must contain — authored by the migration, so it cannot
 #: be produced by an incidental database error (same device as
@@ -761,7 +772,7 @@ async def _assert_refused_and_untouched(
         f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     )
     assert (_REPO_ROOT / _RUNBOOK).is_file(), f"the refusal points at a missing {_RUNBOOK}"
-    assert await _current_revision(owner_conn) == _REVISION, (
+    assert await _current_revision(owner_conn) == _HEAD_REVISION, (
         "a refused downgrade moved the schema anyway"
     )
     assert await _entries_of(owner_conn, conversation_id) == entries_before, (
@@ -1032,7 +1043,7 @@ async def test_downgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema
     assert _REFUSAL_MARKER not in f"{result.stdout}\n{result.stderr}", (
         "every scope here is representable: the failure MUST be the lock, not the refusal"
     )
-    assert await _current_revision(owner_conn) == _REVISION
+    assert await _current_revision(owner_conn) == _HEAD_REVISION
     assert await _entries_of(owner_conn, conv) == [(0, a1, None)]
     assert await _scope_kind_of(owner_conn, conv) == "selection"
     assert await _column_exists(owner_conn, "conversation_messages", "source_collection_ids")

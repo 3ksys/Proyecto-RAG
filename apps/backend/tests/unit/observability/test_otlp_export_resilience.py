@@ -34,7 +34,7 @@ import socket
 import statistics
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import patch
 
@@ -42,6 +42,7 @@ import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
+from mobeats_kb.application.use_cases.query_knowledge import Completed
 from tests.unit.observability.conftest import _reset_tracer_provider
 from tests.unit.test_query_router_conversation import (
     _call_handler,
@@ -279,13 +280,14 @@ class _SpanEmittingUseCase:
     abre ninguno fuera de la auto-instrumentación de FastAPI.
     """
 
-    async def execute(self, **kwargs: Any) -> dict[str, Any]:
+    async def stream(self, **kwargs: Any) -> AsyncIterator[Completed]:
+        # The turn orchestrator consumes `stream()` for /query too (T0/T1/T2, D4).
         tracer = trace.get_tracer("test.otlp_export_resilience")
         with tracer.start_as_current_span("rag.pipeline"):
             for name in ("rag.query_analyzer", "rag.embedder", "rag.retriever", "rag.generator"):
                 with tracer.start_as_current_span(name):
                     pass
-        return _uc_result()
+        yield Completed(_uc_result())
 
 
 async def _post_query_n_times(n: int) -> tuple[list[dict[str, Any]], list[float]]:

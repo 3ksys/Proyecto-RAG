@@ -27,11 +27,35 @@ define el suyo).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.support.postgres_endpoint import PostgresEndpoint
+
+
+@pytest.fixture(autouse=True)
+def in_flight_turns_registry() -> Iterator[None]:
+    """Instalar en ``api.main.app`` el registro de turnos en vuelo que pone el lifespan.
+
+    ``streaming-e-hilo-de-conversacion`` D4: el registro lo crea el lifespan, y
+    ``get_in_flight_turns`` falla fuerte si falta, para que un servidor sin lifespan
+    no sirva turnos que nadie drena. Los modulos de integracion hablan con la app
+    del modulo por ``httpx.ASGITransport`` o por uvicorn con ``lifespan="off"``,
+    que NO corren el lifespan; este fixture hace de lifespan para ellos con un
+    registro nuevo por test, y lo retira al terminar.
+    """
+    from mobeats_kb.api.in_flight import InFlightTurns
+    from mobeats_kb.api.main import app
+
+    app.state.in_flight_turns = InFlightTurns()
+    try:
+        yield
+    finally:
+        del app.state.in_flight_turns
+
 
 #: Rol que reproduce al master de RDS: dueno de las tablas, SIN superusuario y
 #: SIN BYPASSRLS. Es el unico shape en el que `FORCE ROW LEVEL SECURITY` muerde.

@@ -195,9 +195,6 @@ class _FakeLLMValidate(LLMPort):
             "confidence": 0.8,
         }
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        yield "Validation answer."
-
 
 class _FakeEmbeddingValidate:
     async def embed(self, text: str, model: str = "bge-m3") -> Any:

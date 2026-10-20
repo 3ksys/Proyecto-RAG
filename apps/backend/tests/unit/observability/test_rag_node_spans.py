@@ -17,6 +17,7 @@ import pytest
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.llm_stream import scripted_stream
 
 # ---------------------------------------------------------------------------
 # Helpers compartidos
@@ -39,8 +40,8 @@ def _make_llm_mock(intent: str = "query") -> MagicMock:
     llm = MagicMock()
     llm.generate_tool = AsyncMock(return_value={"intent": intent, "filters": {}})
     llm.generate = AsyncMock(return_value="respuesta generada")
-    # generate_with_usage is called by the generator node (B8-usage feature).
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="respuesta generada"))
+    # The generator node consumes stream_with_usage (streaming-e-hilo-de-conversacion).
+    llm.stream_with_usage = scripted_stream(LLMResult(text="respuesta generada"))
     return llm
 
 
@@ -90,6 +91,106 @@ async def test_query_analyzer_emits_rag_query_analyzer_span_with_intent(
     span = qa_spans[0]
     assert span.attributes["rag.node"] == "query_analyzer"
     assert span.attributes["rag.intent"] == "query"
+
+
+@pytest.mark.asyncio
+async def test_query_analyzer_span_marks_the_rewrite_without_its_text(
+    span_exporter: Any,
+) -> None:
+    """custom-spans-llm-rag §el-span-del-turno-mide-hilo-streaming-y-desenlace: a
+    follow-up's rewrite is marked ``rag.rewrite.applied`` with the history's size, and
+    no attribute carries the rewrite, the question or any history text."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    rewrite = "segundo paso del alta"
+    history = [
+        {"question": "historia-q1", "answer": "historia-a1-xx"},
+        {"question": "historia-q2", "answer": "historia-a2"},
+    ]
+    llm = _make_llm_mock(intent="query")
+    llm.generate_tool = AsyncMock(
+        return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+    )
+
+    await make_query_analyzer(llm)(
+        {"question": "¿y el segundo?", "retrieval_question": "¿y el segundo?", "history": history}  # type: ignore[arg-type]
+    )
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+    attributes = dict(span.attributes or {})
+    assert attributes.get("rag.rewrite.applied") is True
+    assert attributes.get("rag.history.turns") == 2
+    assert attributes.get("rag.history.chars") == sum(
+        len(t["question"]) + len(t["answer"]) for t in history
+    )
+    rendered = repr(attributes)
+    for secret in (rewrite, "¿y el segundo?", *[v for t in history for v in t.values()]):
+        assert secret not in rendered, f"rag.query_analyzer leaks {secret!r}: {rendered}"
+
+
+@pytest.mark.asyncio
+async def test_query_analyzer_ignores_a_rewrite_over_the_limit_and_marks_it(
+    span_exporter: Any,
+) -> None:
+    """The 1000-char limit is enforced IN THE NODE, not only in the tool schema: a
+    provider that does not honour ``maxLength`` must not feed a 1001-char rewrite to
+    both retrieval branches. It is ignored (the question as typed is searched) and
+    the span says so -- with a flag, never the text. 1000 chars exactly is accepted."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    history = [{"question": "historia-q1", "answer": "historia-a1"}]
+    state = {"question": "¿y el segundo?", "retrieval_question": "¿y el segundo?"}
+
+    for rewrite, accepted in (("r" * 1001, False), ("r" * 1000, True)):
+        span_exporter.clear()
+        llm = _make_llm_mock(intent="query")
+        llm.generate_tool = AsyncMock(
+            return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+        )
+
+        update = await make_query_analyzer(llm)({**state, "history": history})  # type: ignore[arg-type]
+
+        span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+        attributes = dict(span.attributes or {})
+        if accepted:
+            assert update.get("retrieval_question") == rewrite
+            assert attributes.get("rag.rewrite.too_long") is False
+        else:
+            assert "retrieval_question" not in update, "an over-limit rewrite MUST be ignored"
+            assert attributes.get("rag.rewrite.too_long") is True
+            assert attributes.get("rag.rewrite.applied") is False
+        assert rewrite not in repr(attributes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state_extra", "tool_extra"),
+    [
+        ({}, {"standalone_question": "ignorada sin historial"}),
+        ({"history": [{"question": "q", "answer": "a"}]}, {"standalone_question": "¿y eso?"}),
+        ({"history": [{"question": "q", "answer": "a"}]}, {}),
+    ],
+    ids=["first-question", "rewrite-equal-to-question", "no-rewrite"],
+)
+async def test_query_analyzer_span_marks_no_rewrite_when_nothing_changed(
+    span_exporter: Any, state_extra: dict[str, Any], tool_extra: dict[str, Any]
+) -> None:
+    """``rag.rewrite.applied`` is true ONLY when the retrieval text differs from the
+    question: a first question, a rewrite identical to the question, and an absent
+    rewrite are all ``False``; a first question reports zero history."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm_mock(intent="query")
+    llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}, **tool_extra})
+
+    await make_query_analyzer(llm)({"question": "¿y eso?", **state_extra})  # type: ignore[arg-type]
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+    attributes = dict(span.attributes or {})
+    assert attributes.get("rag.rewrite.applied") is False
+    assert attributes.get("rag.history.turns") == len(state_extra.get("history", []))
+    if not state_extra:
+        assert attributes.get("rag.history.chars") == 0
 
 
 @pytest.mark.asyncio
@@ -429,8 +530,9 @@ _PIPELINE_SPANS = frozenset(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("followup", [False, True], ids=["first-question", "follow-up"])
 async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
-    span_exporter: Any,
+    span_exporter: Any, followup: bool
 ) -> None:
     """No rag.* span of a full /query run carries the question or a scoped collection id.
 
@@ -438,23 +540,50 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
     search-span test above only covers the two search branches; a question written
     on ``rag.embedder`` or ``rag.retriever`` would leak the user's text into every
     exported trace and no other test would notice.
+
+    The follow-up run (streaming-e-hilo-de-conversacion) also covers the new
+    attributes: the rewrite and the history's texts MUST NOT leak either, while
+    ``rag.rewrite.applied`` and ``rag.history.*`` are actually written (so the scan
+    reads them instead of passing over their absence).
     """
     from mobeats_kb.rag.graph import build_graph
 
     question = "pregunta-centinela-qlb-7f3a"
     collection_ids = ("col-centinela-1", "col-centinela-2")
-    secrets = (question, *collection_ids)
+    secrets: tuple[str, ...] = (question, *collection_ids)
+    state: dict[str, Any] = {
+        "question": question,
+        "collection_ids": collection_ids,
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+    llm = _make_llm_mock()
+    if followup:
+        rewrite = "reescritura-centinela-9c1d"
+        history = [
+            {
+                "question": "historia-q-centinela",
+                "answer": "historia-a-centinela",
+                "source_collection_ids": (),
+            }
+        ]
+        state.update(retrieval_question=question, history=history)
+        llm.generate_tool = AsyncMock(
+            return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+        )
+        secrets = (*secrets, rewrite, history[0]["question"], history[0]["answer"])
 
     embedding, retrieval, search = _slow_search_ports()
     graph = build_graph(
-        llm=_make_llm_mock(), embedding=embedding, search=search, retrieval=retrieval
+        llm=llm, embedding=embedding, search=search, retrieval=retrieval, followup=followup
     )
-    await graph.ainvoke(
-        {"question": question, "collection_ids": collection_ids, "org_id": "org-1", "top_k": 5}
-    )
+    await graph.ainvoke(state)
 
     spans = [s for s in span_exporter.get_finished_spans() if s.name.startswith("rag.")]
     assert _PIPELINE_SPANS <= {s.name for s in spans}
+    analyzer = next(s for s in spans if s.name == "rag.query_analyzer")
+    assert (analyzer.attributes or {}).get("rag.rewrite.applied") is followup
+    assert (analyzer.attributes or {}).get("rag.history.turns") == (1 if followup else 0)
     # The scenario's GIVEN: the lexical adapter DID write opensearch.took_ms, so the
     # leak scan below covers that attribute instead of passing over its absence.
     lexical = next(s for s in spans if s.name == "rag.lexical_search")
@@ -576,6 +705,51 @@ async def test_generator_emits_rag_generator_span(span_exporter: Any) -> None:
 
     span = gen_spans[0]
     assert span.attributes["rag.node"] == "generator"
+
+
+@pytest.mark.asyncio
+async def test_llm_span_opened_with_start_span_nests_under_rag_generator(
+    span_exporter: Any,
+) -> None:
+    """An adapter that opens llm.generate with start_span (not current) nests under rag.generator.
+
+    The node consumes ``stream_with_usage`` INSIDE its ``rag.generator`` span, so the
+    adapter's span takes it as parent when the stream opens, although the adapter
+    never makes its own span current.
+    """
+    from collections.abc import AsyncIterator
+
+    from opentelemetry import trace
+
+    from mobeats_kb.ports.llm_port import LLMDelta, LLMPort, LLMResult
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    class _StartSpanLLM(LLMPort):
+        async def generate(self, *args: Any, **kwargs: Any) -> str:
+            return "blocking"
+
+        async def generate_tool(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("not used by the generator")
+
+        async def stream_with_usage(
+            self, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[LLMDelta | LLMResult]:
+            span = trace.get_tracer("test.llm").start_span("llm.generate")
+            try:
+                yield LLMDelta(text="respuesta")
+            finally:
+                span.end()
+            yield LLMResult(text="respuesta")
+
+    node = make_generator(_StartSpanLLM())
+    await node({"question": "¿Qué es SSO?", "reranked_chunks": [_CHUNK]})  # type: ignore[typeddict-item]
+
+    spans = span_exporter.get_finished_spans()
+    generator = next(s for s in spans if s.name == "rag.generator")
+    llm_spans = [s for s in spans if s.name == "llm.generate"]
+    assert len(llm_spans) == 1, f"expected one llm.generate span, got {[s.name for s in spans]}"
+    assert llm_spans[0].parent is not None
+    assert llm_spans[0].parent.span_id == generator.context.span_id
 
 
 @pytest.mark.asyncio

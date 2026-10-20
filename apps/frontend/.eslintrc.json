@@ -10,6 +10,17 @@
             "message": "ARCHITECTURAL BOUNDARY: components/ must not import lib/api/client directly. Use hooks from lib/api/ instead."
           },
           {
+            "group": [
+              "*/lib/api/queryStream",
+              "@/lib/api/queryStream",
+              "*/lib/api/sse",
+              "@/lib/api/sse",
+              "*/lib/api/authorizedFetch",
+              "@/lib/api/authorizedFetch"
+            ],
+            "message": "ARCHITECTURAL BOUNDARY: components/ must not read the query stream directly. Use useQueryKnowledge from lib/api/ instead."
+          },
+          {
             "group": ["*/lib/auth/oidc", "@/lib/auth/oidc"],
             "message": "ARCHITECTURAL BOUNDARY: components/ must not import lib/auth/oidc directly. Use hooks from lib/auth/ instead."
           }

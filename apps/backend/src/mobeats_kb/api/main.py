@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from mobeats_kb import __version__
 from mobeats_kb.api.error_handlers import register_exception_handlers
+from mobeats_kb.api.in_flight import InFlightTurns, shutdown_drain_grace_s
 from mobeats_kb.api.logging_config import configure_logging
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.api.telemetry import configure_otel
@@ -90,9 +91,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     arq_pool = await create_arq_pool(settings.redis_url)
     app.state.arq_pool = arq_pool
 
+    # streaming-e-hilo-de-conversacion D4: the producer tasks of turns in flight.
+    # Created HERE, on whatever app runs this lifespan, so the registry requests
+    # register into is exactly the one drained below. A server started without the
+    # lifespan has no registry, and `get_in_flight_turns` refuses loudly instead of
+    # serving turns nobody would ever drain.
+    in_flight_turns = InFlightTurns()
+    app.state.in_flight_turns = in_flight_turns
+
     yield
 
     # --- Shutdown ---
+    # FIRST, before the engine goes: turns in flight still need it for T2
+    # (streaming-e-hilo-de-conversacion D4). The grace is a whole turn plus its T2,
+    # derived from the ceiling (RESILIENCE-002); uvicorn's
+    # --timeout-graceful-shutdown and the chart's terminationGracePeriodSeconds are
+    # sized above it. What still outlives it is lost -- logged, and its span ends
+    # with the outcome `shutdown`.
+    await in_flight_turns.drain(shutdown_drain_grace_s(settings.turn_max_duration_s))
     await arq_pool.aclose()
     await engine.dispose()
     await identity_engine.dispose()

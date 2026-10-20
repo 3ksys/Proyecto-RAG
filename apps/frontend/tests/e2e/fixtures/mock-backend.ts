@@ -29,6 +29,7 @@ import type {
   MeResponse,
   QueryResponse,
   ScopeNotice,
+  TurnFeedback,
 } from "@/types/api";
 
 export interface QueryMockOptions {
@@ -76,27 +77,73 @@ export async function mockQueryEndpoint(
     scope_notice = null,
   } = options;
 
+  const response: QueryResponse = {
+    answer,
+    sources,
+    confidence,
+    status,
+    usage: null,
+    conversation_id,
+    message_id,
+    scope_notice,
+  };
+
   await page.route("**/query", async (route, request) => {
     if (request.method() === "POST") {
-      const body: QueryResponse = {
-        answer,
-        sources,
-        confidence,
-        status,
-        usage: null,
-        conversation_id,
-        message_id,
-        scope_notice,
-      };
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(body),
+        body: JSON.stringify(response),
       });
     } else {
       await route.continue();
     }
   });
+
+  // streaming-e-hilo-de-conversacion: the browser asks through POST /query/stream by
+  // default. The stub answers the SAME `QueryResponse` as the `final` event of a
+  // complete SSE body (chat-query §e2e-mock-backend-stubs-conversation-routes). The
+  // body is delivered WHOLE, so no E2E proves incremental rendering — declared limit,
+  // covered by vitest (ChatPanel.streaming.test.tsx).
+  await page.route("**/query/stream", async (route, request) => {
+    if (request.method() === "POST") {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/event-stream; charset=utf-8",
+        body: queryStreamBody(response),
+      });
+    } else {
+      await route.continue();
+    }
+  });
+}
+
+/**
+ * A complete `POST /query/stream` body for `response`, with the server's grammar
+ * (`meta sources delta+ final`, plus a heartbeat comment) and `final` equal to the JSON.
+ */
+export function queryStreamBody(response: QueryResponse): string {
+  let id = 0;
+  const frame = (event: string, data: unknown) => {
+    id += 1;
+    return `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  };
+  const answer = response.answer ?? "";
+  const half = Math.ceil(answer.length / 2);
+  return [
+    frame("meta", {
+      protocol: 1,
+      conversation_id: response.conversation_id,
+      conversation_created: true,
+      scope_notice: response.scope_notice,
+      heartbeat_interval_s: 15.0,
+    }),
+    frame("sources", { sources: response.sources }),
+    ": ping\n\n",
+    frame("delta", { text: answer.slice(0, half) }),
+    frame("delta", { text: answer.slice(half) }),
+    frame("final", response),
+  ].join("");
 }
 
 // mockSourcesEndpoint — intercepts POST requests to the sources endpoint.
@@ -195,6 +242,9 @@ export async function mockConversationEndpoints(
     detailScope,
   } = options;
 
+  /** The last vote the feedback stub received, per message id (`null` = cleared). */
+  const votes = new Map<string, TurnFeedback | null>();
+
   // Shared handler for the conversation GET/PATCH routes — dispatches on the URL's
   // pathname (list vs detail) and the HTTP method, rather than relying on
   // Playwright's glob dialect for the distinction between a query string and a
@@ -251,7 +301,9 @@ export async function mockConversationEndpoints(
           kind: ownRow?.scope_kind ?? "general",
           entries: (ownRow?.scope_entries ?? []).map((entry) => ({ ...entry, available: true })),
         },
-        turns,
+        turns: turns.map((turn) =>
+          turn.hidden || !votes.has(turn.id) ? turn : { ...turn, feedback: votes.get(turn.id) ?? null }
+        ),
       };
       await route.fulfill({
         status: 200,
@@ -272,6 +324,27 @@ export async function mockConversationEndpoints(
       });
     }
   };
+
+  // PUT /conversations/{cid}/messages/{mid}/feedback (answer-feedback). The stub
+  // keeps the last vote per message, exactly as the endpoint persists it, and the
+  // detail above reads it back — so "the vote survives a reload" can pass. Its pattern
+  // has two more segments than "**/conversations/*", and Playwright's "*" never
+  // crosses a "/", so neither conversation stub can answer it (or vice versa).
+  await page.route("**/conversations/*/messages/*/feedback", async (route, request) => {
+    if (request.method() !== "PUT") {
+      await route.continue();
+      return;
+    }
+    const messageId = new URL(request.url()).pathname.split("/messages/")[1].split("/")[0];
+    const body = request.postDataJSON() as { value: "up" | "down" | null; comment?: string | null };
+    const comment = body.value === "down" ? (body.comment ?? null) : null;
+    votes.set(messageId, body.value === null ? null : { value: body.value, comment });
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ message_id: messageId, value: body.value, comment }),
+    });
+  });
 
   // Person-scoped LIST route: "*" excludes "/", so this pattern covers
   // "/conversations" and "/conversations?limit=1" and stops at the slash before a

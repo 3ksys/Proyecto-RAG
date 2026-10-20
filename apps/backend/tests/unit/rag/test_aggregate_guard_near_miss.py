@@ -26,6 +26,7 @@ import pytest
 from mobeats_kb.ports.llm_port import LLMPort, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.graph import build_graph
+from tests.support.llm_stream import scripted_stream
 
 _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -61,7 +62,7 @@ def _build(
 ) -> tuple[object, AsyncMock]:
     llm = AsyncMock(spec=LLMPort)
     llm.generate_tool = AsyncMock(return_value={"intent": intent, "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text=answer_text))
+    llm.stream_with_usage = scripted_stream(LLMResult(text=answer_text))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -110,10 +111,10 @@ async def test_single_cell_lookup_over_tabular_source_still_reaches_generator() 
     assert result["answer"] == "El Saldo del Registro 12 es 4500.00"
     assert result["sources"] != []
     # Post-apply-review W6: llm.generate.assert_not_called() was VACUOUS — no node in
-    # this graph ever calls .generate() (the generator node calls generate_with_usage()),
+    # this graph ever calls .generate() (the generator node calls stream_with_usage()),
     # so that assertion passed unconditionally regardless of whether routing was correct.
     # Assert the REAL, meaningful fact instead: the generator actually ran.
-    llm.generate_with_usage.assert_awaited_once()
+    llm.stream_with_usage.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +163,7 @@ async def test_aggregate_sounding_word_on_single_record_question_is_not_guarded(
 
     llm = AsyncMock(spec=LLMPort)
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="El total en la fila es 45"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="El total en la fila es 45"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))

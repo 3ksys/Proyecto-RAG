@@ -48,6 +48,7 @@ from sqlalchemy import exc as sa_exc
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationHistoryTurn,
     ConversationRef,
     ConversationRepositoryPort,
     ConversationSummary,
@@ -72,6 +73,7 @@ _ALL_PROJECTIONS = (
     ConversationSummary,
     ConversationTurn,
     ConversationDetail,
+    ConversationHistoryTurn,
 )
 
 #: The ten methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
@@ -101,6 +103,12 @@ _EXPECTED_METHODS = frozenset(
         # value through both halves is what makes "checked against X, copied
         # into Y" structurally impossible.
         "find_own_for_share",
+        # Added by `streaming-e-hilo-de-conversacion` (design D5): the last N
+        # VISIBLE answered turns a follow-up may see, oldest first.
+        "list_history",
+        # Added by `streaming-e-hilo-de-conversacion` (design D6): the owner's
+        # vote, the FIRST runtime UPDATE of `conversation_messages`.
+        "set_feedback",
     }
 )
 
@@ -125,11 +133,13 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_ten_methods() -> None:
-    """Decision 8, plus `delete_own`, `share_as_copy` and `find_own_for_share`:
-    exactly ten abstract async methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_twelve_methods() -> None:
+    """Decision 8, plus `delete_own`, `share_as_copy`, `find_own_for_share`,
+    `list_history` and `set_feedback`: exactly twelve abstract async methods,
+    no more, no fewer.
 
-    Renamed from ``..._with_nine_methods`` (itself renamed from eight, and
+    Renamed from ``..._with_ten_methods`` (streaming-e-hilo-de-conversacion),
+    itself renamed from ``..._with_nine_methods`` (itself renamed from eight, and
     before that seven): no live requirement pins any older name — the only
     references are ARCHIVED apply-progress records of past runs — and leaving a
     factual count in the name that the body contradicts is the defect this test
@@ -138,7 +148,8 @@ def test_conversation_repository_port_is_abstract_with_ten_methods() -> None:
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
         "the port must declare exactly the seven methods of Decision 8, the "
-        "hard-delete addition, S3b's share_as_copy and PR3c's find_own_for_share; got "
+        "hard-delete addition, S3b's share_as_copy, PR3c's find_own_for_share and the "
+        "thread's list_history and set_feedback; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -299,17 +310,39 @@ def test_conversation_projections_never_expose_owner_user_id_or_org_id() -> None
     provenance (consulta-multi-area-coleccion D5): collection ids never travel
     to the client, and a turn's provenance is how the read decides visibility,
     not something it reports.
+
+    ONE declared exception (streaming-e-hilo-de-conversacion, RISK-001):
+    ``ConversationHistoryTurn`` carries ``source_collection_ids`` because a
+    follow-up's provenance is the union of its citations and the provenance of
+    the history in its prompt. It is a SERVER-ONLY read -- it feeds
+    ``rag/history.py`` and nothing in ``api/`` may even name it -- so the
+    exception is pinned below instead of being a hole in the guard.
     """
+    from pathlib import Path
+
     from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
 
     for projection in (*_ALL_PROJECTIONS, ConversationScopeEntryView):
+        forbidden = {"owner_user_id", "org_id", "source_collection_ids"}
+        if projection is ConversationHistoryTurn:
+            forbidden -= {"source_collection_ids"}
         names = {f.name for f in dataclasses.fields(projection)}
-        leaked = names & {"owner_user_id", "org_id", "source_collection_ids"}
+        leaked = names & forbidden
         assert not leaked, (
             f"{projection.__name__} exposes {sorted(leaked)} — an IdP subject identifies a "
             f"real person across systems, a tenant id is a fact the client must not "
             f"learn or echo back (Decision 8), and collection ids never leave the server (D7)"
         )
+
+    api = Path(__file__).resolve().parents[2] / "src" / "mobeats_kb" / "api"
+    naming = sorted(
+        str(path.relative_to(api))
+        for path in api.rglob("*.py")
+        if "ConversationHistoryTurn" in path.read_text(encoding="utf-8")
+    )
+    assert naming == [], (
+        f"ConversationHistoryTurn carries collection ids and MUST stay server-side: {naming}"
+    )
 
 
 def test_conversation_projections_are_frozen() -> None:
@@ -367,6 +400,9 @@ def test_a_hidden_turn_is_a_marker_that_carries_no_content() -> None:
         "sources",
         "usage",
         "created_at",
+        # streaming-e-hilo-de-conversacion D6: the owner's vote, nulled IN SQL on a
+        # marker like the other content fields.
+        "feedback",
     }, f"unexpected ConversationTurn fields: {sorted(names)!r}"
     marker = ConversationTurn(
         id="m1",
@@ -379,8 +415,9 @@ def test_a_hidden_turn_is_a_marker_that_carries_no_content() -> None:
         sources=None,
         usage=None,
         created_at=_A_DATETIME,
+        feedback=None,
     )
-    assert marker.hidden is True and marker.sources is None
+    assert marker.hidden is True and marker.sources is None and marker.feedback is None
 
 
 def test_conversation_detail_carries_the_access_state_and_the_scope_entries() -> None:
@@ -455,6 +492,7 @@ def _a_turn() -> ConversationTurn:
         sources=[],
         usage=None,
         created_at=_A_DATETIME,
+        feedback=None,
     )
 
 
@@ -615,6 +653,8 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     await repo.get_own_detail(_CONVERSATION, 50, None, readable=())
     await repo.rename(_CONVERSATION, "New title", readable=())
     await repo.delete_own(_CONVERSATION)
+    await repo.list_history(_CONVERSATION, 3, readable=())
+    await repo.set_feedback(_CONVERSATION, _MESSAGE, value="down", comment="x", readable=())
 
 
 def _canned_results() -> list[list[tuple[object, ...]]]:
@@ -634,7 +674,7 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [],
         # get_own_detail page — id, turn_index, hidden, then the six content
         # columns (NULL when hidden) and created_at.
-        [(_MESSAGE, 0, False, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],
+        [(_MESSAGE, 0, False, "q", "a", 0.5, 0.5, [], None, _A_DATETIME, None, None)],
         # rename — same 8-column shape as list_own.
         [(_CONVERSATION, "New title", _A_DATETIME, 3, None, "general", [], 3)],
         [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
@@ -643,6 +683,8 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [],  # delete_own: the scope-entry DELETE RETURNING area_id (General: none)
         # delete_own: parent DELETE RETURNING id::text, scope_kind.
         [(_CONVERSATION, "general")],
+        [(0, "q", "a", [])],  # list_history: turn_index, question, answer, provenance
+        [(_MESSAGE, "down", "x")],  # set_feedback RETURNING id::text, value, comment
     ]
 
 
@@ -660,10 +702,10 @@ async def test_conversation_repository_never_commits_or_rollbacks() -> None:
     assert conn.lifecycle == [], (
         f"the adapter MUST NOT drive the transaction lifecycle; it called: {conn.lifecycle!r}"
     )
-    assert len(conn.statements) == 15, (
-        f"expected 15 statements for the 8 methods (find_own is row + entries, the detail "
-        f"read is header + entries + page, and delete_own is lock_timeout + gate + turns + "
-        f"entries + parent); "
+    assert len(conn.statements) == 17, (
+        f"expected 17 statements for the 10 methods (find_own is row + entries, the detail "
+        f"read is header + entries + page, delete_own is lock_timeout + gate + turns + "
+        f"entries + parent, list_history and set_feedback are one each); "
         f"got {len(conn.statements)}: {conn.statements!r}"
     )
 
@@ -942,7 +984,7 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
     )
 
     header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 1, 1)]
-    turns = [("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
+    turns = [("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME, None, None)]
 
     for cursor in (7, None):
         conn = _RecordingConnection([list(header), [], list(turns)])
@@ -983,9 +1025,9 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
 
     header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 3, 3)]
     turns_desc = [
-        ("m3", 2, False, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
-        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
-        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m3", 2, False, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME, None, None),
+        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME, None, None),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME, None, None),
     ]
     conn = _RecordingConnection([header, [], turns_desc])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
@@ -1043,8 +1085,8 @@ async def test_get_own_detail_projects_the_scope_entries_and_the_hidden_markers(
     header = [(_CONVERSATION, "Consulta de área", _A_DATETIME, "selection", 2, 1)]
     entries = [(area_id, None, "Tecnología"), (other_area, ["confidencial"], "Marketing")]
     page_desc = [
-        ("m2", 1, True, None, None, None, None, None, None, _A_DATETIME),
-        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [{"id": "c"}], None, _A_DATETIME),
+        ("m2", 1, True, None, None, None, None, None, None, _A_DATETIME, None, None),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [{"id": "c"}], None, _A_DATETIME, None, None),
     ]
     conn = _RecordingConnection([header, entries, page_desc])
     detail = await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
@@ -1862,3 +1904,191 @@ async def test_insert_message_binds_an_uncited_turn_as_an_empty_array() -> None:
     params = conn.params[0]
     assert isinstance(params, dict)
     assert params["source_collection_ids"] == []
+
+
+# ---------------------------------------------------------------------------
+# streaming-e-hilo-de-conversacion — the thread (D5) and the vote (D6) read and
+# write through THE SAME visibility predicate as the detail (D8)
+# ---------------------------------------------------------------------------
+
+
+def test_detail_history_and_feedback_share_one_visibility_predicate() -> None:
+    """spec conversation-endpoints §Scenario: lectura, historial y voto comparten el predicado.
+
+    Three implementations of "is this turn visible to this reader" can drift,
+    and the one that drifts is the one that leaks: a correct detail read next
+    to a history or a vote that lets a hidden turn through. So every statement
+    that decides visibility MUST embed the exact text ``_visible_turn`` builds
+    for its alias, and NO statement may spell the containment test any other
+    way -- mutating ``_visible_turn`` then turns the detail, history and
+    feedback tests red together.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres import conversation_repository as repo
+
+    statements = {
+        "detail page": (str(repo._LIST_TURNS_SQL), "conversation_messages"),
+        "detail header": (str(repo._GET_CONVERSATION_SQL), "m"),
+        "history": (str(repo._LIST_HISTORY_SQL), "m"),
+        "feedback": (str(repo._SET_FEEDBACK_SQL), "m"),
+    }
+    for name, (sql, alias) in statements.items():
+        assert repo._visible_turn(alias) in sql, (
+            f"the {name} statement MUST build its visibility test with _visible_turn({alias!r}); "
+            f"got: {sql}"
+        )
+        assert sql.count("<@") == sql.count(repo._visible_turn(alias)), (
+            f"the {name} statement spells a containment test outside _visible_turn: {sql}"
+        )
+
+
+def test_list_history_sql_filters_before_the_limit_and_reads_the_newest_first() -> None:
+    """D5: membership, ``answer IS NOT NULL`` and visibility live in the WHERE of ONE
+    statement whose ``ORDER BY turn_index DESC`` precedes the ``LIMIT`` -- the
+    last N VISIBLE turns. The page is inverted to ASC in Python (the behavioural
+    proof is ``test_history_limit_applies_after_the_visibility_filter``).
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_HISTORY_SQL,
+    )
+
+    sql = " ".join(str(_LIST_HISTORY_SQL).split())
+    where = sql[sql.index(" WHERE ") : sql.index(" ORDER BY ")]
+    assert "m.conversation_id = :conversation_id" in where, sql
+    assert "m.answer IS NOT NULL" in where, sql
+    assert sql.index(" WHERE ") < sql.index("ORDER BY m.turn_index DESC") < sql.index("LIMIT"), sql
+    assert "conversations" not in sql.replace("conversation_messages", ""), (
+        f"the history reads the turns only: {sql}"
+    )
+    # RISK-001: each turn's provenance, for the follow-up's union.
+    assert "m.source_collection_ids" in sql[: sql.index(" FROM ")], sql
+
+
+async def test_list_history_returns_the_page_in_ascending_order() -> None:
+    """The adapter reverses the DESC page: oldest first, as a multi-turn prompt needs."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(4, "q4", "a4", [_PROJECT]), (2, "q2", "a2", [])]])
+    turns = await PostgresConversationRepository(conn).list_history(  # type: ignore[arg-type]
+        _CONVERSATION, 2, readable=(_PROJECT,)
+    )
+
+    assert [(t.turn_index, t.question, t.answer, t.source_collection_ids) for t in turns] == [
+        (2, "q2", "a2", ()),
+        (4, "q4", "a4", (_PROJECT,)),
+    ]
+    assert conn.params[0] == {
+        "conversation_id": _CONVERSATION,
+        "limit": 2,
+        "readable": [_PROJECT],
+    }
+
+
+def test_set_feedback_sql_carries_identity_visibility_and_non_null_answer() -> None:
+    """spec conversation-persistence §Scenario: el UPDATE de feedback lleva identidad,
+    visibilidad y respuesta no nula en un solo WHERE.
+
+    Frontera de seguridad. ``id`` alone would let a vote land on a turn of
+    ANOTHER conversation of the same owner; without ``_visible_turn`` a turn
+    hidden by D8 would accept a vote (and echo its state back); without
+    ``answer IS NOT NULL`` a failed turn would. All of them MUST sit in the SAME
+    statement's WHERE, so a zero-row result is the single 404 signal. The
+    statement MUST NOT touch ``conversations``: voting is not activity and MUST
+    NOT reorder the sidebar.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _SET_FEEDBACK_SQL,
+        _visible_turn,
+    )
+
+    sql = " ".join(str(_SET_FEEDBACK_SQL).split())
+    assert sql.startswith("UPDATE conversation_messages "), sql
+    where = sql[sql.index(" WHERE ") : sql.index(" RETURNING ")]
+    for term in (
+        "m.id = :message_id",
+        "m.conversation_id = :conversation_id",
+        "m.answer IS NOT NULL",
+        _visible_turn("m"),
+    ):
+        assert term in where, f"the feedback UPDATE's WHERE MUST carry {term!r}; got: {sql}"
+    assert "conversations" not in sql.replace("conversation_messages", ""), (
+        f"the vote MUST NOT touch the parent row (no touch, no updated_at): {sql}"
+    )
+    set_clause = sql[sql.index(" SET ") : sql.index(" WHERE ")]
+    assert set(re.findall(r"(\w+) =", set_clause)) == {
+        "feedback_value",
+        "feedback_comment",
+        "feedback_updated_at",
+    }, f"the vote MUST write the three feedback columns and nothing else: {set_clause}"
+
+
+async def test_set_feedback_reports_the_persisted_state_or_none() -> None:
+    """One row back -> the persisted state; zero rows -> ``None`` (the 404 signal)."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_MESSAGE, "up", None)], []])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    recorded = await repo.set_feedback(
+        _CONVERSATION, _MESSAGE, value="up", comment=None, readable=(_PROJECT,)
+    )
+    assert recorded is not None
+    assert (recorded.message_id, recorded.value, recorded.comment) == (_MESSAGE, "up", None)
+    assert conn.params[0] == {
+        "conversation_id": _CONVERSATION,
+        "message_id": _MESSAGE,
+        "value": "up",
+        "comment": None,
+        "readable": [_PROJECT],
+    }
+
+    missing = await repo.set_feedback(
+        _CONVERSATION, _MESSAGE, value=None, comment=None, readable=(_PROJECT,)
+    )
+    assert missing is None, "zero rows affected MUST be reported as None, never as a state"
+
+
+async def test_get_own_detail_projects_the_vote_of_a_visible_turn_only() -> None:
+    """D6: the page carries ``feedback_value``/``feedback_comment`` (already NULL on a
+    hidden marker, by the SQL); the adapter builds ``TurnFeedback`` from them and
+    ``None`` when there is no vote. ``feedback_updated_at`` is never read.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+    from mobeats_kb.ports.conversation_repository_port import TurnFeedback
+
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 3, 2)]
+    page = [
+        ("m3", 2, True, None, None, None, None, None, None, _A_DATETIME, None, None),
+        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME, None, None),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME, "down", "why"),
+    ]
+    conn = _RecordingConnection([header, [], page])
+
+    detail = await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
+        _CONVERSATION, 10, None, readable=()
+    )
+
+    assert detail is not None
+    assert [turn.feedback for turn in detail.turns] == [
+        TurnFeedback(value="down", comment="why"),
+        None,
+        None,
+    ]
+
+
+def test_list_turns_sql_nulls_the_vote_of_a_hidden_turn_in_sql() -> None:
+    """D6 + D8: the two vote columns go through ``CASE WHEN v.visible`` like the
+    rest of the content, and the vote's date is not projected at all."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_TURNS_SQL,
+    )
+
+    sql = " ".join(str(_LIST_TURNS_SQL).split())
+    for column in ("feedback_value", "feedback_comment"):
+        assert f"CASE WHEN v.visible THEN {column} END AS {column}" in sql, sql
+    assert "feedback_updated_at" not in sql, sql

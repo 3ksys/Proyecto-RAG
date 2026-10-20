@@ -31,6 +31,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from mobeats_kb.ports.llm_port import LLMPort, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.graph import build_graph
+from tests.support.llm_stream import scripted_stream
 
 _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -82,7 +83,7 @@ def _chunk(source_id: str) -> RetrievedChunk:
 async def _run_graph(*, intent: str, content_types: dict[str, str]) -> None:
     llm = AsyncMock(spec=LLMPort)
     llm.generate_tool = AsyncMock(return_value={"intent": intent, "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -139,7 +140,7 @@ async def test_guard_degraded_attribute_true_only_on_lookup_failure(span_exporte
 
     llm = AsyncMock(spec=LLMPort)
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
     retrieval = AsyncMock()
@@ -199,7 +200,7 @@ async def test_guard_lookup_failure_is_logged(caplog) -> None:
 
     llm = AsyncMock(spec=LLMPort)
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
     retrieval = AsyncMock()

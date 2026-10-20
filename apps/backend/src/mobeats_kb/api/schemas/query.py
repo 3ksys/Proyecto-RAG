@@ -255,10 +255,12 @@ class QueryResponse(BaseModel):
     THE TRAP THIS DOCSTRING EXISTS TO NAME: ``status`` defaults to
     ``"not_implemented_until_b5"`` (a MODEL default pinned by
     ``tests/unit/test_endpoint_schemas.py::test_query_response_defaults_contract``)
-    and the handler overrides it with ``"ok"``. A return path in
-    ``api/routers/query.py`` that forgets ``status=`` therefore answers HTTP 200
-    with a body claiming the endpoint is not implemented — and the default-shape
-    test keeps passing, because it exercises the model rather than the handler.
+    and the turn orchestrator overrides it with ``"ok"`` (``QueryTurn.run`` in
+    ``api/query_turn.py``, which builds the response of BOTH ``/query`` and the
+    stream's ``final``). A return path there that forgets ``status=`` therefore
+    answers HTTP 200 with a body claiming the endpoint is not implemented — and the
+    default-shape test keeps passing, because it exercises the model rather than
+    the orchestrator.
     The handler-side guard is
     ``tests/unit/test_query_router_conversation.py::test_success_path_emits_status_ok_alongside_the_conversation_ids``.
     """

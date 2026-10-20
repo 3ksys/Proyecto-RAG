@@ -10,7 +10,8 @@ barrier — same rule as :class:`OllamaEmbeddingAdapter`). NO vendor LLM SDK is 
 
 Method mapping (Ollama ``/api/chat``):
   - ``generate()``      → POST ``/api/chat`` (``stream=false``) → ``message.content``.
-  - ``stream()``        → POST ``/api/chat`` (``stream=true``)  → yield ``message.content`` deltas.
+  - ``stream_with_usage()`` → the port default: ``generate()`` emitted as ONE delta
+        (no native streaming here; dev/local keeps working with streaming on).
   - ``generate_tool()`` → POST ``/api/chat`` with ``format=<tool input_schema>``
         (Ollama **structured outputs**, ≥0.5) → parse ``message.content`` as JSON →
         return the dict. This is the structured-output equivalent of Anthropic's
@@ -29,7 +30,6 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -95,60 +95,6 @@ class OllamaLLMAdapter(LLMPort):
             data = await self._post_chat(body)
             self._set_usage_attrs(span, data, t0)
             return self._extract_content(data)
-
-    async def stream(
-        self,
-        system: str,
-        messages: list[dict[str, str]],
-        max_tokens: int = 2048,
-    ) -> AsyncIterator[str]:
-        """Stream a completion token by token via ``/api/chat`` (stream=true, NDJSON)."""
-        url = f"{self._base_url}/api/chat"
-        body: dict[str, Any] = {
-            "model": self._model,
-            "messages": self._messages_with_system(system, messages),
-            "stream": True,
-            "options": {"num_predict": max_tokens},
-        }
-        with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
-            span.set_attribute("llm.model", self._model)
-            t0 = time.perf_counter()
-            client = self._http_client if self._http_client is not None else httpx.AsyncClient()
-            owns_client = self._http_client is None
-            try:
-                async with client.stream(
-                    "POST", url, json=body, timeout=httpx.Timeout(self._timeout_s)
-                ) as resp:
-                    if resp.status_code >= 400:
-                        raw = await resp.aread()
-                        raise LLMResponseError(
-                            f"Ollama returned HTTP {resp.status_code}: "
-                            f"{raw.decode('utf-8', 'replace')[:200]}"
-                        )
-                    async for line in resp.aiter_lines():
-                        if not line.strip():
-                            continue
-                        try:
-                            chunk = json.loads(line)
-                        except (json.JSONDecodeError, ValueError):
-                            continue
-                        msg = chunk.get("message")
-                        if isinstance(msg, dict):
-                            piece = msg.get("content")
-                            if piece:
-                                yield piece
-            except httpx.TimeoutException as exc:
-                raise LLMUnavailableError(
-                    f"Ollama did not respond within {self._timeout_s}s: {exc}"
-                ) from exc
-            except httpx.TransportError as exc:
-                raise LLMUnavailableError(
-                    f"Network error communicating with Ollama: {exc}"
-                ) from exc
-            finally:
-                if owns_client:
-                    await client.aclose()
-                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
 
     async def generate_tool(
         self,

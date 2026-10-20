@@ -33,6 +33,7 @@ const LONG_PARAGRAPH =
 const TURNS = Array.from({ length: 4 }, (_, index) => ({
   id: `turn-${index + 1}`,
   hidden: false as const,
+  feedback: null,
   turn_index: index,
   question: `Pregunta fijable numero ${index + 1}`,
   answer: `Respuesta ${index + 1}. ${LONG_PARAGRAPH.repeat(30)}`,

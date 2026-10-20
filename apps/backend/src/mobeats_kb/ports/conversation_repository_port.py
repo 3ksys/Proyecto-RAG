@@ -213,6 +213,47 @@ class ConversationScopeEntryView:
 
 
 @dataclass(frozen=True)
+class ConversationHistoryTurn:
+    """One prior turn of a thread, as a follow-up may see it (design D5).
+
+    Only VISIBLE (D8) and ANSWERED turns ever become one: ``answer`` is a plain
+    ``str``, never ``None``, because a failed turn never reaches this projection.
+    The answer is the PERSISTED text, untruncated and with its citation markers
+    -- truncation and stripping belong to the prompt builder (``rag/history.py``),
+    which is the layer that knows the budget.
+
+    ``source_collection_ids`` is the turn's persisted provenance, never ``None``
+    (a NULL provenance is hidden, so it never reaches this projection). A
+    follow-up whose prompt carries this answer inherits it: the model can
+    restate this turn's content, so the new turn's provenance is the union of
+    its own citations and the provenance of every history turn in its prompt.
+    No default on purpose: a forgotten provenance would contribute nothing to
+    that union, which is the D8 bypass the union exists to close.
+    """
+
+    turn_index: int
+    question: str
+    answer: str
+    source_collection_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RecordedFeedback:
+    """The vote as PERSISTED by ``set_feedback`` -- read back from ``RETURNING`` (design D6).
+
+    ``value`` is ``"up"``, ``"down"`` or ``None`` (no vote); ``comment`` exists only
+    next to ``"down"`` (a database CHECK holds that too). This is what the
+    feedback endpoint answers with, so the response reflects the row, never
+    the request. ``feedback_updated_at`` is deliberately absent: the date of a
+    vote is not exposed.
+    """
+
+    message_id: str
+    value: str | None
+    comment: str | None
+
+
+@dataclass(frozen=True)
 class ConversationSummary:
     """One row of the activity-ordered list, and of a rename's response.
 
@@ -267,13 +308,27 @@ class ConversationSummary:
 
 
 @dataclass(frozen=True)
+class TurnFeedback:
+    """The owner's vote on one VISIBLE turn, as the detail read reports it (design D6).
+
+    ``value`` is ``"up"`` or ``"down"``; ``comment`` exists only next to
+    ``"down"``. A turn without a vote carries ``feedback=None``, never a
+    ``TurnFeedback`` with a ``None`` value. The vote's date is not projected.
+    """
+
+    value: str
+    comment: str | None
+
+
+@dataclass(frozen=True)
 class ConversationTurn:
     """One persisted turn as the detail read returns it — or its hidden marker (D8).
 
     ``hidden`` DISCRIMINATES THE TWO SHAPES. A turn whose provenance is not
     contained in the reader's current readable set (or is NULL) comes back with
-    ``hidden=True`` and its six content fields — ``question``, ``answer``,
-    ``confidence``, ``retrieval_agreement``, ``sources``, ``usage`` — ``None``,
+    ``hidden=True`` and its content fields — ``question``, ``answer``,
+    ``confidence``, ``retrieval_agreement``, ``sources``, ``usage`` and, since
+    streaming-e-hilo-de-conversacion, the owner's ``feedback`` — ``None``,
     nulled IN THE SQL so the content never leaves the database. ``id``,
     ``turn_index`` and ``created_at`` survive, so the marker keeps its place in
     the ``limit``/``before`` window. ``sources`` is ``None`` on a marker, not
@@ -296,6 +351,7 @@ class ConversationTurn:
     sources: list[dict[str, object]] | None
     usage: dict[str, object] | None
     created_at: datetime
+    feedback: TurnFeedback | None
 
 
 @dataclass(frozen=True)
@@ -826,6 +882,60 @@ class ConversationRepositoryPort(abc.ABC):
             ``find_own_for_share`` before the authorization check, and this
             method is only reached once that read matched inside this same
             still-open transaction.
+        """
+
+    @abc.abstractmethod
+    async def list_history(
+        self, conversation_id: str, limit: int, *, readable: tuple[str, ...]
+    ) -> tuple[ConversationHistoryTurn, ...]:
+        """Return the last ``limit`` VISIBLE, ANSWERED turns of the caller's conversation.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        ONE statement carries membership (``conversation_id``), ``answer IS NOT
+        NULL`` and the SAME visibility predicate the detail read uses (D8,
+        ``readable`` = ``authorized.profile.collection_ids``, never the
+        retrieval set) -- all of them BEFORE the ``LIMIT``, so the result is the
+        last N visible turns, not the last N turns filtered afterwards. A hidden
+        or failed turn MUST NOT reach a rewrite or a generator prompt.
+
+        Ordered by ``turn_index`` ASCENDING (oldest first, as a multi-turn
+        prompt reads). Ownership is RLS: another owner's conversation yields
+        ``()``, indistinguishable from an empty thread. ``readable`` is
+        keyword-only and without a default, for the same reason as on
+        ``get_own_detail``.
+        """
+
+    @abc.abstractmethod
+    async def set_feedback(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        value: str | None,
+        comment: str | None,
+        readable: tuple[str, ...],
+    ) -> RecordedFeedback | None:
+        """Write (or clear, with ``value=None``) the owner's vote on one turn.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        ONE ``UPDATE`` whose WHERE carries the identity (``id`` AND
+        ``conversation_id``), the SAME visibility predicate as the detail read
+        (D8, against ``readable`` = ``authorized.profile.collection_ids``) and
+        ``answer IS NOT NULL``. Ownership is RLS. Zero rows -- hidden, foreign,
+        unknown, of another conversation, or failed -- returns ``None``, and
+        the caller answers ONE indistinguishable 404 for all of them; nothing
+        is written in any of those cases.
+
+        It writes the three feedback columns and nothing else -- the app role
+        holds UPDATE on exactly those (migration ``b7c8d9e0f1a2``) -- and it
+        MUST NOT touch ``conversations``: voting is not activity, so there is
+        no ``touch`` and the sidebar order does not move. ``value``/``comment``
+        arrive already validated (comment only with ``"down"``, 1..1000
+        chars); the database CHECKs hold the same invariant underneath.
         """
 
     @abc.abstractmethod

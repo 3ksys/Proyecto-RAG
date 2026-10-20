@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.support.llm_stream import scripted_stream
+
 # ---------------------------------------------------------------------------
 # Constructor
 # ---------------------------------------------------------------------------
@@ -286,7 +288,7 @@ async def test_validate_use_case_survives_aggregate_misclassification_with_no_re
     # The shared analyzer tool call classifies this validate-flow question as
     # "aggregate" (a real possibility now that the enum is shared).
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="generator answer"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))

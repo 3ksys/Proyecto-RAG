@@ -6,19 +6,35 @@ Cubre:
 - generate() NO setea cache_read_input_tokens si el campo no viene en usage.
 - generate_tool() emite span llm.generate con tokens.
 - generate() sin TracerProvider no lanza (no-op, R3).
+- stream_with_usage() (Claude y Bedrock): span llm.generate abierto con start_span
+  (NO como span actual) y cerrado en finally, con tokens del usage final, TTFT y
+  latencia; cerrado también si el consumidor abandona, y con estado de error si
+  el proveedor falla a mitad.
 
 Fixture span_exporter provisto por tests/unit/observability/conftest.py.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.trace import StatusCode
 
+from mobeats_kb.infrastructure.adapters.llm.bedrock_adapter import BedrockAdapter
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
-from mobeats_kb.ports.llm_port import LLMUnavailableError
+from mobeats_kb.ports.llm_port import LLMDelta, LLMUnavailableError
+from tests.support.anthropic_stream import (
+    FakeRawStream,
+    fake_messages_stream,
+    overloaded_error,
+    text_events,
+)
 
 
 def _make_adapter() -> ClaudeAdapter:
@@ -225,3 +241,156 @@ async def test_generate_works_without_tracer_provider() -> None:
         result = await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])
 
     assert result == "answer"
+
+
+# ---------------------------------------------------------------------------
+# stream_with_usage() — Claude y Bedrock comparten la implementación
+# ---------------------------------------------------------------------------
+
+
+def _streaming_claude() -> Any:
+    with patch("mobeats_kb.infrastructure.adapters.llm.claude_adapter.AsyncAnthropic"):
+        return ClaudeAdapter(api_key="test-key", model="claude-sonnet-4-6")
+
+
+def _streaming_bedrock() -> Any:
+    with patch("mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"):
+        return BedrockAdapter(region="us-east-1", model="bedrock-model")
+
+
+_STREAMING = pytest.mark.parametrize(
+    "make_adapter", [_streaming_claude, _streaming_bedrock], ids=["claude", "bedrock"]
+)
+
+
+def _llm_spans(exporter: Any) -> list[Any]:
+    return [s for s in exporter.get_finished_spans() if s.name == "llm.generate"]
+
+
+def _the_llm_span(exporter: Any) -> Any:
+    spans = _llm_spans(exporter)
+    assert len(spans) == 1, f"expected one finished llm.generate span, got {len(spans)}"
+    return spans[0]
+
+
+@pytest.mark.asyncio
+@_STREAMING
+async def test_stream_with_usage_emits_llm_span_with_tokens_and_ttft(
+    span_exporter: Any, make_adapter: Callable[[], Any]
+) -> None:
+    """20 ms before the first fragment, usage 300/50 at the end: tokens, TTFT and latency."""
+    adapter = make_adapter()
+    raw = FakeRawStream(
+        text_events(
+            "Hola ", "mundo", input_tokens=300, output_tokens=50, cache_read_input_tokens=25
+        ),
+        delay_before_first_text_s=0.02,
+    )
+    adapter._client.messages.stream = fake_messages_stream(raw)
+
+    _ = [item async for item in adapter.stream_with_usage(system="s", messages=[])]
+
+    span = _the_llm_span(span_exporter)
+    attrs = span.attributes
+    assert attrs["llm.model"] == adapter._model
+    assert attrs["llm.input_tokens"] == 300
+    assert attrs["llm.output_tokens"] == 50
+    assert attrs["llm.cache_read_input_tokens"] == 25
+    assert attrs["llm.ttft_ms"] >= 20
+    assert attrs["llm.latency_ms"] >= attrs["llm.ttft_ms"]
+    assert span.status.status_code != StatusCode.ERROR
+
+
+@pytest.mark.asyncio
+@_STREAMING
+async def test_stream_with_usage_span_omits_ttft_and_cache_when_absent(
+    span_exporter: Any, make_adapter: Callable[[], Any]
+) -> None:
+    """Triangulation: no text fragment -> no llm.ttft_ms; no cache read -> no cache attribute."""
+    adapter = make_adapter()
+    raw = FakeRawStream(text_events(input_tokens=7, output_tokens=0))
+    adapter._client.messages.stream = fake_messages_stream(raw)
+
+    _ = [item async for item in adapter.stream_with_usage(system="s", messages=[])]
+
+    span = _the_llm_span(span_exporter)
+    assert span.attributes["llm.input_tokens"] == 7
+    assert "llm.ttft_ms" not in span.attributes
+    assert "llm.cache_read_input_tokens" not in span.attributes
+    assert span.attributes["llm.latency_ms"] >= 0
+
+
+@pytest.mark.asyncio
+@_STREAMING
+async def test_stream_with_usage_span_records_a_mid_stream_error(
+    span_exporter: Any, make_adapter: Callable[[], Any]
+) -> None:
+    """A provider failure mid-stream leaves the span closed, in error, with the exception."""
+    adapter = make_adapter()
+    events = text_events("Hola ", "mundo", input_tokens=5, output_tokens=2)
+    raw = FakeRawStream(events, fail_after=3, error=overloaded_error())
+    adapter._client.messages.stream = fake_messages_stream(raw)
+
+    with pytest.raises(LLMUnavailableError):
+        async for _item in adapter.stream_with_usage(system="s", messages=[]):
+            pass
+
+    span = _the_llm_span(span_exporter)
+    assert span.status.status_code == StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
+    assert "llm.output_tokens" not in span.attributes
+    assert span.attributes["llm.latency_ms"] >= 0
+
+
+@pytest.mark.asyncio
+@_STREAMING
+async def test_stream_with_usage_span_closes_when_the_consumer_abandons_it(
+    span_exporter: Any, make_adapter: Callable[[], Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """One fragment taken here, the iterator closed from ANOTHER task: span ends, no detach error.
+
+    A span made current across a ``yield`` would be detached from a different
+    context here, which OTel reports as "Failed to detach context".
+    """
+    adapter = make_adapter()
+    raw = FakeRawStream(text_events("a", "b", input_tokens=1, output_tokens=2))
+    adapter._client.messages.stream = fake_messages_stream(raw)
+
+    stream = adapter.stream_with_usage(system="s", messages=[])
+    with caplog.at_level(logging.ERROR):
+        assert await anext(stream) == LLMDelta(text="a")
+        assert _llm_spans(span_exporter) == []  # still open while the consumer holds it
+        await asyncio.create_task(stream.aclose())
+
+    assert len(_llm_spans(span_exporter)) == 1
+    assert raw.closed
+    assert not [r for r in caplog.records if "detach" in r.getMessage().lower()]
+
+
+@pytest.mark.asyncio
+@_STREAMING
+async def test_a_span_opened_by_the_consumer_between_deltas_is_not_a_child_of_llm_generate(
+    span_exporter: Any, make_adapter: Callable[[], Any]
+) -> None:
+    """llm.generate nests under the span current when the stream opens, and never becomes current.
+
+    The consumer's own spans, opened while it handles each delta, stay children of
+    the consumer's span: the LLM span does not leak into the consumer's context.
+    """
+    adapter = make_adapter()
+    raw = FakeRawStream(text_events("a", "b", input_tokens=1, output_tokens=2))
+    adapter._client.messages.stream = fake_messages_stream(raw)
+    tracer = trace.get_tracer("test.consumer")
+
+    with tracer.start_as_current_span("consumer") as consumer:
+        async for item in adapter.stream_with_usage(system="s", messages=[]):
+            if isinstance(item, LLMDelta):
+                with tracer.start_as_current_span("consumer.child"):
+                    pass
+
+    consumer_id = consumer.get_span_context().span_id
+    llm_span = _the_llm_span(span_exporter)
+    children = [s for s in span_exporter.get_finished_spans() if s.name == "consumer.child"]
+    assert len(children) == 2
+    assert all(child.parent.span_id == consumer_id for child in children)
+    assert llm_span.parent.span_id == consumer_id

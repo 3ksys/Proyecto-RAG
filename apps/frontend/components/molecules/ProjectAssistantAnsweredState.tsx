@@ -114,7 +114,7 @@ const FRAGMENT_TOOLTIP_TEXT = "Fragmento utilizado para generar esta respuesta";
 interface ProjectAssistantAnsweredStateProps {
   question: string;
   feedbackValue: "up" | "down" | null;
-  onVote: (value: "up" | "down") => void;
+  onVote: (value: "up" | "down" | null) => void;
   onOpenSources: () => void;
 }
 

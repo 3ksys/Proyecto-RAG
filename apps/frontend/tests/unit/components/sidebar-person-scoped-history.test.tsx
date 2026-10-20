@@ -64,6 +64,22 @@ vi.mock("@/lib/api/client", () => ({
   },
 }));
 
+// streaming-e-hilo-de-conversacion: the chat now asks through `POST /query/stream`.
+// The stream reader is routed into the SAME backend stub as `POST /query`, so this
+// file intercepts the query request on both endpoints (chat-query
+// §post-query-en-este-spec-designa-la-request-de-consulta) and the stub stays the
+// single source of what the server answers.
+vi.mock("@/lib/api/queryStream", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/queryStream")>();
+  const client = await import("@/lib/api/client");
+  return {
+    ...actual,
+    streamQuery: vi.fn((body: unknown) =>
+      client.apiClient("/query/stream", { method: "POST", body: JSON.stringify(body) })
+    ),
+  };
+});
+
 import { apiClient } from "@/lib/api/client";
 
 // ---------------------------------------------------------------------------

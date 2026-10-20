@@ -40,6 +40,16 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/api/useQueryKnowledge");
+// streaming-e-hilo-de-conversacion: this file mocks TanStack's client, so the vote
+// mutation is replaced by an inert hook that shows the persisted vote as-is.
+vi.mock("@/lib/api/useAnswerFeedback", () => ({
+  useAnswerFeedback: () => ({
+    vote: () => {},
+    displayed: (_messageId: string, persisted: unknown) => persisted,
+    isVoting: () => false,
+    error: null,
+  }),
+}));
 vi.mock("@/lib/auth/useAuth");
 vi.mock("@/lib/api/useConversationTurns");
 vi.mock("@/lib/api/useLatestConversation");
@@ -94,6 +104,8 @@ function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
     data: undefined,
     error: null,
     reset: vi.fn(),
+    abort: vi.fn(),
+    streaming: null,
     ...overrides,
   } as UseQueryKnowledgeReturn);
 }
@@ -128,6 +140,7 @@ const TWO_TURN_CONVERSATION: ConversationDetail = {
     {
       id: "turn-1",
       hidden: false,
+      feedback: null,
       turn_index: 0,
       question: "primera pregunta del servidor",
       answer: "primera respuesta del servidor",
@@ -140,6 +153,7 @@ const TWO_TURN_CONVERSATION: ConversationDetail = {
     {
       id: "turn-2",
       hidden: false,
+      feedback: null,
       turn_index: 1,
       question: "segunda pregunta del servidor",
       answer: "segunda respuesta del servidor",

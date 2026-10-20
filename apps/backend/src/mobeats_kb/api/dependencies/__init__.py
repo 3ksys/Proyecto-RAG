@@ -82,6 +82,7 @@ from functools import lru_cache
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mobeats_kb.api.in_flight import InFlightTurns
 from mobeats_kb.api.settings import Settings, get_settings  # noqa: F401 — re-exported
 from mobeats_kb.infrastructure.adapters.auth.code_exchange_adapter import (
     HttpCodeExchangeAdapter,
@@ -114,6 +115,7 @@ from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
     OpenSearchSearchAdapter,
 )
 from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
+from mobeats_kb.infrastructure.config.env_query_tuning import EnvQueryTuningProvider
 from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository import (
     PostgresDriveSyncEventLogRepository,
@@ -133,6 +135,7 @@ from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.identity_port import IdentityResolverPort
 from mobeats_kb.ports.llm_port import LLMPort
+from mobeats_kb.ports.query_tuning_port import QueryTuningPort
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.ports.storage_port import StoragePort
@@ -631,6 +634,46 @@ def get_search_adapter() -> SearchPort:
         auth_mode=settings.opensearch_auth_mode,
         aws_region=settings.opensearch_aws_region,
     )
+
+
+@lru_cache(maxsize=1)
+def get_query_tuning() -> QueryTuningPort:
+    """Return the SINGLETON ``QueryTuningPort`` (streaming-e-hilo-de-conversacion, D7).
+
+    THE ONLY SEAM FOR A TURN'S TUNABLES. A handler depends on this, calls
+    ``await port.for_org(claims.org_id)`` ONCE per request and passes the
+    resulting ``QueryTuning`` down as a value: no node and no adapter reads
+    settings on its own. Today the port is the environment
+    (``EnvQueryTuningProvider``); the persisted per-org settings screen will
+    replace it here without touching a caller.
+
+    Memoized like ``get_settings()``: the value only changes with a restart.
+    Tests override this via ``app.dependency_overrides[get_query_tuning]``.
+    """
+    return EnvQueryTuningProvider.from_settings(get_settings())
+
+
+def get_in_flight_turns(request: Request) -> InFlightTurns:
+    """Return the app's ``InFlightTurns`` registry (streaming-e-hilo-de-conversacion, D4).
+
+    The producer of a turn is a task the request does NOT own; the registry holds
+    the strong reference and is what the lifespan drains on shutdown. Lives on
+    ``app.state``, created by the lifespan in ``api/main.py``, so one registry per
+    process and it is the one drained on shutdown.
+
+    An app that never ran the lifespan has no registry: that is a wiring error, and
+    it fails loudly here rather than falling back to a registry nothing drains.
+    """
+    try:
+        registry: InFlightTurns = request.app.state.in_flight_turns
+    except AttributeError as exc:
+        raise RuntimeError(
+            "app.state.in_flight_turns is missing: the in-flight turn registry is "
+            "created by the application lifespan, and this app was started without "
+            "it. Run the app with its lifespan (or install a registry in the test "
+            "harness) so turns in flight are drained on shutdown."
+        ) from exc
+    return registry
 
 
 @lru_cache(maxsize=1)

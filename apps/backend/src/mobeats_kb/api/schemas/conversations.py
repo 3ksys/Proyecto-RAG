@@ -45,7 +45,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from mobeats_kb.application.services.conversation_title import CONVERSATION_TITLE_MAX_LEN
 
@@ -171,6 +171,21 @@ class ListConversationsResponse(BaseModel):
     conversations: list[ConversationSummaryOut]
 
 
+#: The two values a vote can take (answer-feedback); "no vote" is ``null``.
+FeedbackValue = Literal["up", "down"]
+
+
+class TurnFeedbackOut(BaseModel):
+    """The owner's vote on one visible turn (answer-feedback, design D6).
+
+    ``comment`` exists only next to ``"down"``. The vote's DATE is deliberately
+    not part of the contract.
+    """
+
+    value: FeedbackValue
+    comment: str | None
+
+
 class ConversationTurnOut(BaseModel):
     """One persisted turn — or, with ``hidden: true``, its marker (design D8).
 
@@ -211,6 +226,10 @@ class ConversationTurnOut(BaseModel):
     sources: list[dict[str, Any]] | None
     usage: dict[str, Any] | None
     created_at: datetime
+    #: streaming-e-hilo-de-conversacion D6: ``null`` when there is no vote AND on a
+    #: hidden marker (nulled in SQL with the rest of the content). Required, never
+    #: defaulted: an absent key would read as "the server forgot" on the client.
+    feedback: TurnFeedbackOut | None
 
 
 class ConversationDetailResponse(BaseModel):
@@ -269,6 +288,45 @@ class RenameConversationRequest(BaseModel):
         is a better message than an ``AttributeError`` raised from here.
         """
         return value.strip() if isinstance(value, str) else value
+
+
+#: The longest comment a ``down`` vote may carry (answer-feedback). The migration
+#: repeats the number in its CHECK (immutable history); the migration test reads
+#: the constraint back, so the two copies are tied by a test.
+FEEDBACK_COMMENT_MAX_LEN = 1000
+
+
+class FeedbackRequest(BaseModel):
+    """``PUT /conversations/{conversation_id}/messages/{message_id}/feedback`` body.
+
+    ``value`` is REQUIRED and nullable: ``null`` clears the vote and its comment
+    (there is no DELETE on this route, design D6). ``comment`` is optional and
+    exists only next to ``"down"``, with 1..1000 characters — a comment with
+    any other value is a 422, and so is an empty one (``""`` is not "no
+    comment"; ``null`` is). ``up`` therefore always persists ``comment = null``,
+    which is what makes switching to ``up`` clear a previous comment. The
+    database CHECKs hold the same invariant underneath this validation.
+    """
+
+    value: FeedbackValue | None
+    comment: str | None = Field(default=None, min_length=1, max_length=FEEDBACK_COMMENT_MAX_LEN)
+
+    @model_validator(mode="after")
+    def _comment_only_with_down(self) -> FeedbackRequest:
+        if self.comment is not None and self.value != "down":
+            raise ValueError("comment is only allowed with value 'down'")
+        return self
+
+
+class FeedbackResponse(BaseModel):
+    """``200`` body: the vote AS PERSISTED (read back from the UPDATE's RETURNING).
+
+    Exactly three keys. No owner, no tenant, no turn content, no date.
+    """
+
+    message_id: str
+    value: FeedbackValue | None
+    comment: str | None
 
 
 class ShareConversationRequest(BaseModel):

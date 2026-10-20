@@ -49,6 +49,16 @@ import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 // ChatPageLayout.test.tsx, minus `useSources` (ChatPanel never called it; that hook
 // belonged to the now-deleted DocumentsSidebar).
 vi.mock("@/lib/api/useQueryKnowledge");
+// streaming-e-hilo-de-conversacion: this file mocks TanStack's client, so the vote
+// mutation is replaced by an inert hook that shows the persisted vote as-is.
+vi.mock("@/lib/api/useAnswerFeedback", () => ({
+  useAnswerFeedback: () => ({
+    vote: () => {},
+    displayed: (_messageId: string, persisted: unknown) => persisted,
+    isVoting: () => false,
+    error: null,
+  }),
+}));
 vi.mock("@/lib/auth/useAuth");
 // ChatPanel (rendered by ChatPage) also calls these two hooks directly (added in
 // slice (b), Phase 1/2). They were never mocked here, so — once the mocked
@@ -126,7 +136,10 @@ vi.mock("@/lib/api/useCollections", () => ({
 // a second instance — `single-query-client-for-app`). This file renders `ChatPage`
 // without a real provider, so `useQueryClient` is stubbed to one spy object whose
 // `prefetchQuery` the tests below drive.
-const queryClientSpies = { prefetchQuery: vi.fn(), setQueryData: vi.fn() };
+// `invalidateQueries`: the REAL `useQueryKnowledge` some tests mount reads this client
+// too, and its settle paths invalidate the conversation caches
+// (streaming-e-hilo-de-conversacion).
+const queryClientSpies = { prefetchQuery: vi.fn(), setQueryData: vi.fn(), invalidateQueries: vi.fn() };
 vi.mock("@tanstack/react-query", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-query")>(
     "@tanstack/react-query"
@@ -176,6 +189,8 @@ function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
     data: undefined,
     error: null,
     reset: vi.fn(),
+    abort: vi.fn(),
+    streaming: null,
     ...overrides,
   } as UseQueryKnowledgeReturn);
 }
@@ -265,6 +280,8 @@ function mockQueryKnowledgeWithDeferredSubmit(response: QueryResponse) {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as UseQueryKnowledgeReturn;
   });
   return {
@@ -300,9 +317,44 @@ function mockQueryKnowledgeWithAsyncSubmit(response: QueryResponse) {
         data: undefined,
         error: null,
         reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
       } as unknown as UseQueryKnowledgeReturn;
     }
   );
+}
+
+/**
+ * mockQueryKnowledgeWithInterruptedSubmit — the query's stream is CUT: the hook-level
+ * `onInterrupted` (read from the LATEST render, like `onSuccess`) fires on a microtask
+ * with the conversation `meta` announced, or `null` for a cut before `meta`.
+ */
+function mockQueryKnowledgeWithInterruptedSubmit(announcedConversationId: string | null) {
+  type OnInterrupted = (announced: string | null, variables: QueryInput) => void;
+  const latestOnInterruptedRef: { current?: OnInterrupted } = {};
+  let deliveries = 0;
+  const stableMutate = (variables: QueryInput) => {
+    Promise.resolve().then(() => {
+      deliveries += 1;
+      latestOnInterruptedRef.current?.(announcedConversationId, variables);
+    });
+  };
+  vi.mocked(useQueryKnowledge).mockImplementation(
+    (options?: { onInterrupted?: OnInterrupted }) => {
+      latestOnInterruptedRef.current = options?.onInterrupted;
+      return {
+        mutate: stableMutate,
+        isPending: false,
+        isSuccess: false,
+        data: undefined,
+        error: null,
+        reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
+      } as unknown as UseQueryKnowledgeReturn;
+    }
+  );
+  return { deliveries: () => deliveries };
 }
 
 async function submitQuestion(question: string) {
@@ -373,6 +425,8 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as ReturnType<typeof useAssignConversationToProject>);
   });
 
@@ -608,6 +662,38 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
         `/chat/${ANSWER.conversation_id}`
       )
     );
+  });
+
+  // chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar (RELIABILITY-002): a
+  // FIRST question whose stream is cut AFTER `meta` canonicalizes to the conversation
+  // `meta` announced — the stream is over, so the navigation unmounts nothing live, and
+  // without it the next question would open a second conversation. Before `meta` there
+  // is no conversation to adopt: no navigation.
+  it("test_a_stream_cut_after_meta_canonicalizes_the_new_query_url", async () => {
+    searchParams = new URLSearchParams("new=1");
+    mockQueryKnowledgeWithInterruptedSubmit("conv-cut-1");
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    await waitFor(() => expect(routerSpies.replace).toHaveBeenCalledWith("/chat/conv-cut-1"));
+    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
+    expect(queryClientSpies.prefetchQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversation", "conv-cut-1"] })
+    );
+  });
+
+  it("test_a_stream_cut_before_meta_does_not_navigate", async () => {
+    searchParams = new URLSearchParams("new=1");
+    const interrupted = mockQueryKnowledgeWithInterruptedSubmit(null);
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    // Non-vacuity: the cut WAS delivered to the panel, it just named no conversation.
+    await waitFor(() => expect(interrupted.deliveries()).toBe(1));
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(queryClientSpies.prefetchQuery).not.toHaveBeenCalled();
   });
 
   it("test_bare_chat_does_not_canonicalize_after_first_answer", async () => {
@@ -1094,6 +1180,7 @@ function conversation(
         ? {
             id: `${id}-turn-1`,
             hidden: true,
+            feedback: null,
             turn_index: 0,
             question: null,
             answer: null,
@@ -1106,6 +1193,7 @@ function conversation(
         : {
             id: `${id}-turn-1`,
             hidden: false,
+            feedback: null,
             turn_index: 0,
             question: "pregunta persistida",
             answer: "respuesta persistida",
@@ -1294,7 +1382,9 @@ describe("chat routes — Área de consulta selector (consulta-multi-area-colecc
       await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
 
       const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-      expect(url).toMatch(/\/query$/);
+      // The query request on either endpoint (streaming-e-hilo-de-conversacion: the
+      // stream by default, the JSON one when streaming is off); the body is the same.
+      expect(url).toMatch(/\/query(\/stream)?$/);
       const raw = String(init.body);
       expect(JSON.parse(raw)).toEqual({
         scope_kind: "selection",
