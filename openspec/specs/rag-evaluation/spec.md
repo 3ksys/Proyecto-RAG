@@ -19,6 +19,11 @@
 > (`openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/evaluacion-de-respuestas/archive-report` (Engram).
 > Se quitó la marca "a crear" de los 32 verificadores fusionados: los tests existen. Las 14 citas
 > heredadas del script RAGAS salieron de `openspec/specs/.citation-baseline.json` en el mismo commit.
+>
+> **Modificado por `git-sha-en-la-imagen`** (carril Chico, archivado el 2026-10-21). **Modificó 1**: `reporte-json-comparable-fuera-del-repo` (párrafo nuevo: `GIT_SHA` horneado en la etapa `runtime` de la imagen del api y pasado por el build de CI con `$CI_COMMIT_SHA`; **agregó 2 escenarios**: imagen y build de CI).
+> Delta de origen: `openspec/changes/archive/2026-10-21-git-sha-en-la-imagen/specs/rag-evaluation/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-21-git-sha-en-la-imagen/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/git-sha-en-la-imagen/archive-report` (Engram).
+> Ajuste de archivado: la fila "Archivos afectados" nombra ahora `apps/backend/Dockerfile`, `.gitlab/ci/build.yml` y `tests/unit/test_image_git_sha.py`.
 
 | Campo | Valor |
 |-------|-------|
@@ -28,7 +33,7 @@
 | Trazabilidad | PRD §6.1 (objetivos de calidad; desvío deliberado en la ubicación del golden dataset, ver `dataset-gold-standard-estructura-valida`); `openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/explore.md` |
 | Decisiones resueltas | AD-005 (faithfulness offline, NO en hot path: hoy `faithfulness_judged`, juzgada por LLM en esta herramienta); AD-004 (cross-encoder si `context_precision < 0.75`): el disparador numérico queda **sin instrumento**, ver `thresholds-objetivo-prd-6-1`; golden dataset real fuera de Git; sin gate de deploy ni job de CI de evaluación (no existe staging); exportación del feedback fuera de esta capability (decisión de permisos, ciclo Grande futuro) |
 | ADR relacionados | ADR-028 (RRF/AD-004 — disparador sin instrumento); ADR-029 (confidence/AD-005 — faithfulness offline); ADR-039 (Bedrock por IRSA en dev — proveedor del juez) |
-| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/ops/evaluate_answers/` (`cli.py`, `dataset.py`, `runner.py`, `metrics.py`, `judge.py`, `report.py`, `__main__.py`); `apps/backend/tests/fixtures/eval/synthetic_conversations.json` (ejemplo sintético); `apps/backend/tests/unit/test_evaluate_answers_*.py` y `test_rag_evaluation_cleanup.py`; `docs/setup/evaluate-answers-runbook.md` (runbook y formato del dataset); `apps/backend/pyproject.toml` y `uv.lock` (sin `ragas`) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/ops/evaluate_answers/` (`cli.py`, `dataset.py`, `runner.py`, `metrics.py`, `judge.py`, `report.py`, `__main__.py`); `apps/backend/tests/fixtures/eval/synthetic_conversations.json` (ejemplo sintético); `apps/backend/tests/unit/test_evaluate_answers_*.py` y `test_rag_evaluation_cleanup.py`; `docs/setup/evaluate-answers-runbook.md` (runbook y formato del dataset); `apps/backend/pyproject.toml` y `uv.lock` (sin `ragas`); `apps/backend/Dockerfile` (etapa `runtime`: `ARG`/`ENV GIT_SHA` y etiqueta OCI de revisión) y `.gitlab/ci/build.yml` (`.buildkit_ecr`: `build-arg:GIT_SHA`), fijados por `apps/backend/tests/unit/test_image_git_sha.py` |
 | Depende de | `query-answering` (`QueryKnowledgeUseCase.stream`, composición de T1 y `retrieval_question` server-only); `rls-multitenancy` (`set_tenant_guc`); `llm-generation` (`LLMPort.generate_tool` y la división de modelo primario/rápido) |
 | Modo testing | **Strict TDD — pytest** — unit con puertos falsos, dentro de la suite principal; la ejecución real contra servicios es manual, desde el pod |
 
@@ -405,6 +410,11 @@ turno: pregunta, respuesta, `retrieval_question`, `rewritten` (`retrieval_questi
 y agregado con `mean`, `min`, `max`, `stdev` y `n` **entre corridas**. Con `n < 3` el agregado MUST
 llevar `anecdotal: true`.
 
+`git_sha` se lee de la variable de entorno `GIT_SHA`. La etapa `runtime` de la imagen del api MUST
+declarar `ARG GIT_SHA` y exportarlo como `ENV GIT_SHA` después de su última instrucción `RUN`, `COPY`
+o `ADD`, y el build de CI de esa imagen MUST pasar `build-arg:GIT_SHA` con `$CI_COMMIT_SHA`. Un build
+sin el argumento deja la variable vacía y el reporte escribe `null`.
+
 El reporte contiene respuestas generadas a partir de documentos reales: `--out` MUST rechazarse
 (exit 2, antes de ejecutar nada) si resuelve dentro de un árbol de trabajo de Git.
 
@@ -414,6 +424,20 @@ El reporte contiene respuestas generadas a partir de documentos reales: `--out` 
 - **WHEN** se lee el JSON de `--out`
 - **THEN** trae todos los campos listados, `dataset_sha256` coincide con el del archivo, y la ruta del dataset no aparece
 - _Verificación pytest (unit):_ `test_report_contains_config_models_dataset_hash_and_per_turn_metrics`
+
+#### Scenario: la imagen del api hornea el commit en GIT_SHA sin romper el caché
+
+- **GIVEN** `apps/backend/Dockerfile`
+- **WHEN** se lee la etapa `runtime`
+- **THEN** declara `ARG GIT_SHA`, exporta `ENV GIT_SHA=${GIT_SHA}` y `LABEL org.opencontainers.image.revision=${GIT_SHA}`, los tres después de la última `RUN`/`COPY`/`ADD` de la etapa, y la etapa `builder` no menciona `GIT_SHA`
+- _Verificación pytest (unit):_ `test_runtime_stage_bakes_git_sha_after_its_last_heavy_layer`
+
+#### Scenario: el build de CI del api pasa el commit completo
+
+- **GIVEN** `.gitlab/ci/build.yml`
+- **WHEN** se leen `.buildkit_ecr` y `build:api`
+- **THEN** el `script` de `.buildkit_ecr` pasa `--opt build-arg:GIT_SHA="$CI_COMMIT_SHA"`, y `build:api` extiende `.buildkit_ecr` sin sobreescribir `script`
+- _Verificación pytest (unit):_ `test_ci_api_build_passes_the_commit_sha_as_git_sha`
 
 #### Scenario: agregados con dispersión y aviso de anécdota
 
