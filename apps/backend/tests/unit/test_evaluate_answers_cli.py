@@ -305,6 +305,25 @@ def test_a_full_run_with_the_judge_writes_the_report_and_exits_0(tmp_path: Path)
     assert str(dataset) not in out.read_text(encoding="utf-8")
 
 
+def test_the_report_config_is_the_scope_the_use_case_streamed_with(tmp_path: Path) -> None:
+    out = tmp_path / "reports" / "report.json"
+    argv = _argv(tmp_path, "--no-judge", "--top-k", "7", "--collection-id", str(uuid.uuid4()))
+
+    with scripted_use_case() as fake:
+        code = cli.main(argv, ports_factory=_PortsFactory())
+
+    assert code == 0
+    config = json.loads(out.read_text(encoding="utf-8"))["config"]
+    assert config["top_k"] == 7 and len(config["collection_ids"]) == 2, "control"
+    assert len(fake.streamed) == 4, "control: 2 turns x 2 runs"
+    for call in fake.streamed:
+        assert call == {
+            "collection_ids": tuple(config["collection_ids"]),
+            "org_id": config["org_id"],
+            "top_k": config["top_k"],
+        }, "the report claims the scope the turns really ran with"
+
+
 def test_a_failing_mapped_metric_exits_1(tmp_path: Path) -> None:
     with scripted_use_case():
         code = cli.main(_argv(tmp_path), ports_factory=_PortsFactory(_ScoringLLM(0.70)))

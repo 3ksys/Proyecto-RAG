@@ -186,11 +186,13 @@ def _settings(aggregate_guard_enabled: bool) -> SimpleNamespace:
 @dataclass
 class _ScriptedUseCase:
     """Stands in for ``QueryKnowledgeUseCase``: records the history of each turn and
-    answers ``answer_for(question)``; ``fail_on`` raises for that question."""
+    the scope it streamed with (``streamed``), and answers ``answer_for(question)``;
+    ``fail_on`` raises for that question."""
 
     answers: dict[str, str | None] = field(default_factory=dict)
     fail_on: frozenset[str] = frozenset()
     histories: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
+    streamed: list[dict[str, Any]] = field(default_factory=list)
 
     def factory(self, **_kwargs: Any) -> _ScriptedUseCase:
         return self
@@ -204,6 +206,14 @@ class _ScriptedUseCase:
         top_k: int = 10,
         history: Sequence[Any] = (),
     ) -> AsyncIterator[Any]:
+        self.streamed.append(
+            {
+                "question": question,
+                "collection_ids": collection_ids,
+                "org_id": org_id,
+                "top_k": top_k,
+            }
+        )
         self.histories.append((question, [dict(t) for t in history]))
         if question in self.fail_on:
             raise RuntimeError(f"boom on {question}")
@@ -348,6 +358,26 @@ async def test_evaluate_answers_never_writes_to_the_database() -> None:
     # Each turn's transaction is rolled back, never committed: a write could not survive.
     assert "commit" not in sm.events
     assert sm.events.count("rollback") == 5
+
+
+@pytest.mark.asyncio
+async def test_evaluate_answers_streams_with_the_operator_org_collections_and_top_k() -> None:
+    # Values that differ from every default (``stream``'s top_k=10, ``_runner``'s 5,
+    # a single collection), so a hard-coded or swapped argument shows up.
+    other_collection = str(uuid.uuid4())
+    fake = _ScriptedUseCase()
+    runner = EvaluationRunner(
+        ports=_ports(), org_id=_ORG, collection_ids=(_COLLECTION, other_collection), top_k=7
+    )
+
+    with patch.object(runner_module, "QueryKnowledgeUseCase", fake.factory):
+        await runner.run(_dataset(("a", 2)), runs=1)
+
+    assert [call["question"] for call in fake.streamed] == ["a-q1", "a-q2"], "control"
+    for call in fake.streamed:
+        assert call["top_k"] == 7, "the operator's --top-k reaches retrieval"
+        assert call["org_id"] == _ORG
+        assert tuple(call["collection_ids"]) == (_COLLECTION, other_collection)
 
 
 # ---------------------------------------------------------------------------

@@ -79,13 +79,15 @@ class ScriptedUseCase:
     """Stands in for ``QueryKnowledgeUseCase``. Per question: the answer
     (default ``"answer to {q}"``), the retrieved source urls (default
     ``["synthetic-a.md"]``) and the retrieval question (default: the question).
-    ``fail_on`` raises for a question; ``constructed`` counts the constructions."""
+    ``fail_on`` raises for a question; ``constructed`` counts the constructions;
+    ``streamed`` records the scope (org, collections, top_k) of every ``stream`` call."""
 
     answers: dict[str, str | None] = field(default_factory=dict)
     sources: dict[str, list[str]] = field(default_factory=dict)
     rewrites: dict[str, str] = field(default_factory=dict)
     fail_on: frozenset[str] = frozenset()
     constructed: int = 0
+    streamed: list[dict[str, Any]] = field(default_factory=list)
 
     def factory(self, **_kwargs: Any) -> ScriptedUseCase:
         self.constructed += 1
@@ -100,6 +102,9 @@ class ScriptedUseCase:
         top_k: int = 10,
         history: Sequence[Any] = (),
     ) -> AsyncIterator[Any]:
+        self.streamed.append(
+            {"collection_ids": tuple(collection_ids), "org_id": org_id, "top_k": top_k}
+        )
         if question in self.fail_on:
             raise RuntimeError(f"boom on {question}")
         answer = self.answers.get(question, f"answer to {question}")
