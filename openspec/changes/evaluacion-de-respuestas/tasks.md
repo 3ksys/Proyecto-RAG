@@ -92,13 +92,13 @@ contra el código que se embarca.
 
 ## Fase 2 — B2: juez, reporte, CLI y retiro de ragas
 
-- [ ] 2.1 **Juez.** RED: `test_judge_scores_faithfulness_against_the_retrieved_source_texts`,
+- [x] 2.1 **Juez.** RED: `test_judge_scores_faithfulness_against_the_retrieved_source_texts`,
   `test_judge_model_defaults_to_the_primary_model_and_flags_self_grading`,
   `test_invalid_judge_output_is_recorded_as_a_judge_error`, `test_no_judge_makes_no_judge_calls`.
   GREEN: `evaluate_answers/judge.py` (tres puntajes por `LLMPort.generate_tool`; puntaje ausente o fuera
   de [0, 1] → `judge_error`, sin redondear; `judge_is_generator_model` + aviso por stderr). La
   construcción del juez recibe settings explícitos (no depende del `lru_cache` de `get_llm_adapter`).
-- [ ] 2.2 **Reporte y exit codes.** RED: `test_report_contains_config_models_dataset_hash_and_per_turn_metrics`,
+- [x] 2.2 **Reporte y exit codes.** RED: `test_report_contains_config_models_dataset_hash_and_per_turn_metrics`,
   `test_report_aggregates_mean_and_spread_and_flags_anecdotal_runs`,
   `test_report_records_the_retrieval_question_of_each_turn`,
   `test_report_metric_names_are_not_ragas_names_and_carry_definitions`,
@@ -108,7 +108,7 @@ contra el código que se embarca.
   `test_no_judge_reports_mapped_metrics_as_not_evaluated`. GREEN: `evaluate_answers/report.py`
   (`dataset_sha256`, sin ruta del dataset; agregados `mean/min/max/stdev/n`, `anecdotal` con `n < 3`;
   estados `pass/fail/not_evaluated/unmapped`; 2 gana sobre 1; `complete: false` ante error).
-- [ ] 2.3 **CLI y guardas.** RED: `test_evaluate_answers_requires_org_dataset_collection_and_out`,
+- [x] 2.3 **CLI y guardas.** RED: `test_evaluate_answers_requires_org_dataset_collection_and_out`,
   `test_evaluate_answers_rejects_out_of_range_runs_and_top_k`, `test_invalid_dataset_fails_before_any_llm_call`,
   `test_evaluate_answers_refuses_an_out_path_inside_a_git_work_tree` (`--out` en un **subdirectorio
   anidado** del repo temporal, no en su raíz, para matar el mutante 3.2b),
@@ -116,7 +116,14 @@ contra el código que se embarca.
   (barrer `.gitlab-ci.yml`, **`.gitlab/ci/*.yml`** y `Taskfile.yml`). GREEN:
   `evaluate_answers/__main__.py` + `cli.py` (argparse; validación y rechazo de `--out` antes de abrir
   sesión o invocar un LLM).
-- [ ] 2.4 **Retiro de ragas y del script heredado.** RED: `test_ragas_is_not_a_backend_dependency`,
+  - [x] 2.3a **Techo por turno** (decisión del orquestador en B2): cada turno corre bajo
+    `asyncio.timeout(tuning.turn_max_duration_s)`, el mismo tunable que respeta T1; pasado el techo el
+    turno queda con `error = "TimeoutError: ..."`, el caso sigue y la corrida sale 2. RED:
+    `test_a_turn_that_exceeds_the_turn_ceiling_is_recorded_as_an_error` (`test_evaluate_answers_runner.py`).
+  - [ ] 2.3b `--judge-model`: **NO implementado** (detenido según "Puntos a vigilar"): juzgar con otro
+    model id exige duplicar la composición del adaptador de `api/dependencies`. El juez corre sobre el
+    adaptador primario (`RunnerPorts.llm` = `get_llm_adapter()`). Requiere decisión.
+- [x] 2.4 **Retiro de ragas y del script heredado.** RED: `test_ragas_is_not_a_backend_dependency`,
   `test_legacy_ragas_eval_directory_is_gone` (`tests/unit/test_rag_evaluation_cleanup.py`). GREEN:
   borrar `apps/backend/eval/`; quitar `ragas` de `pyproject.toml:91` y regenerar con `uv lock` (verificar
   que salen `ragas`, y `langchain-openai`/`openai`/`instructor` solo si nada más los requiere).
@@ -128,12 +135,12 @@ contra el código que se embarca.
   `docs/architecture/estado-actual.md:720`. `CHANGELOG.md` histórico NO se reescribe: entrada nueva.
   Después: `rg -i ragas` y `rg ragas_eval` en todo el repo, **sin `head`**, y clasificar cada resto
   (histórico/archivo vs. colgado).
-- [ ] 2.5 **Runbook y formato.** `docs/setup/evaluate-answers-runbook.md` (patrón
+- [x] 2.5 **Runbook y formato.** `docs/setup/evaluate-answers-runbook.md` (patrón
   `reingest-letter-spaced-pdfs-runbook.md`): ejecución desde el pod, flags, lectura del reporte,
   `n < 3` es anécdota, **regla PII**: dataset y `--out` fuera del repo y fuera de volúmenes compartidos;
   los `source_url` también pueden ser datos personales. Documentar el formato del dataset y la
   advertencia "métricas propias, no RAGAS". Entrada en `CHANGELOG.md`.
-- [ ] 2.6 Gates del lote: los cuatro estáticos + pytest dirigido de B2 + `uv run python -m
+- [x] 2.6 Gates del lote: los cuatro estáticos + pytest dirigido de B2 + `uv run python -m
   mobeats_kb.infrastructure.ops.evaluate_answers --help` (exit 0).
 
 **Checkpoint del orquestador** antes de mutación y gates.
