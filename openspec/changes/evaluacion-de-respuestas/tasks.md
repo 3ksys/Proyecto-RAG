@@ -49,8 +49,8 @@ contra el código que se embarca.
 
 ## Fase 1 — B1: seam y núcleo del runner
 
-- [ ] 1.0 `docker version` (sin daemon no se escriben tests de integración: se declara y se difiere).
-- [ ] 1.1 **Seam `retrieval_question`.** RED: `test_use_case_result_carries_the_retrieval_question`
+- [x] 1.0 `docker version` (sin daemon no se escriben tests de integración: se declara y se difiere).
+- [x] 1.1 **Seam `retrieval_question`.** RED: `test_use_case_result_carries_the_retrieval_question`
   (`tests/unit/use_cases/test_query_knowledge_use_case.py`); `test_query_response_never_carries_the_retrieval_question`
   y `test_query_stream_events_never_carry_the_retrieval_question` (`tests/integration/test_query_turn.py`,
   centinela `REESCRITURA-CENTINELA` buscado en todo el cuerpo/evento y en la fila de
@@ -58,7 +58,7 @@ contra el código que se embarca.
   respuesta campo por campo: **registrar ese verde y confirmarlo por mutación (3.1)**, no por el nombre.
   GREEN: agregar `retrieval_question` a `_shape_result` (`application/use_cases/query_knowledge.py:225`).
   `api/query_turn.py` NO se toca.
-- [ ] 1.2 **Formato del dataset.** RED: `test_synthetic_dataset_example_matches_the_format`,
+- [x] 1.2 **Formato del dataset.** RED: `test_synthetic_dataset_example_matches_the_format`,
   `test_synthetic_dataset_example_uses_only_synthetic_sources`. GREEN:
   `src/mobeats_kb/infrastructure/ops/evaluate_answers/dataset.py` (cargador validado:
   `format_version == 1`, `id` único, `turns` no vacía, `question` no vacía, `expected_sources: list[str]`,

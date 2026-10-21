@@ -1,0 +1,46 @@
+{
+  "format_version": 1,
+  "cases": [
+    {
+      "id": "synthetic-single-turn-leave-policy",
+      "turns": [
+        {
+          "question": "How many days of annual leave does the fictional company Example Corp grant?",
+          "expected_sources": ["synthetic-employee-handbook.md"],
+          "reference_answer": "Example Corp grants 20 working days of annual leave per year."
+        }
+      ]
+    },
+    {
+      "id": "synthetic-two-turn-supplier-onboarding",
+      "turns": [
+        {
+          "question": "What are the steps to onboard a supplier at Example Corp?",
+          "expected_sources": ["synthetic-supplier-onboarding-guide.md"]
+        },
+        {
+          "question": "And what does the second step require?",
+          "expected_sources": ["synthetic-supplier-onboarding-guide.md"],
+          "reference_answer": "The second step requires a signed tax compliance form."
+        }
+      ]
+    },
+    {
+      "id": "synthetic-three-turn-without-expected-source",
+      "turns": [
+        {
+          "question": "Which office hours does the fictional help desk keep?",
+          "expected_sources": ["synthetic-help-desk-faq.md"]
+        },
+        {
+          "question": "Is it open on weekends?",
+          "expected_sources": ["synthetic-help-desk-faq.md"]
+        },
+        {
+          "question": "What is the weather like today?",
+          "expected_sources": []
+        }
+      ]
+    }
+  ]
+}
