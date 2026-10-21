@@ -141,8 +141,13 @@ _NOT_SOURCE = {
 
 # Citas TIPADAS unicamente. `_Verificacion:_` a secas suele citar un comando de
 # shell, no un test, y no es verificable por este medio.
+# Entre la herramienta y `:_` se admite UN calificador entre parentesis
+# (`pytest (unit):_`, `pytest (integracion, testcontainers):_`). Sin el, esas
+# lineas no matcheaban y la cita desaparecia del corpus: 161 citas en 17 specs
+# que el gate daba por OK sin mirarlas (2026-10-21). Los grupos no cambian: 1 es
+# la herramienta y 2 el cuerpo, con o sin calificador.
 CITATION_RE = re.compile(
-    r"_Verificaci[oó]n\s+(pytest|vitest|playwright)\s*:_\s*(.*)",
+    r"_Verificaci[oó]n\s+(pytest|vitest|playwright)\s*(?:\([^)]*\))?\s*:_\s*(.*)",
     re.IGNORECASE,
 )
 # Los nombres van entre backticks. Una linea puede citar varios.
