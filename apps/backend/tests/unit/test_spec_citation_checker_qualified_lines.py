@@ -429,3 +429,65 @@ def test_a_real_marker_after_a_quoted_one_on_the_same_line_is_extracted(
         (1, "pytest", "test_real_after_quoted"),
         (3, "vitest", "test_real_on_the_next_line"),
     ]
+
+
+def test_a_live_name_after_a_citaba_mention_on_a_continuation_line_is_extracted(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`citaba` excluye SOLO el nombre que gobierna -- el backtick que le sigue
+    inmediatamente --, no el resto de la linea. Un nombre vivo despues de la
+    historia sigue siendo la cita (RELIABILITY-002 a)."""
+    got = _collect_at(
+        checker,
+        tmp_path,
+        monkeypatch,
+        "- _Verificación pytest:_",
+        "  antes citaba `test_old_one`; ahora `test_new_one`.",
+        "",
+        "- _Verificación pytest (integración):_",
+        "  (Previously: citaba `test_old_two`, renombrado a `test_new_two`)",
+    )
+
+    assert got == [(1, "pytest", "test_new_one"), (4, "pytest", "test_new_two")]
+
+
+def test_citaba_in_a_marker_body_without_a_governed_name_does_not_block_the_continuation(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un `citaba` que no gobierna ningun nombre (le sigue prosa, no un backtick)
+    no le niega la continuacion al cuerpo (RELIABILITY-002 b). Y en la propia
+    linea del marcador, el nombre gobernado se excluye y el vivo de despues es
+    la cita; si el unico nombre es el gobernado, no hay cita ni continuacion."""
+    got = _collect_at(
+        checker,
+        tmp_path,
+        monkeypatch,
+        "- _Verificación pytest:_ la redacción anterior citaba la capa equivocada; ahora:",
+        "  `test_the_live_one`",
+        "",
+        "- _Verificación pytest:_ antes citaba `test_old_same_line`; ahora `test_new_same_line`",
+        "",
+        "- _Verificación pytest:_ **SIN VERIFICAR.** Lo citaba `test_retired_same_line`.",
+        "  `test_not_its_body`",
+    )
+
+    assert got == [(1, "pytest", "test_the_live_one"), (4, "pytest", "test_new_same_line")]
+
+
+def test_the_line_that_resolves_a_citaba_mention_ends_the_continuation(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cuando el nombre gobernado por `citaba` aparece, la continuacion termina en
+    ESA linea: lo que sigue abajo es el relato del test retirado, no la cita.
+    Caso real: `auto-instrumentation` ("Lo citaba `a` (que a su vez venia
+    renombrado desde `b`)"), donde `b` es OTRO nombre retirado."""
+    got = _collect_at(
+        checker,
+        tmp_path,
+        monkeypatch,
+        "- _Verificación pytest:_ **SIN VERIFICAR.** Lo citaba",
+        "  `test_retired` (que a su vez venía renombrado",
+        "  desde `test_older_retired`), y no encola nada.",
+    )
+
+    assert got == []

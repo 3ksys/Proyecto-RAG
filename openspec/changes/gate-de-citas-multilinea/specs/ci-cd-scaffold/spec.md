@@ -14,7 +14,9 @@ que el gate no miraba (2008 → 2111 tipadas).
 **Fuera de alcance (limitación conocida).** Una línea cuyo cuerpo ya trae un backtick que no es un
 test (`level-access-grants`, `ChatPanel.test.tsx`) y el `test_…` en la línea de abajo sigue sin
 producir cita: un cuerpo con nombres se trata exactamente como antes. El remedio es de escritura
-(nombre del test primero, en la misma línea del marcador).
+(nombre del test primero, en la misma línea del marcador). Tampoco se ve un nombre vivo que cae
+recién en la línea de abajo de la que resuelve un `citaba` ("citaba `a`; ahora" + `b` abajo): esa
+línea termina la continuación, porque distinguirlo del relato del test retirado exige leer prosa.
 
 ## ADDED Requirements
 
@@ -31,8 +33,14 @@ La cita MUST reportarse en el número de línea del marcador.
 El gate MUST NOT mirar la línea siguiente cuando el cuerpo de la propia línea ya tiene nombres
 (sea o no `test_…` el primero), MUST NOT extraer ninguna cita de un marcador citado entre backticks
 (una mención en prosa) —ni de su propia línea ni por continuación; si más adelante en la misma línea
-hay un marcador real, la cita MUST ser de ése—, y MUST tratar `citaba` como historia de la cita, no como cita: el cuerpo
-propio que lo contiene no toma continuación, y en una línea de continuación corta donde aparece.
+hay un marcador real, la cita MUST ser de ése—, y MUST tratar `citaba` como historia de la cita, no como cita.
+
+`citaba` MUST excluir SOLO el nombre que gobierna —el nombre entre backticks que le sigue
+inmediatamente, aunque caiga al principio de la línea siguiente— y MUST NOT excluir nada más: un
+nombre vivo después de la historia, en la misma línea, MUST seguir siendo la cita, y un `citaba` que
+no gobierna ningún nombre MUST NOT negarle la continuación al cuerpo. La línea donde aparece el
+nombre gobernado MUST terminar la continuación (lo de abajo es el relato del test retirado), y un
+marcador cuyo único nombre en su propia línea es el gobernado no produce cita ni toma continuación.
 
 #### Scenario: los nombres en la línea siguiente se extraen en la línea del marcador
 
@@ -111,6 +119,27 @@ propio que lo contiene no toma continuación, y en una línea de continuación c
 - **WHEN** el checker recolecta las citas
 - **THEN** las dos primeras no producen cita y la tercera produce `test_live_name`
 - _Verificación pytest (unit):_ `test_a_historical_citaba_mention_is_not_taken_as_the_continuation_citation`
+
+#### Scenario: `citaba` excluye solo el nombre que gobierna
+
+- **GIVEN** una continuación "antes citaba `` `test_…` ``; ahora `` `test_…` ``", y otra "(Previously: citaba `` `test_…` ``, renombrado a `` `test_…` ``)"
+- **WHEN** el checker recolecta las citas
+- **THEN** cada una produce el nombre vivo, el que va después de la historia, en la línea del marcador
+- _Verificación pytest (unit):_ `test_a_live_name_after_a_citaba_mention_on_a_continuation_line_is_extracted`
+
+#### Scenario: un `citaba` sin nombre gobernado no bloquea la continuación
+
+- **GIVEN** un cuerpo "citaba la capa equivocada; ahora:" con el nombre vivo en la línea de abajo; un cuerpo con el nombre gobernado y otro vivo en la misma línea; y un cuerpo cuyo único nombre es el gobernado, con un `test_…` abajo
+- **WHEN** el checker recolecta las citas
+- **THEN** las dos primeras producen su nombre vivo y la tercera no produce cita
+- _Verificación pytest (unit):_ `test_citaba_in_a_marker_body_without_a_governed_name_does_not_block_the_continuation`
+
+#### Scenario: la línea que resuelve la historia termina la continuación
+
+- **GIVEN** "Lo citaba" al final de la línea del marcador, el nombre retirado al principio de la siguiente, y otro nombre retirado ("renombrado desde …") una línea más abajo
+- **WHEN** el checker recolecta las citas
+- **THEN** no se extrae ninguna cita
+- _Verificación pytest (unit):_ `test_the_line_that_resolves_a_citaba_mention_ends_the_continuation`
 
 #### Scenario: los specs reales tienen citas multilínea en el corpus
 

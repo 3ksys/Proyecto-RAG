@@ -110,10 +110,27 @@ positivos del colector, y se cerraron en el colector, no en el baseline:
    extrayendo los nombres de su linea: el GIVEN de un scenario que mencionaba el
    marcador y un `test_` de ejemplo fabricaba una cita colgada (2026-10-21).
 8. `citaba` ES HISTORIA, NO CITA. "**SIN VERIFICAR.** Lo citaba `test_viejo`"
-   nombra el test RETIRADO de un scenario declarado sin verificar. La
-   continuacion no arranca si el cuerpo propio dice `citaba`, y se corta en la
-   primera linea que lo dice. Es la misma convencion que `(Previously: citaba
-   ...)` del punto 4. Eran 5 citas colgadas fabricadas.
+   nombra el test RETIRADO de un scenario declarado sin verificar. Se excluye
+   SOLO el nombre que `citaba` GOBIERNA: el backtick que le sigue
+   inmediatamente, aunque caiga en la linea de abajo ("Lo citaba" al final de
+   una linea, el nombre al principio de la siguiente). Es la misma convencion
+   que `(Previously: citaba ...)` del punto 4. Eran 5 citas colgadas fabricadas.
+     - Un nombre vivo DESPUES de la historia, en la misma linea, sigue siendo
+       la cita ("antes citaba `a`; ahora `b`" cita `b`).
+     - Un `citaba` que no gobierna ningun nombre (le sigue prosa: "citaba la
+       capa equivocada") no le niega la continuacion al cuerpo.
+     - La linea donde aparece el nombre gobernado TERMINA la continuacion: lo
+       de abajo es el relato del test retirado ("venia renombrado desde `c`",
+       otro nombre muerto), no la cita. Si el marcador trae en su propia linea
+       solo el nombre gobernado, no hay cita ni continuacion.
+   La primera version cortaba la linea entera en `citaba` y le negaba la
+   continuacion a todo cuerpo que lo dijera: un nombre vivo despues de la
+   historia, o en la linea de abajo de un `citaba` sin nombre, se perdia en
+   silencio. Sobre el arbol del 2026-10-21 no habia ninguna instancia; el
+   corpus no cambio con el arreglo.
+   Lo que la regla NO ve, a proposito: "citaba `a`; ahora" con el nombre vivo
+   recien en la linea de abajo. La linea que resuelve la historia termina la
+   continuacion, y distinguir ese caso del relato de arriba exige leer prosa.
 
 Lo que SIGUE sin verse, a proposito: una linea cuyo cuerpo trae un backtick que
 NO es un test (`level-access-grants`, `ChatPanel.test.tsx`) y el `test_...` en
@@ -205,9 +222,10 @@ CONTINUATION_STOP_RE = re.compile(
 # no la cita: es la misma convencion que `(Previously: citaba ...)`. Sin esto la
 # continuacion levantaba como cita el nombre viejo de un scenario declarado
 # **SIN VERIFICAR.** (2026-10-21: 5 casos en `auto-instrumentation` y
-# `semantic-retrieval`). Solo frena la CONTINUACION; un cuerpo con nombres en la
-# propia linea no cambia.
-HISTORICAL_MENTION_RE = re.compile(r"\bcitaba\b", re.IGNORECASE)
+# `semantic-retrieval`). El grupo 1 es el nombre que GOBIERNA: el backtick que le
+# sigue inmediatamente (en el cuerpo ya unido, el salto de linea es un espacio).
+# Solo ese nombre se excluye; lo que va despues sigue contando.
+HISTORICAL_MENTION_RE = re.compile(r"\bcitaba\b(\s*`[A-Za-z_][\w.\-]*`)?", re.IGNORECASE)
 
 PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
 
@@ -289,6 +307,20 @@ def build_js_index() -> set[str]:
     return names
 
 
+def _strip_historical(body: str) -> tuple[str, bool]:
+    """-> (cuerpo sin los nombres que gobierna `citaba`, si gobernaba alguno)."""
+    governed = False
+
+    def drop(m: re.Match[str]) -> str:
+        nonlocal governed
+        if m.group(1) is None:
+            return m.group(0)
+        governed = True
+        return "citaba"
+
+    return HISTORICAL_MENTION_RE.sub(drop, body), governed
+
+
 def _is_quoted(text: str, start: int) -> bool:
     """Un marcador precedido por un backtick es una MENCION en codigo inline."""
     return start > 0 and text[start - 1] == "`"
@@ -325,17 +357,20 @@ def _citation_at(lines: list[str], idx: int) -> tuple[str, str] | None:
     if m is None:
         return None
     body = m.group(2)
-    if not NAME_RE.findall(body) and not HISTORICAL_MENTION_RE.search(body):
+    live, governed = _strip_historical(body)
+    if not NAME_RE.findall(live) and not governed:
         for j in range(after, min(after + MAX_CONTINUATION_LINES, len(lines))):
             if CONTINUATION_STOP_RE.search(lines[j]):
                 break
-            # `citaba` corta DONDE aparece: lo que va antes (un nombre vivo seguido
-            # de `(Previously: citaba ...)`) sigue contando; lo de despues, no.
-            historical = HISTORICAL_MENTION_RE.search(lines[j])
-            body += " " + (lines[j][: historical.start()] if historical else lines[j]).strip()
-            if historical or NAME_RE.findall(body):
+            body += " " + lines[j].strip()
+            # Se re-evalua sobre el cuerpo UNIDO: un `citaba` al final de una linea
+            # gobierna el backtick con que empieza la siguiente.
+            live, governed = _strip_historical(body)
+            # La linea que trae un nombre vivo, o la que resuelve la historia,
+            # termina la continuacion.
+            if governed or NAME_RE.findall(live):
                 break
-    return m.group(1).lower(), body
+    return m.group(1).lower(), live
 
 
 def collect_citations() -> list[tuple[Path, int, str, str]]:
