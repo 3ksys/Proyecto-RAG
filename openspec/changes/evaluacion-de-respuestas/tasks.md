@@ -71,7 +71,7 @@ contra el código que se embarca.
   (`hit_at_k`, `mrr`, `recall_at_k` sobre `source_url` distintos en orden de aparición; `citation_validity`
   reutilizando la regex de marcadores de `rag/history.py`; `declined`; `null` con `expected_sources`
   vacío).
-- [ ] 1.4 **Runner.** RED: `test_evaluate_answers_builds_the_use_case_like_the_query_turn` (espía sobre
+- [x] 1.4 **Runner.** RED: `test_evaluate_answers_builds_the_use_case_like_the_query_turn` (espía sobre
   `QueryKnowledgeUseCase.__init__`: mismos nombres de kwargs, tipos y `aggregate_guard_enabled` que un
   turno de T1 con dependencias falsas), `test_evaluate_answers_arms_the_tenant_guc_before_retrieval`,
   `test_evaluate_answers_never_writes_to_the_database`,
