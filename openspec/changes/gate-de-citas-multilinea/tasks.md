@@ -149,3 +149,65 @@ Revisados uno por uno, todos caen en formas que el requirement excluye a propós
 resueltas, OK · `task ci:validate` rc 0 · `ruff check .` OK · `ruff format --check .` OK (521 files)
 · tests dirigidos 26 passed. `scripts/` no lo lintea CI; `ruff check` sobre el script reporta los 2
 `UP020` que ya existían en HEAD (un `B007` introducido por el lote se corrigió).
+
+## Corrección (review de un lente, `review-reliability`) — 2026-10-21
+
+Una transacción, dos hallazgos del ledger congelado, un commit por hallazgo. Inicio en `6345ba5f`.
+
+- [x] **RELIABILITY-001** (WARNING, determinístico) — `381bb946`. Un marcador entre backticks
+  solo perdía la continuación; los nombres de su PROPIA línea se seguían extrayendo. El GIVEN del
+  primer scenario de este delta (`:38`) mencionaba el marcador y `test_on_the_next_line` en la misma
+  línea: archivarlo fabricaba una cita colgada y el gate salía 1. Ahora un marcador citado no
+  produce NINGUNA cita, y si más adelante en la línea hay un marcador real, la cita es de ése. El
+  GIVEN usa el placeholder `test_…`, como el resto de los ejemplos.
+- [x] **RELIABILITY-002** (WARNING, inferencial) — `416b6114`. `citaba` cortaba el resto de la
+  línea de continuación y le negaba la continuación a todo cuerpo que lo dijera. Ahora excluye SOLO
+  el nombre que gobierna (el backtick que le sigue inmediatamente, aun a través del salto de línea),
+  un `citaba` sin nombre gobernado no bloquea la continuación, y la línea que resuelve la historia
+  termina la continuación.
+
+### RED / GREEN
+
+| Test | RED | GREEN |
+|---|---|---|
+| `test_a_quoted_marker_produces_no_citation_even_with_a_name_on_its_own_line` | exit 1, `AssertionError`: extraía `(1, pytest, test_named_in_prose)` y otro | pass |
+| `test_a_real_marker_after_a_quoted_one_on_the_same_line_is_extracted` | exit 1, `AssertionError`: `(1, 'vitest', …)` en vez de `pytest`; faltaba la cita por continuación | pass |
+| `test_a_live_name_after_a_citaba_mention_on_a_continuation_line_is_extracted` | exit 1, `AssertionError`: `[] == [(1, …test_new_one), (4, …test_new_two)]` | pass |
+| `test_citaba_in_a_marker_body_without_a_governed_name_does_not_block_the_continuation` | exit 1, `AssertionError`: extraía `test_old_same_line`, perdía `test_the_live_one` | pass |
+| `test_the_line_that_resolves_a_citaba_mention_ends_the_continuation` | pasa en RED (afirma ausencia; es la exclusión de hoy) — la custodia el mutante G3 | pass |
+
+### Mutación (contra el código final, sha `e4e043b6`; backup inmediato, OK/MISS, revertido con `cp`, sha igual)
+
+| Mutante | Muere | Por |
+|---|---|---|
+| F1 la mención solo pierde la continuación (vuelta al comportamiento previo) | 2 failed | `AssertionError` |
+| F2 un marcador citado a la izquierda se lleva la línea entera | 1 failed | `AssertionError` |
+| G1 `citaba` vuelve a cortar el resto de la línea | 1 failed | `AssertionError` |
+| G2 `citaba` en el cuerpo vuelve a bloquear la continuación | 1 failed | `AssertionError` |
+| G3 la línea que resuelve la historia ya no termina la continuación | 1 failed | `AssertionError` |
+| G4 el nombre gobernado queda en el cuerpo devuelto | 4 failed | `AssertionError` |
+
+### Corpus
+
+`python scripts/check-spec-citations.py`: antes **2111 / 27**, después **2110 / 27**. La única
+diferencia, línea por línea (volcado completo de `collect_citations()` antes y después):
+`frontend-auth/spec.md:1489`, `test_api_client_clears_and_attempts_no_renewal_on_401` (resolvía).
+Es la fila 3 de la tabla de restauraciones, con el marcador TACHADO y entre backticks
+(`` ~~`_Verificacion vitest:_ …`~~ → `test_…` ``): una mención, no una cita. El mismo test sigue
+citado por `:694`, `:1049` y `:1257`. El arreglo de 002 no cambia ninguna fila del volcado;
+`auto-instrumentation:163/180/223/280` y `semantic-retrieval:125` siguen sin cita,
+`identity-provisioning:679` y `:196` y `auth-integration-tests:118` siguen citando el nombre vivo.
+
+**Archivado simulado**: `_citation_at` sobre cada línea de este delta → 16 citas, las 16 resuelven,
+0 no resueltas (antes: `:38` `test_on_the_next_line` no resolvía).
+
+**Gates**: checker rc 0 (2110/27) · `task ci:validate` rc 0 · `ruff check .` OK · `ruff format
+--check .` OK · los dos archivos de tests del checker 31 passed. Sin cambios en `src/`.
+
+**Limitación nueva, declarada**: un nombre vivo que cae recién en la línea de abajo de la que
+resuelve un `citaba` ("citaba `a`; ahora" + `b` abajo) no se ve: esa línea termina la
+continuación. Medido con esa regla quitada (mutante G3 sobre el árbol real):
+`auto-instrumentation:223` fabrica `test_redis_span_appears_as_child_for_blacklist_check` ("renombrado
+desde", otro nombre retirado; no resuelve → gate rojo) y `:180` fabrica
+`test_exporter_captures_db_system_postgresql_attribute_smoke` (resuelve: una verificación falsa
+de un scenario **SIN VERIFICAR**). Distinguir esos casos del "ahora `b`" exige leer prosa.
