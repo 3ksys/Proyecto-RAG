@@ -45,6 +45,8 @@
 | **Ingesta tabular + respuesta honesta** | `v0.12.0` | ✅ | **Cuatro formatos nuevos** (Markdown, JSON, **XLSX**, **CSV** — de 3 a 7 tipos), **guard de agregación** sobre fuentes tabulares (rechaza en vez de inventar totales), `retrieval_agreement` aditivo con `confidence` **deprecado pero siempre emitido**, cierre de `RISK-002-CAP` (zip bomb vivo vía DOCX), reconciliador de fuentes huérfanas, y el lote de performance del worker (`Embedding` float32, `_bulk`, chunking O(n log k)) |
 | **Producción (`main`)** | — | ⏳ | `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod) |
 
+> **Nota (2026-10-21):** la "eval RAGAS offline" de la fila B5 describe lo que se entregó en ese bloque y nunca llegó a correr donde están los datos. La reemplazó la herramienta de operador `python -m mobeats_kb.infrastructure.ops.evaluate_answers` (`evaluacion-de-respuestas`; runbook en `docs/setup/evaluate-answers-runbook.md`, contrato en `openspec/specs/rag-evaluation/spec.md`); `ragas` y `eval/` ya no existen en el repo.
+
 ### 1.1 Trabajo liberado en `v0.12.0` (posterior a `v0.11.0`)
 
 **Todo lo que esta sección listaba como pendiente ya está mergeado en `dev`, desplegado en AWS

@@ -503,6 +503,8 @@ Observabilidad:
 | `staging` | `mobeats-kb-staging` | Media (Multi-AZ, t3.large) | QA automatizado, RAGAS + Playwright + k6, demos a cliente |
 | `prod` | `mobeats-kb-prod` | Completa (Multi-AZ, m5.xlarge+, auto-scaling) | Producción. SLA 99.9%. Deploy blue-green |
 
+> **Nota (2026-10-21):** "RAGAS" en la fila `staging` es arquitectura objetivo; la evaluación de respuestas vigente es `python -m mobeats_kb.infrastructure.ops.evaluate_answers` (`evaluacion-de-respuestas`), que corre a mano desde el pod de `dev`.
+
 > El entorno `dev` de la tabla v0.1.0 se reemplaza por `local` (Docker Desktop K8s). El mismo chart Helm corre en local y en staging/prod — solo cambia el archivo de values.
 
 ### 6.3 Equivalencias local↔AWS
@@ -562,6 +564,8 @@ Spans custom en operaciones LLM:
 | P2 | Costo LLM diario > 120% del promedio semanal | Mattermost |
 | P3 | RAGAS Faithfulness < 0.80 en run semanal | Mattermost |
 
+> **Nota (2026-10-21):** la alerta P3 de RAGAS no tiene fuente: no hay run semanal y RAGAS ya no es el instrumento. La faithfulness se mide offline como `faithfulness_judged` con `python -m mobeats_kb.infrastructure.ops.evaluate_answers` (`evaluacion-de-respuestas`), manual y sin exportar métricas a alertas.
+
 ---
 
 ## 8. Pipeline CI/CD
@@ -602,6 +606,8 @@ Stage 6: DEPLOY PROD (blue-green)
   └── Health check FAIL → rollback automático a blue (< 2 min)
       (placeholder en B0 — implementar en B8)
 ```
+
+> **Nota (2026-10-21):** la línea RAGAS del Stage 5 es arquitectura objetivo y no existe: no hay staging ni gate de evaluación en CI (decisión de `evaluacion-de-respuestas`). La evaluación de respuestas es manual, con `python -m mobeats_kb.infrastructure.ops.evaluate_answers` (runbook en `docs/setup/evaluate-answers-runbook.md`), y sus métricas no son métricas RAGAS.
 
 ---
 
