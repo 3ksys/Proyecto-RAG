@@ -1,0 +1,111 @@
+# Delta for ci-cd-scaffold
+
+Base: `openspec/specs/ci-cd-scaffold/spec.md`. Carril **Chico** (sin migración, sin capability
+nueva, sin auth/RLS): spec delta + tasks inline, sin `proposal` ni `design`. Se AGREGA un
+requirement; `gate-de-citas-ve-lineas-de-verificacion-calificadas` no cambia.
+
+**Problema.** El gate de citas (`scripts/check-spec-citations.py`) leía línea por línea. Con el
+marcador `_Verificación <herramienta>:_` solo en su línea y los nombres en la siguiente, el cuerpo
+capturado quedaba vacío y la cita desaparecía del corpus; con el calificador partido en dos líneas
+(`(…` en una, `…):_` en la siguiente), el marcador ni siquiera matcheaba. Es un falso negativo: se
+ve igual que "ninguna cita nueva sin resolver". Medido el 2026-10-21 al cerrarlo: **103 citas**
+que el gate no miraba (2008 → 2111 tipadas).
+
+**Fuera de alcance (limitación conocida).** Una línea cuyo cuerpo ya trae un backtick que no es un
+test (`level-access-grants`, `ChatPanel.test.tsx`) y el `test_…` en la línea de abajo sigue sin
+producir cita: un cuerpo con nombres se trata exactamente como antes. El remedio es de escritura
+(nombre del test primero, en la misma línea del marcador).
+
+## ADDED Requirements
+
+### Requirement: gate-de-citas-lee-citas-multilinea
+
+Cuando una línea abre una cita tipada (`_Verificación <herramienta>:_`, con o sin calificador) y su
+cuerpo en esa misma línea no tiene ningún nombre entre backticks, el gate MUST seguir leyendo el
+cuerpo en las líneas siguientes hasta un corte —línea en blanco, item nuevo de lista (`- `, `* `,
+`+ `, numerado), encabezado, línea `**GIVEN/WHEN/THEN/AND**`, fence de código u otro marcador
+`_Verificación`— o hasta un tope de `MAX_CONTINUATION_LINES` líneas. Un calificador abierto al
+final de la línea MUST unirse con las líneas siguientes hasta cerrar en `):_`, con el mismo tope.
+La cita MUST reportarse en el número de línea del marcador.
+
+El gate MUST NOT mirar la línea siguiente cuando el cuerpo de la propia línea ya tiene nombres
+(sea o no `test_…` el primero), MUST NOT tomar continuación de un marcador citado entre backticks
+(una mención en prosa), y MUST tratar `citaba` como historia de la cita, no como cita: el cuerpo
+propio que lo contiene no toma continuación, y en una línea de continuación corta donde aparece.
+
+#### Scenario: los nombres en la línea siguiente se extraen en la línea del marcador
+
+- **GIVEN** `_Verificación pytest (integración):_` solo en la línea 2 y `` `test_on_the_next_line` `` en la 3
+- **WHEN** el checker recolecta las citas
+- **THEN** la cita es `(2, pytest, test_on_the_next_line)`
+- _Verificación pytest (unit):_ `test_names_on_the_line_after_the_marker_are_extracted_at_the_marker_line`
+
+#### Scenario: la continuación abarca varias líneas
+
+- **GIVEN** un marcador seguido de dos líneas de prosa y el nombre en la tercera
+- **WHEN** el checker recolecta las citas
+- **THEN** la cita es ese nombre, y solo el primero cuenta
+- _Verificación pytest (unit):_ `test_the_continuation_spans_several_lines_until_a_name_appears`
+
+#### Scenario: cada corte termina la continuación
+
+- **GIVEN** un marcador vacío seguido de una línea en blanco, un bullet, un item numerado, un encabezado, una línea `**THEN**`/`**AND**` o un fence, y un nombre después del corte
+- **WHEN** el checker recolecta las citas
+- **THEN** no se extrae ninguna cita
+- _Verificación pytest (unit):_ `test_each_stop_condition_ends_the_continuation`
+
+#### Scenario: otro marcador termina la continuación y conserva su propia cita
+
+- **GIVEN** un marcador `pytest` vacío seguido de un marcador `vitest` vacío y un nombre
+- **WHEN** el checker recolecta las citas
+- **THEN** la única cita es del segundo marcador, en su línea
+- _Verificación pytest (unit):_ `test_another_marker_ends_the_continuation_and_keeps_its_own_citation`
+
+#### Scenario: la continuación tiene tope
+
+- **GIVEN** un nombre a `MAX_CONTINUATION_LINES` líneas del marcador y otro una línea más abajo
+- **WHEN** el checker recolecta las citas
+- **THEN** solo se extrae el primero
+- _Verificación pytest (unit):_ `test_the_continuation_is_bounded`
+
+#### Scenario: un calificador partido en dos líneas se extrae
+
+- **GIVEN** `_Verificación pytest (integración, … requiere Docker y` y en la línea siguiente `` `KB_REQUIRE_INTEGRATION=1`):_ `test_…` ``, y otro calificador partido con el nombre en una tercera línea
+- **WHEN** el checker recolecta las citas
+- **THEN** ambos producen su cita en la línea del marcador
+- _Verificación pytest (unit):_ `test_a_qualifier_split_across_two_lines_is_extracted`
+
+#### Scenario: un calificador que nunca cierra no se come el archivo
+
+- **GIVEN** un `(` abierto que cierra recién después de `MAX_CONTINUATION_LINES` líneas
+- **WHEN** el checker recolecta las citas
+- **THEN** no se extrae ninguna cita
+- _Verificación pytest (unit):_ `test_a_split_qualifier_is_bounded`
+
+#### Scenario: una cita en la misma línea no cambia
+
+- **GIVEN** un marcador con `test_same_line` en su línea, y otro cuyo primer nombre es `QueryRequest`, cada uno con un `test_…` en la línea de abajo
+- **WHEN** el checker recolecta las citas
+- **THEN** la única cita es `test_same_line`, en su línea
+- _Verificación pytest (unit):_ `test_a_same_line_citation_is_unchanged`
+
+#### Scenario: un marcador entre backticks es una mención
+
+- **GIVEN** una nota que dice "la base tiene **8** líneas `` `_Verificación pytest:_` ``" y un `test_…` en la línea de abajo
+- **WHEN** el checker recolecta las citas
+- **THEN** no se extrae ninguna cita
+- _Verificación pytest (unit):_ `test_a_marker_quoted_in_inline_code_takes_no_continuation`
+
+#### Scenario: `citaba` es historia, no cita
+
+- **GIVEN** `**SIN VERIFICAR.** Lo citaba` con el nombre retirado abajo; un cuerpo que es un comando seguido de "(Corregido: citaba `` `test_…` ``)"; y una continuación `` `test_live_name` — … (Previously: citaba `test_old_name`) ``
+- **WHEN** el checker recolecta las citas
+- **THEN** las dos primeras no producen cita y la tercera produce `test_live_name`
+- _Verificación pytest (unit):_ `test_a_historical_citaba_mention_is_not_taken_as_the_continuation_citation`
+
+#### Scenario: los specs reales tienen citas multilínea en el corpus
+
+- **GIVEN** `openspec/specs/api-endpoints/spec.md`, con una cita de nombre en la línea siguiente y otra de calificador partido
+- **WHEN** el checker recolecta las citas del árbol real
+- **THEN** las dos figuran como citas de `api-endpoints`
+- _Verificación pytest (unit):_ `test_the_real_tree_has_multiline_citations_in_the_corpus`
