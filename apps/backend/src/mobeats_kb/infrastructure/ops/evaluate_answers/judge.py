@@ -39,10 +39,15 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, TextIO, TypeGuard
+from typing import TYPE_CHECKING, Any, TextIO, TypeGuard
 
-from mobeats_kb.infrastructure.ops.evaluate_answers.runner import EvaluationResult, TurnOutcome
 from mobeats_kb.ports.llm_port import LLMPort
+
+if TYPE_CHECKING:  # the runner pulls the API composition root: types only
+    from mobeats_kb.infrastructure.ops.evaluate_answers.runner import (
+        EvaluationResult,
+        TurnOutcome,
+    )
 
 FAITHFULNESS = "faithfulness_judged"
 ANSWER_RELEVANCE = "answer_relevance_judged"

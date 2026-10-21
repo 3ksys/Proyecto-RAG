@@ -45,7 +45,7 @@ import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mobeats_kb.infrastructure.ops.evaluate_answers.dataset import EvalDataset
 from mobeats_kb.infrastructure.ops.evaluate_answers.judge import (
@@ -63,7 +63,12 @@ from mobeats_kb.infrastructure.ops.evaluate_answers.metrics import (
     distinct_source_urls,
     retrieval_metrics,
 )
-from mobeats_kb.infrastructure.ops.evaluate_answers.runner import EvaluationResult, TurnOutcome
+
+if TYPE_CHECKING:  # the runner pulls the API composition root: types only
+    from mobeats_kb.infrastructure.ops.evaluate_answers.runner import (
+        EvaluationResult,
+        TurnOutcome,
+    )
 
 REPORT_FORMAT_VERSION = 1
 

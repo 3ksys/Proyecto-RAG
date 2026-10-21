@@ -509,3 +509,81 @@ def test_runner_ports_come_from_the_api_factories() -> None:
     assert ports.llm is sentinels["llm"]
     assert ports.fast_llm is sentinels["fast"]
     assert ports.tuning is sentinels["tuning"]
+
+
+# ---------------------------------------------------------------------------
+# The per-turn ceiling: the same tunable T1 honors
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _HangingUseCase:
+    """Hangs on ``hang_on`` (well past the ceiling); answers every other question."""
+
+    hang_on: str
+
+    def factory(self, **_kwargs: Any) -> _HangingUseCase:
+        return self
+
+    async def stream(self, *, question: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        import asyncio
+
+        sources = [{"source_url": "synthetic-a.md", "chunk_index": 0, "text": "t"}]
+        yield Sources(sources=sources)
+        if question == self.hang_on:
+            await asyncio.sleep(5)
+        yield Completed(
+            {
+                "answer": f"answer to {question}",
+                "sources": sources,
+                "source_collection_ids": None,
+                "confidence": None,
+                "usage": None,
+                "retrieval_question": question,
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_exceeds_the_turn_ceiling_is_recorded_as_an_error() -> None:
+    import time
+
+    # ``QueryTuning`` validates the ceiling to 30-120 s: a plain object carries a tiny one.
+    tuning = SimpleNamespace(
+        history_turns=3, history_answer_max_chars=2000, turn_max_duration_s=0.05
+    )
+    hanging = _HangingUseCase(hang_on="a-q1")
+    ports = RunnerPorts(**{**_ports().__dict__, "tuning": _Tuning(tuning)})  # type: ignore[arg-type]
+
+    started = time.perf_counter()
+    with patch.object(runner_module, "QueryKnowledgeUseCase", hanging.factory):
+        result = await _runner(ports).run(_dataset(("a", 2)), runs=1)
+    elapsed = time.perf_counter() - started
+
+    first, second = result.runs[0].cases[0].turns
+    assert first.error is not None and first.error.startswith("TimeoutError: ")
+    assert "turn_max_duration_s" in first.error
+    assert first.answer is None
+    # The case went on, and the timed-out turn never entered the history.
+    assert second.error is None and second.answer == "answer to a-q2"
+    assert elapsed < 2, f"the ceiling cut the hang ({elapsed:.2f}s)"
+
+
+@dataclass
+class _ProviderTimeoutUseCase:
+    def factory(self, **_kwargs: Any) -> _ProviderTimeoutUseCase:
+        return self
+
+    async def stream(self, **_kwargs: Any) -> AsyncIterator[Any]:
+        raise TimeoutError("provider read timeout")
+        yield  # pragma: no cover — makes this an async generator
+
+
+@pytest.mark.asyncio
+async def test_a_provider_timeout_is_not_reported_as_the_turn_ceiling() -> None:
+    fake = _ProviderTimeoutUseCase()
+    with patch.object(runner_module, "QueryKnowledgeUseCase", fake.factory):
+        result = await _runner(_ports()).run(_dataset(("a", 1)), runs=1)
+
+    (turn,) = result.runs[0].cases[0].turns
+    assert turn.error == "TimeoutError: provider read timeout"

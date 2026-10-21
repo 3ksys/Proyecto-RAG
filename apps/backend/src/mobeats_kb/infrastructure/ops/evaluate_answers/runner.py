@@ -36,12 +36,19 @@ Within a case, the GENERATED answer of turn N enters the history of turn N+1 thr
 never enters it (T0 only reads answered turns). Every run starts every case from
 scratch. The tunables are resolved ONCE per execution with ``QueryTuningPort.for_org``.
 
+THE TURN CEILING
+----------------
+Each turn runs under ``asyncio.timeout(tuning.turn_max_duration_s)``, the same tunable
+T1 honors (``api/query_turn.py``): a hung provider would otherwise hang the tool. A
+turn past it is recorded as ``TimeoutError`` on that turn, and the case goes on.
+
 Metrics are NOT computed here: the runner returns raw outcomes (answer, sources,
 ``retrieval_question``, usage, timings, error) and the report derives the metrics.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack, aclosing
@@ -196,7 +203,7 @@ class EvaluationRunner:
             # ``answered[-0:]`` is the WHOLE list: 0 has to be its own branch.
             window = answered[-tuning.history_turns :] if tuning.history_turns > 0 else []
             history = build_history(window, answer_max_chars=tuning.history_answer_max_chars)
-            outcome = await self._run_turn(turn, history)
+            outcome = await self._run_turn(turn, history, tuning.turn_max_duration_s)
             outcomes.append(outcome)
             if outcome.error is None and outcome.answer:
                 answered.append(
@@ -209,48 +216,58 @@ class EvaluationRunner:
                 )
         return CaseOutcome(case_id=case.id, turns=tuple(outcomes))
 
-    async def _run_turn(self, turn: EvalTurn, history: Sequence[HistoryTurn]) -> TurnOutcome:
-        first_delta_at: float | None = None
+    async def _run_turn(
+        self, turn: EvalTurn, history: Sequence[HistoryTurn], ceiling_s: float
+    ) -> TurnOutcome:
+        ceiling = asyncio.timeout(ceiling_s)
         try:
-            async with AsyncExitStack() as t1:
-                session = await t1.enter_async_context(self._ports.sessionmaker())
-                # Rolled back, never committed: this tool writes nothing (runs LIFO,
-                # so before the session closes).
-                t1.push_async_callback(session.rollback)
-                conn = await session.connection()
-                await set_tenant_guc(conn, self._claims)  # RLS — BEFORE retrieval
-                uc = QueryKnowledgeUseCase(
-                    embedding=self._ports.embedding,
-                    search=self._ports.search,
-                    llm=self._ports.llm,
-                    retrieval=PgVectorRetrievalAdapter(conn),
-                    fast_llm=self._ports.fast_llm,
-                    source_format_reader=PostgresSourceFormatReader(conn),
-                    aggregate_guard_enabled=get_settings().aggregate_guard_enabled,
-                )
-                # Timings run from the stream's invocation (not from the session):
-                # NOT comparable with rag.stream.ttft_ms, timed from the HTTP turn.
-                started = self._clock()
-                events = uc.stream(
-                    question=turn.question,
-                    collection_ids=self._collection_ids,
-                    org_id=self._org_id,
-                    top_k=self._top_k,
-                    history=history,
-                )
-                async with aclosing(events):
-                    async for event in events:
-                        now = self._clock()
-                        if isinstance(event, Sources):
-                            # Like T1: the retrieval is done, release the connection.
-                            await t1.aclose()
-                        elif isinstance(event, Delta) and first_delta_at is None:
-                            first_delta_at = now
-                        elif isinstance(event, Completed):
-                            return _completed(turn, event.state, started, first_delta_at, now)
-            raise RuntimeError("the turn stream ended without a Completed event")
+            async with ceiling:
+                return await self._stream_turn(turn, history)
         except Exception as exc:  # noqa: BLE001 — recorded on the turn; the run goes on
+            if isinstance(exc, TimeoutError) and ceiling.expired():
+                message = f"the turn exceeded turn_max_duration_s ({ceiling_s:g} s)"
+                return TurnOutcome(turn=turn, error=f"TimeoutError: {message}")
             return TurnOutcome(turn=turn, error=f"{type(exc).__name__}: {exc}")
+
+    async def _stream_turn(self, turn: EvalTurn, history: Sequence[HistoryTurn]) -> TurnOutcome:
+        first_delta_at: float | None = None
+        async with AsyncExitStack() as t1:
+            session = await t1.enter_async_context(self._ports.sessionmaker())
+            # Rolled back, never committed: this tool writes nothing (runs LIFO,
+            # so before the session closes).
+            t1.push_async_callback(session.rollback)
+            conn = await session.connection()
+            await set_tenant_guc(conn, self._claims)  # RLS — BEFORE retrieval
+            uc = QueryKnowledgeUseCase(
+                embedding=self._ports.embedding,
+                search=self._ports.search,
+                llm=self._ports.llm,
+                retrieval=PgVectorRetrievalAdapter(conn),
+                fast_llm=self._ports.fast_llm,
+                source_format_reader=PostgresSourceFormatReader(conn),
+                aggregate_guard_enabled=get_settings().aggregate_guard_enabled,
+            )
+            # Timings run from the stream's invocation (not from the session):
+            # NOT comparable with rag.stream.ttft_ms, timed from the HTTP turn.
+            started = self._clock()
+            events = uc.stream(
+                question=turn.question,
+                collection_ids=self._collection_ids,
+                org_id=self._org_id,
+                top_k=self._top_k,
+                history=history,
+            )
+            async with aclosing(events):
+                async for event in events:
+                    now = self._clock()
+                    if isinstance(event, Sources):
+                        # Like T1: the retrieval is done, release the connection.
+                        await t1.aclose()
+                    elif isinstance(event, Delta) and first_delta_at is None:
+                        first_delta_at = now
+                    elif isinstance(event, Completed):
+                        return _completed(turn, event.state, started, first_delta_at, now)
+        raise RuntimeError("the turn stream ended without a Completed event")
 
 
 def _completed(
