@@ -1157,3 +1157,112 @@ async def test_rag_pipeline_span_closes_after_a_client_disconnect(
     span = _pipeline_span(pipeline_spans)
     assert span.attributes.get("conversation.turn_index") == 0, "closed AFTER T2 persisted the turn"
     assert span.end_time is not None
+
+
+# ---------------------------------------------------------------------------
+# evaluacion-de-respuestas: retrieval_question is server-only
+# (query-answering §el-resultado-del-use-case-expone-retrieval-question-solo-del-lado-del-servidor)
+#
+# api/query_turn.py builds every response and stored row field by field, so these
+# are expected GREEN from the start; mutation 3.1 is what proves they can fail.
+# Each test first asserts that the server-side result DID carry the sentinel, so
+# its absence from the wire is the whitelist and not a rewrite that never ran.
+# ---------------------------------------------------------------------------
+
+_REWRITE_SENTINEL = "REESCRITURA-CENTINELA"
+
+
+class _RewritingLLM(_StreamingLLM):
+    """A follow-up's analyzer rewrites the question to the sentinel; nothing else says it."""
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        result = await super().generate_tool(system, messages, tools, tool_choice)
+        return {**result, "standalone_question": _REWRITE_SENTINEL}
+
+
+@contextlib.contextmanager
+def _shaped_results() -> Iterator[list[dict[str, Any]]]:
+    """Every use-case result the turn produced, read where the server still holds it."""
+    from mobeats_kb.application.use_cases import query_knowledge
+
+    shaped: list[dict[str, Any]] = []
+    original = query_knowledge._shape_result
+
+    def _recording(result: dict[str, Any]) -> dict[str, Any]:
+        out = original(result)
+        shaped.append(out)
+        return out
+
+    with patch.object(query_knowledge, "_shape_result", _recording):
+        yield shaped
+
+
+async def _stored_turns_text(conn: AsyncConnection, owner: str, conversation_id: str) -> str:
+    async with conn.begin():
+        await _as_owner(conn, owner)
+        rows = await conn.execute(
+            sa.text(
+                "SELECT row_to_json(m)::text FROM conversation_messages m "
+                "WHERE m.conversation_id = :cid ORDER BY m.turn_index"
+            ),
+            {"cid": conversation_id},
+        )
+        return "\n".join(row[0] for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_query_response_never_carries_the_retrieval_question(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|rq-json-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first answer", ())])
+
+    with _shaped_results() as shaped:
+        async with turns.client(_tec_reader(owner), _RewritingLLM()) as client:
+            response = await client.post(
+                "/query", json=_general(conversation_id=conversation_id), headers=_BEARER
+            )
+
+    assert response.status_code == 200, response.text
+    assert [r["retrieval_question"] for r in shaped] == [_REWRITE_SENTINEL], (
+        "control: the server-side result carried the rewrite"
+    )
+    assert "retrieval_question" not in response.text
+    assert _REWRITE_SENTINEL not in response.text
+
+
+@pytest.mark.asyncio
+async def test_query_stream_events_never_carry_the_retrieval_question(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|rq-stream-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first answer", ())])
+
+    with _shaped_results() as shaped:
+        async with turns.client(_tec_reader(owner), _RewritingLLM()) as client:
+            response = await _stream(client, _general(conversation_id=conversation_id))
+        await _drain_turns()
+
+    assert response.status_code == 200, response.text
+    assert [r["retrieval_question"] for r in shaped] == [_REWRITE_SENTINEL], (
+        "control: the server-side result carried the rewrite"
+    )
+    frames = _events(_parse_sse(response.text))
+    assert [f.kind for f in frames][-1] == "final", "the stream ran to its final event"
+    for frame in frames:
+        raw = json.dumps(frame.data, ensure_ascii=False)
+        assert "retrieval_question" not in raw, f"{frame.kind} carries the key"
+        assert _REWRITE_SENTINEL not in raw, f"{frame.kind} carries the rewrite"
+    assert "retrieval_question" not in response.text
+    assert _REWRITE_SENTINEL not in response.text
+
+    stored = await _stored_turns_text(app_conn, owner, conversation_id)
+    assert "first answer" in stored and "previous question 0" in stored, "control: rows read"
+    assert len(stored.splitlines()) == 2, "the new turn was persisted next to the seeded one"
+    assert _REWRITE_SENTINEL not in stored

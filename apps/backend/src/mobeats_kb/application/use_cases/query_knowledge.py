@@ -195,7 +195,9 @@ class QueryKnowledgeUseCase:
 
         Returns:
             Dict with keys: answer (str|None), sources (list[dict]), confidence (float|None),
-            usage, and source_collection_ids (tuple[str, ...] | None — server-only).
+            usage, source_collection_ids (tuple[str, ...] | None — server-only) and
+            retrieval_question (str — server-only: the follow-up's rewrite, else
+            the question as typed).
         """
         events = self.stream(
             question=question,
@@ -247,4 +249,9 @@ def _shape_result(result: dict[str, Any]) -> dict[str, Any]:
         "source_collection_ids": tuple(provenance) if provenance is not None else None,
         "confidence": result.get("confidence"),
         "usage": usage,
+        # What retrieval searched: a follow-up's self-contained rewrite, else the
+        # question as typed (stream() seeds it). Server-only, like
+        # source_collection_ids: api/query_turn.py builds every response and stored
+        # row field by field and never forwards it (evaluacion-de-respuestas).
+        "retrieval_question": result.get("retrieval_question") or result.get("question"),
     }

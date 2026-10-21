@@ -637,3 +637,49 @@ async def test_a_first_question_builds_the_parallel_topology():
         await uc.execute(question="q", collection_ids=("p",), org_id="o")
 
     assert built["followup"] is False
+
+
+# ---------------------------------------------------------------------------
+# evaluacion-de-respuestas: retrieval_question is a server-only result key
+# (query-answering §el-resultado-del-use-case-expone-retrieval-question-solo-del-lado-del-servidor)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_use_case_result_carries_the_retrieval_question():
+    """The Completed state carries the analyzer's rewrite, else the question as typed.
+
+    REAL graph with fake ports: on a follow-up the analyzer's tool call returns a
+    ``standalone_question``, which the graph writes into ``retrieval_question``. A
+    first question (no history) is never rewritten, so the key echoes it.
+    """
+    from mobeats_kb.application.use_cases.query_knowledge import Completed, QueryKnowledgeUseCase
+
+    ports = _real_graph_ports()
+    ports["llm"].generate_tool = AsyncMock(
+        return_value={
+            "intent": "query",
+            "filters": {},
+            "standalone_question": "segundo paso del alta",
+        }
+    )
+    history = [
+        {"question": "¿cómo doy de alta?", "answer": "En tres pasos.", "source_collection_ids": ()}
+    ]
+    followup = [
+        e
+        async for e in QueryKnowledgeUseCase(**ports).stream(
+            question="¿y el segundo?", collection_ids=("p",), org_id="o", history=history
+        )
+    ]
+    first = [
+        e
+        async for e in QueryKnowledgeUseCase(**_real_graph_ports()).stream(
+            question="q", collection_ids=("p",), org_id="o"
+        )
+    ]
+
+    assert isinstance(followup[-1], Completed)
+    assert followup[-1].state["retrieval_question"] == "segundo paso del alta"
+    assert isinstance(first[-1], Completed)
+    assert first[-1].state["retrieval_question"] == "q"
