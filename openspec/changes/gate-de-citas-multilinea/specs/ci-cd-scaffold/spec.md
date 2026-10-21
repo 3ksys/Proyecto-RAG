@@ -29,15 +29,16 @@ final de la línea MUST unirse con las líneas siguientes hasta cerrar en `):_`,
 La cita MUST reportarse en el número de línea del marcador.
 
 El gate MUST NOT mirar la línea siguiente cuando el cuerpo de la propia línea ya tiene nombres
-(sea o no `test_…` el primero), MUST NOT tomar continuación de un marcador citado entre backticks
-(una mención en prosa), y MUST tratar `citaba` como historia de la cita, no como cita: el cuerpo
+(sea o no `test_…` el primero), MUST NOT extraer ninguna cita de un marcador citado entre backticks
+(una mención en prosa) —ni de su propia línea ni por continuación; si más adelante en la misma línea
+hay un marcador real, la cita MUST ser de ése—, y MUST tratar `citaba` como historia de la cita, no como cita: el cuerpo
 propio que lo contiene no toma continuación, y en una línea de continuación corta donde aparece.
 
 #### Scenario: los nombres en la línea siguiente se extraen en la línea del marcador
 
-- **GIVEN** `_Verificación pytest (integración):_` solo en la línea 2 y `` `test_on_the_next_line` `` en la 3
+- **GIVEN** `_Verificación pytest (integración):_` solo en la línea 2 y `` `test_…` `` en la 3
 - **WHEN** el checker recolecta las citas
-- **THEN** la cita es `(2, pytest, test_on_the_next_line)`
+- **THEN** la cita es ese nombre, con herramienta `pytest`, reportada en la línea 2
 - _Verificación pytest (unit):_ `test_names_on_the_line_after_the_marker_are_extracted_at_the_marker_line`
 
 #### Scenario: la continuación abarca varias líneas
@@ -91,10 +92,18 @@ propio que lo contiene no toma continuación, y en una línea de continuación c
 
 #### Scenario: un marcador entre backticks es una mención
 
-- **GIVEN** una nota que dice "la base tiene **8** líneas `` `_Verificación pytest:_` ``" y un `test_…` en la línea de abajo
+- **GIVEN** una nota que dice "la base tiene **8** líneas `` `_Verificación pytest:_` ``" y un `test_…` en la línea de abajo; y otra línea con el marcador entre backticks y un `test_…` entre backticks en esa MISMA línea
 - **WHEN** el checker recolecta las citas
 - **THEN** no se extrae ninguna cita
 - _Verificación pytest (unit):_ `test_a_marker_quoted_in_inline_code_takes_no_continuation`
+- _Verificación pytest (unit):_ `test_a_quoted_marker_produces_no_citation_even_with_a_name_on_its_own_line`
+
+#### Scenario: un marcador real después de una mención en la misma línea se extrae
+
+- **GIVEN** una línea con un marcador `vitest` entre backticks y, más adelante, un marcador `pytest` real con su nombre; y otra con la mención primero y un marcador real vacío cuyo nombre está en la línea de abajo
+- **WHEN** el checker recolecta las citas
+- **THEN** cada línea produce la cita de su marcador REAL —herramienta, cuerpo y continuación—, no la de la mención
+- _Verificación pytest (unit):_ `test_a_real_marker_after_a_quoted_one_on_the_same_line_is_extracted`
 
 #### Scenario: `citaba` es historia, no cita
 

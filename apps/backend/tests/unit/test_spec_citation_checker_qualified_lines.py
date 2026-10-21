@@ -385,3 +385,47 @@ def test_the_real_tree_has_multiline_citations_in_the_corpus(checker: ModuleType
     )
     assert next_line in cited
     assert split in cited
+
+
+def test_a_quoted_marker_produces_no_citation_even_with_a_name_on_its_own_line(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un marcador entre backticks es una MENCION: no produce cita ni por
+    continuacion ni con un nombre en su PROPIA linea. Caso real (RELIABILITY-001):
+    el GIVEN de un scenario del delta de `ci-cd-scaffold` mencionaba el marcador
+    y un nombre de ejemplo en la misma linea, y archivarlo fabricaba una cita
+    colgada que hacia fallar el gate."""
+    got = _collect_at(
+        checker,
+        tmp_path,
+        monkeypatch,
+        "- **GIVEN** `` `_Verificación pytest (integración):_` `` solo en la línea 2 y "
+        "`` `test_named_in_prose` `` en la 3",
+        "> La base tiene líneas `_Verificación vitest:_` como `test_also_in_prose`.",
+    )
+
+    assert got == []
+
+
+def test_a_real_marker_after_a_quoted_one_on_the_same_line_is_extracted(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Si el marcador de mas a la izquierda esta entre backticks, se sigue buscando
+    un marcador REAL mas adelante en la misma linea: la mencion no se lleva la
+    linea entera. Y la cita es de ESE marcador -- su herramienta, su cuerpo y su
+    continuacion --, no de la mencion."""
+    got = _collect_at(
+        checker,
+        tmp_path,
+        monkeypatch,
+        "> Las líneas `_Verificación vitest:_` se escriben así: "
+        "_Verificación pytest:_ `test_real_after_quoted`",
+        "",
+        "> Igual que las `_Verificación pytest:_` de arriba: _Verificación vitest:_",
+        "  `test_real_on_the_next_line`",
+    )
+
+    assert got == [
+        (1, "pytest", "test_real_after_quoted"),
+        (3, "vitest", "test_real_on_the_next_line"),
+    ]

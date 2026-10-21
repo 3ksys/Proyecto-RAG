@@ -102,8 +102,13 @@ El triage del 2026-10-21 (+103 citas visibles, 2008 -> 2111) dejo dos falsos
 positivos del colector, y se cerraron en el colector, no en el baseline:
 
 7. UN MARCADOR ENTRE BACKTICKS ES UNA MENCION. Una nota que dice "la base tiene
-   8 lineas `_Verificacion pytest:_`" no es una cita, y su linea de abajo no es
-   su cuerpo: no toma continuacion.
+   8 lineas `_Verificacion pytest:_`" no es una cita: NO produce ninguna, ni con
+   un nombre en su propia linea ni por continuacion. Si en la misma linea hay
+   despues un marcador REAL, la cita es de ese (su herramienta, su cuerpo, su
+   continuacion). Un marcador cuenta como citado si el caracter anterior es un
+   backtick. La primera version solo le negaba la continuacion y seguia
+   extrayendo los nombres de su linea: el GIVEN de un scenario que mencionaba el
+   marcador y un `test_` de ejemplo fabricaba una cita colgada (2026-10-21).
 8. `citaba` ES HISTORIA, NO CITA. "**SIN VERIFICAR.** Lo citaba `test_viejo`"
    nombra el test RETIRADO de un scenario declarado sin verificar. La
    continuacion no arranca si el cuerpo propio dice `citaba`, y se corta en la
@@ -284,6 +289,20 @@ def build_js_index() -> set[str]:
     return names
 
 
+def _is_quoted(text: str, start: int) -> bool:
+    """Un marcador precedido por un backtick es una MENCION en codigo inline."""
+    return start > 0 and text[start - 1] == "`"
+
+
+def _first_real_marker(text: str) -> re.Match[str] | None:
+    """El primer marcador NO citado de `text`. Una mencion entre backticks no se
+    lleva la linea: se sigue buscando un marcador real mas adelante."""
+    m = CITATION_RE.search(text)
+    while m is not None and _is_quoted(text, m.start()):
+        m = CITATION_RE.search(text, m.start() + 1)
+    return m
+
+
 def _citation_at(lines: list[str], idx: int) -> tuple[str, str] | None:
     """-> (herramienta, cuerpo) si `lines[idx]` abre una cita tipada, o None.
 
@@ -293,23 +312,20 @@ def _citation_at(lines: list[str], idx: int) -> tuple[str, str] | None:
     """
     line = lines[idx]
     after = idx + 1  # primera linea que todavia no forma parte del marcador
-    m = CITATION_RE.search(line)
+    m = _first_real_marker(line)
     if m is None and SPLIT_QUALIFIER_RE.search(line):
         # Calificador partido: unir con las lineas siguientes hasta que cierre.
         joined = line
         for j in range(idx + 1, min(idx + 1 + MAX_CONTINUATION_LINES, len(lines))):
             joined += " " + lines[j].strip()
-            m = CITATION_RE.search(joined)
+            m = _first_real_marker(joined)
             if m is not None:
                 after = j + 1
                 break
     if m is None:
         return None
     body = m.group(2)
-    # Un marcador entre backticks es una MENCION (prosa que habla de las lineas
-    # de verificacion), no una cita: su linea de abajo no es su cuerpo.
-    quoted = m.start() > 0 and line[m.start() - 1] == "`"
-    if not NAME_RE.findall(body) and not quoted and not HISTORICAL_MENTION_RE.search(body):
+    if not NAME_RE.findall(body) and not HISTORICAL_MENTION_RE.search(body):
         for j in range(after, min(after + MAX_CONTINUATION_LINES, len(lines))):
             if CONTINUATION_STOP_RE.search(lines[j]):
                 break
