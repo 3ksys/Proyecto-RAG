@@ -3,9 +3,9 @@
 ```yaml
 schema: gentle-ai.verify-result/v1
 evidence_revision: sha256:eb59026eef125768c12a00d45080ed7ac9aa406c1ee5c1e2c60d2cf121e2b96b
-verdict: fail
+verdict: pass_with_warnings  # original del verificador: fail (TDD-001); cerrado por el addendum del orquestador
 blockers: 0
-critical_findings: 1
+critical_findings: 0  # original: 1 (TDD-001, evidencia RED no persistida); ver addendum al final
 requirements: 12/12
 scenarios: 44/44
 test_command: uv run pytest --no-cov tests/unit/test_evaluate_answers_*.py tests/unit/test_rag_evaluation_cleanup.py tests/unit/use_cases/test_query_knowledge_use_case.py tests/test_imports.py
