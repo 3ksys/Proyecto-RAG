@@ -193,7 +193,7 @@ autorización se resuelve en Postgres por request.
 - **WHEN** se resuelve el acceso sobre esa colección
 - **THEN** el conjunto de sensibilidades es `{P, C}`
 - **AND** ninguna de las dos concesiones degrada ni anula a la otra
-- _Verificación pytest (unit, función pura):_ `test_collection_scope_wins_over_org_scope_even_if_less_permissive` — test EXISTENTE, **a reescribir e invertir**, renombrándolo a `test_overlapping_grants_are_unioned_not_ranked`. **MUST NOT borrarse sin reemplazo**: es el único test que fija qué pasa ante solapamiento, y sin él la implementación puede elegir cualquier semántica
+- _Verificación pytest (unit, función pura):_ `test_overlapping_grants_are_unioned_not_ranked` (`apps/backend/tests/unit/services/test_access_resolution.py`) — reescribe e invierte al test anterior (Previously: citaba `test_collection_scope_wins_over_org_scope_even_if_less_permissive`). **MUST NOT borrarse sin reemplazo**: es el único test que fija qué pasa ante solapamiento, y sin él la implementación puede elegir cualquier semántica
 
 #### Scenario: una concesión de área se expande al conjunto de collections del área
 
