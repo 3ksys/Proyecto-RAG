@@ -120,9 +120,9 @@ contra el código que se embarca.
     `asyncio.timeout(tuning.turn_max_duration_s)`, el mismo tunable que respeta T1; pasado el techo el
     turno queda con `error = "TimeoutError: ..."`, el caso sigue y la corrida sale 2. RED:
     `test_a_turn_that_exceeds_the_turn_ceiling_is_recorded_as_an_error` (`test_evaluate_answers_runner.py`).
-  - [ ] 2.3b `--judge-model`: **NO implementado** (detenido según "Puntos a vigilar"): juzgar con otro
+  - [x] 2.3b `--judge-model`: **retirado de la spec** (decisión del usuario, 2026-10-21): juzgar con otro
     model id exige duplicar la composición del adaptador de `api/dependencies`. El juez corre sobre el
-    adaptador primario (`RunnerPorts.llm` = `get_llm_adapter()`). Requiere decisión.
+    adaptador primario (`RunnerPorts.llm` = `get_llm_adapter()`); otro juez = otro `BEDROCK_MODEL_ID`.
 - [x] 2.4 **Retiro de ragas y del script heredado.** RED: `test_ragas_is_not_a_backend_dependency`,
   `test_legacy_ragas_eval_directory_is_gone` (`tests/unit/test_rag_evaluation_cleanup.py`). GREEN:
   borrar `apps/backend/eval/`; quitar `ragas` de `pyproject.toml:91` y regenerar con `uv lock` (verificar

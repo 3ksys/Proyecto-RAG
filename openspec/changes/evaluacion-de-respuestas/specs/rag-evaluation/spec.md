@@ -207,7 +207,7 @@ ella.)
 La herramienta MUST aceptar `--org-id <uuid>`, `--dataset <path>`, `--collection-id <uuid>`
 (repetible, **al menos uno**) y `--out <path>`, todos obligatorios; y `--runs N` (entero ≥ 1, default
 2), `--top-k K` (1..100, default 10, el mismo default que `QueryRequest`), `--judge/--no-judge`
-(default `--judge`) y `--judge-model <id>`. Un argumento faltante o fuera de rango MUST terminar con
+(default `--judge`). Un argumento faltante o fuera de rango MUST terminar con
 exit 2 antes de abrir sesión o invocar un LLM.
 
 `--collection-id` es obligatorio a propósito: el conjunto vacío significa 0 chunks, nunca "sin
@@ -346,13 +346,19 @@ Con `--judge`, por turno con respuesta, la herramienta MUST pedir a un LLM juez,
 
 El juez MUST construirse con el proveedor que resuelve settings (en dev, Bedrock por IRSA según
 ADR-039; la herramienta MUST NOT suponer `ANTHROPIC_API_KEY`). El modelo del juez MUST ser
-configurable con `--judge-model`; su default MUST ser el modelo **primario** (`get_llm_adapter()`:
+el modelo **primario** (`get_llm_adapter()`:
 `bedrock_model_id`, Sonnet 4.6 en dev), distinto del que genera (`get_fast_llm_adapter()`: Haiku 4.5
 en dev), para no autoevaluarse. Cuando no hay división de modelos (proveedor `claude`, o `bedrock`
 sin `bedrock_fast_model_id`) los dos coinciden: el reporte MUST marcarlo con
 `judge_is_generator_model: true` y la herramienta MUST advertirlo por stderr. Una salida del juez sin
 puntaje o fuera de [0, 1] MUST registrarse como `judge_error` en ese turno (métrica `null`), no
 redondearse. Con `--no-judge` MUST NOT haber ninguna llamada al juez.
+
+No hay flag para elegir otro modelo de juez (decisión del usuario, 2026-10-21): ofrecerlo exigiría
+duplicar la composición del adaptador por proveedor que vive en `api/dependencies`, y la división
+primario/rápido ya separa juez y generador en dev. Juzgar con otro modelo se hace cambiando el modelo
+primario en el entorno de la corrida (`BEDROCK_MODEL_ID`), que el generador no usa cuando hay modelo
+rápido.
 
 #### Scenario: faithfulness se juzga contra los textos recuperados
 
@@ -364,7 +370,7 @@ redondearse. Con `--no-judge` MUST NOT haber ninguna llamada al juez.
 #### Scenario: el juez por defecto es el modelo primario y la coincidencia se marca
 
 - **GIVEN** settings `bedrock` con modelo primario P y rápido F, y luego `bedrock` sin rápido
-- **WHEN** se arma el juez sin `--judge-model`
+- **WHEN** se arma el juez
 - **THEN** en el primer caso el modelo del juez es P y `judge_is_generator_model` es `false`; en el segundo es `true`
 - _Verificación pytest (unit):_ `test_judge_model_defaults_to_the_primary_model_and_flags_self_grading` — **a crear**
 
