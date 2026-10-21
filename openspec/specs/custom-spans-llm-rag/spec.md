@@ -25,6 +25,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/custom-spans-llm-rag/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. Ajustes de archivado: la fila "Tokens en `stream()`" de *Comportamiento DIFERIDO* se marca resuelta y la nota "(los use cases siguen con `ainvoke`)" de `span-rag-query-analyzer-emite-atributos-de-intent` se marca superada (no normativas).
+>
+> **Modificado por `evaluacion-de-respuestas`** (carril Medio, archivado el 2026-10-21). **Modificó 1**: `span-raiz-rag-pipeline-en-query-router` (solo la justificación de `rag.faithfulness_score` —el script `eval/ragas_eval.py` se retiró; el MUST de no emitir el atributo no cambia— y el título de un escenario).
+> Delta de origen: `openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/specs/custom-spans-llm-rag/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/evaluacion-de-respuestas/archive-report` (Engram).
+> Ajuste de archivado: dos citas por número de línea rancias de `tests/unit/observability/test_pipeline_span.py`, heredadas del spec principal, se re-midieron (`:132` → `:215`, `:253` → `:304`).
 
 | Campo | Valor |
 |-------|-------|
@@ -376,7 +381,11 @@ span MUST cerrarse aunque el cliente se haya desconectado. El span MUST setear:
 - `rag.chunks_retrieved` — int, `len(result.get("sources", []))` tras la ejecución del use case
 - `rag.retrieval_latency_ms` — float, duración de la ejecución del pipeline (`execute` o el consumo
   de `stream` hasta `Completed`) en milisegundos, medida con `time.perf_counter()`
-- `rag.faithfulness_score` — **DIFERIDO: NO se setea en runtime** (RAGAS es offline-only en `eval/ragas_eval.py`; el atributo no se emite — `set_attribute(key, None)` es inválido en OTel — hasta que exista scoring en runtime; documentado en ADR-036 + "Known limitations" del CHANGELOG)
+- `rag.faithfulness_score` — **DIFERIDO: NO se setea en runtime** (la faithfulness solo se mide
+  offline, juzgada por un LLM en la herramienta de operador `mobeats_kb.infrastructure.ops.evaluate_answers`
+  —`rag-evaluation §metricas-juzgadas-por-llm-opcionales`—, que no corre en ningún camino de request;
+  el atributo no se emite — `set_attribute(key, None)` es inválido en OTel — hasta que exista scoring
+  en runtime; documentado en ADR-036 + "Known limitations" del CHANGELOG)
 
 **Ningún atributo del span MUST llevar un identificador de colección** —ni de la selección ni de
 `source_collection_ids`— **ni `owner_user_id`**: los spans salen del servidor, y D7 prohíbe que esos
@@ -394,6 +403,8 @@ salir del alcance **autorizado** —resuelto contra la base— y
 **NEVER de un claim del token** ni del alcance que el cliente envía en una repregunta (que se ignora,
 `query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`). El atributo debe reflejar
 lo que se usó para recuperar, y ya pasó por la autorización.
+(Previously, `evaluacion-de-respuestas`: la justificación de `rag.faithfulness_score` decía "RAGAS es
+offline-only en `eval/ragas_eval.py`", script retirado; el MUST no cambió.)
 (Previously, `streaming-e-hilo-de-conversacion`: el span lo abría el handler `query_knowledge_base`
 alrededor del bloque que incluía `await uc.execute(...)`, y `rag.retrieval_latency_ms` era la
 duración de `uc.execute()`.)
@@ -437,7 +448,7 @@ respuesta HTTP terminó.
 - **AND** `span.attributes['rag.retrieval_latency_ms']` es un float mayor o igual que 0
 - **AND** `'project.id'` NO está en `span.attributes`
 - _Verificación pytest:_ `test_query_router_emits_rag_pipeline_span_with_scope_and_org` — test
-  EXISTENTE (`tests/unit/observability/test_pipeline_span.py:132`), **cuerpo modificado** (se invoca
+  EXISTENTE (`tests/unit/observability/test_pipeline_span.py:215`), **cuerpo modificado** (se invoca
   el orquestador)
 
 #### Scenario: ningún atributo del span lleva un id de colección
@@ -480,9 +491,9 @@ lo normativo acá es la **llamada**: `set_attribute` MUST NOT invocarse con las 
 - **AND** `set_attribute` NO fue invocado con las claves `'scope.area_ids'`, `'scope.entry_count'` ni `'scope.area_id'` (ésta es la aserción que discrimina; la de abajo no)
 - **AND** `'scope.area_ids'` NO está en `span.attributes` — se conserva como documentación de la forma observable, NO como guarda: es verdadera con la implementación correcta y con la incorrecta
 - **AND** el turno terminó sin lanzar excepción
-- _Verificación pytest:_ `test_query_router_omits_scope_area_ids_in_general_mode` (`tests/unit/observability/test_pipeline_span.py:253`)
+- _Verificación pytest:_ `test_query_router_omits_scope_area_ids_in_general_mode` (`tests/unit/observability/test_pipeline_span.py:304`)
 
-#### Scenario: rag.faithfulness_score NO se setea en el span (diferido, RAGAS offline)
+#### Scenario: rag.faithfulness_score NO se setea en el span (diferido, faithfulness solo offline)
 
 - **GIVEN** el fixture `span_exporter` activo
 - **AND** el use case mockeado con resultado válido
@@ -757,7 +768,7 @@ de la pregunta reescrita.
 
 | Comportamiento | Razón | Dónde se implementa |
 |----------------|-------|---------------------|
-| `rag.faithfulness_score` en runtime | RAGAS es offline-only (`eval/ragas_eval.py`); el atributo no es computable en el hot path de una request (R6) | Change separado (scoring en runtime) |
+| `rag.faithfulness_score` en runtime | La faithfulness es offline-only: la juzga un LLM en la herramienta de operador `mobeats_kb.infrastructure.ops.evaluate_answers` (`faithfulness_judged`); el atributo no es computable en el hot path de una request (R6) | Change separado (scoring en runtime) |
 | ~~Tokens en `stream()` de `ClaudeAdapter`~~ **Resuelto por `streaming-e-hilo-de-conversacion` (2026-10-10):** `stream()` se retiró del puerto y `stream_with_usage` emite tokens en el span `llm.generate` (`span-llm-en-claude-adapter-captura-tokens-model-latency`) | El `usage` de stream llega en `message_delta`; los routers `/query`/`/validate` usan `generate`/`generate_tool`, no `stream` — fuera del hot path MVP | Trabajo futuro en B7 |
 | Anidación verificada E2E (spans auto bajo nodo) | Requiere testcontainers + TracerProvider real — es el gate F3, no un unit test de esta capability | Gate F3 (verificación E2E en SigNoz) |
 | OTel en frontend (Web Vitals + propagación W3C TraceContext) | Depende de B6 completado; change separado | B7.4 |

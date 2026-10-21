@@ -71,7 +71,10 @@ español, y el modelo de embeddings —que determina qué se recupera— se elig
 en el proveedor, no por medición. No es un error: era la opción disponible y el sistema funciona.
 Pero es un supuesto **sin validar**, así que si alguna vez la calidad de recuperación en español se
 pone en duda, **esto es lo primero que hay que mirar**, no lo último. El instrumento para medirlo ya
-existe en el repo: `apps/backend/eval/ragas_eval.py`.
+existe en el repo: la herramienta de operador `mobeats_kb.infrastructure.ops.evaluate_answers` (hit@k, MRR y recall@k por
+`source_url`; ver `docs/setup/evaluate-answers-runbook.md`). *(Actualizado por
+`evaluacion-de-respuestas`: antes citaba `apps/backend/eval/ragas_eval.py`, un stub que nunca pudo
+correr en el pod y que se borro.)*
 
 **3. El split Sonnet/Haiku: costo, ~3× más barato en el hot path.**
 El validator se queda en Sonnet como red de seguridad, así que el ahorro se cobra en el camino de

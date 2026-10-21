@@ -1,0 +1,458 @@
+# Delta for rag-evaluation
+
+Base: `openspec/specs/rag-evaluation/spec.md`. Fuente: `explore.md` (carril Medio, sin `proposal` ni
+`design`) y el brief del orquestador con tres decisiones del usuario que este delta NO reabre:
+(1) la exportación del feedback queda FUERA (lee filas de otros dueños bajo RLS → decisión de
+permisos → ciclo Grande futuro); (2) el golden dataset real vive FUERA de Git; (3) no hay gate de
+deploy ni job de CI de evaluación (no existe staging).
+
+**Por qué cambia casi todo.** La capability especificaba un script RAGAS que nunca pudo correr donde
+están los datos: la imagen instala `uv sync --frozen --no-dev` y copia solo `src/` (`Dockerfile:40,43,59`),
+así que `ragas` (grupo dev) no existe en el pod, que es donde están Postgres, OpenSearch y Bedrock
+por IRSA. El stub llamaba a `evaluate()` sin LLM → default de OpenAI (`eval/ragas_eval.py`), y los
+verificadores citados nunca existieron (`.citation-baseline.json`). Se reemplaza por una herramienta
+de operador dentro del paquete, con métricas propias nombradas y definidas acá.
+
+**Las métricas de este delta NO son métricas RAGAS** y ningún número que produzcan es comparable con
+benchmarks RAGAS externos. Se nombran distinto a propósito.
+
+## Notas para tasks (no normativas)
+
+- El encabezado de `openspec/specs/rag-evaluation/spec.md` (tabla de metadatos, `Nota de testing`,
+  `Nota de reconciliacion`) MUST reescribirse al archivar: hoy nombra `eval/ragas_eval.py`,
+  `tests/eval/` y RAGAS.
+- `openspec/specs/.citation-baseline.json` líneas **25-38** (14 entradas de `rag-evaluation`, no
+  solo 28-36) MUST salir en el mismo cambio: sus citas dejan de existir en el spec.
+- Limpieza de referencias no normativas (tablas de metadatos o secciones "diferido"):
+  `custom-spans-llm-rag/spec.md:760`, `otel-bootstrap/spec.md:463`, `auto-instrumentation/spec.md:601`,
+  `llm-generation/spec.md:22`, `rag-graph/spec.md:56`, `test-case-validation/spec.md:23`,
+  `query-answering/spec.md:55`. La única referencia normativa (`custom-spans-llm-rag:379,485`) tiene
+  su propio delta.
+- Documentos (no son specs): `docs/adr/ADR-039-...md:74` nombra `ragas_eval.py` como "el
+  instrumento" para validar embeddings en español → reapuntar a esta herramienta. ADR-028 (AD-004)
+  dispara el cross-encoder con `context_precision < 0.75`, una métrica que deja de medirse → anotar
+  que el disparador queda sin instrumento (ver `thresholds-objetivo-prd-6-1`).
+
+## REMOVED Requirements
+
+### Requirement: ragas-en-dependencias-dev
+
+(Reason: `ragas` no puede correr en el pod —la imagen excluye el grupo dev— y arrastra
+`langchain-openai`, `openai` e `instructor` sin que ningún adaptador nuestro lo alimente. Nada del
+código de producción ni de tests lo usa.)
+(Migration: `sin-dependencia-ragas-ni-script-heredado`. Sus verificadores `test_ragas_is_in_dev_dependencies`
+y `test_ragas_importable_in_dev_env` nunca existieron; salen del baseline de citas.)
+
+### Requirement: script-computa-cuatro-metricas-ragas
+
+(Reason: las cuatro métricas RAGAS se reemplazan por métricas propias definidas en este delta; el
+script `eval/ragas_eval.py` se borra.)
+(Migration: `metricas-deterministicas-de-retrieval-citas-y-latencia` y
+`metricas-juzgadas-por-llm-opcionales`. El flag `--llm-mock` NO se traslada: los tests inyectan
+puertos falsos, y una herramienta de operador con un modo que fabrica puntajes podría producir un
+reporte indistinguible de uno real.)
+
+### Requirement: feedback-ad-004-cross-encoder
+
+(Reason: se basaba en `context_precision` RAGAS, que deja de computarse y no tiene equivalente
+defendible (ver `thresholds-objetivo-prd-6-1`).)
+(Migration: ninguna automática. El reporte publica las métricas de ranking (hit@k, MRR, recall@k)
+y la decisión de AD-004 la toma una persona comparando corridas; el disparador numérico de ADR-028
+queda sin instrumento y se documenta como tal.)
+
+## MODIFIED Requirements
+
+### Requirement: dataset-gold-standard-estructura-valida
+
+El dataset de evaluación MUST ser un archivo JSON con `format_version: 1` y `cases: [...]`, donde
+cada caso es **una conversación**: `id: str` (único en el archivo) y `turns` (lista ordenada, no
+vacía). Cada turno MUST tener `question: str` no vacía y `expected_sources: list[str]` —los
+`source_url` esperados (URL o `filename`, como los produce la ingesta), NUNCA ids de chunk, que
+cambian al re-ingerir— y MAY tener `reference_answer: str`. Una lista `expected_sources` vacía MUST
+significar "sin fuente esperada" y deja las métricas de retrieval de ese turno en `null`.
+
+**El golden dataset real MUST vivir FUERA de Git** y se pasa con `--dataset <path>`. En el repo MUST
+haber únicamente la documentación del formato y un **ejemplo sintético**. Esto **se aparta
+deliberadamente del PRD §6.1** (`docs/requirements/prd-knowledge-platform-v1.0.0.md:204-215`), que
+pide un golden "versionado en Git" en `eval/datasets/{project_id}/golden.json`: los documentos del KB
+de dev contienen datos personales, y también sus nombres de archivo, que son exactamente lo que
+`expected_sources` tiene que nombrar. Versionarlo publicaría esos datos en el historial.
+
+Un dataset inválido MUST rechazarse completo **antes** de abrir sesión de base o invocar un LLM.
+(Previously: el dataset vivía en `eval/dataset/ragas_dataset.json`, en Git, con entradas sueltas
+`question`/`ground_truth`/`reference_contexts` en formato `ragas.EvaluationDataset`, sin turnos ni
+conversaciones. Los escenarios anteriores se retiran: verificaban ese archivo.)
+
+#### Scenario: el ejemplo sintético del repo cumple el formato
+
+- **GIVEN** `apps/backend/tests/fixtures/eval/synthetic_conversations.json`
+- **WHEN** se valida con el mismo cargador que usa la herramienta
+- **THEN** es válido, tiene al menos un caso de un turno y uno de dos o más turnos
+- _Verificación pytest (unit):_ `test_synthetic_dataset_example_matches_the_format` — **a crear**
+
+#### Scenario: el ejemplo sintético no nombra fuentes reales
+
+- **GIVEN** el mismo archivo
+- **WHEN** se recorren todos los `expected_sources`
+- **THEN** cada uno empieza con el prefijo reservado `synthetic-`
+- _Verificación pytest (unit):_ `test_synthetic_dataset_example_uses_only_synthetic_sources` — **a crear**
+
+#### Scenario: un dataset inválido falla antes de cualquier llamada
+
+- **GIVEN** datasets con un caso sin `turns`, un turno sin `question`, un `id` repetido y
+  `format_version` distinto de 1
+- **AND** un LLM y un sessionmaker falsos que lanzan `AssertionError` si se usan
+- **WHEN** se ejecuta la herramienta con cada uno
+- **THEN** exit code 2 y ninguno de los dos falsos fue invocado
+- _Verificación pytest (unit):_ `test_invalid_dataset_fails_before_any_llm_call` — **a crear**
+
+### Requirement: thresholds-objetivo-prd-6-1
+
+La herramienta MUST comparar contra los umbrales del PRD §6.1 **solo las métricas cuyo mapeo es
+defendible**, y MUST declarar en el reporte, por métrica, si está mapeada y a qué:
+
+| Métrica de este delta | Objetivo PRD §6.1 | Estado |
+|---|---|---|
+| `faithfulness_judged` | Faithfulness ≥ 0,85 | **mapeada** — misma pregunta (¿lo afirmado está soportado por el contexto recuperado?), otro instrumento |
+| `answer_relevance_judged` | Answer Relevancy ≥ 0,80 | **mapeada** — misma pregunta (¿responde lo preguntado?), otro instrumento |
+| `answer_correctness_judged` | — | sin objetivo en el PRD |
+| hit@k, MRR, recall@k | Context Precision ≥ 0,75 / Context Recall ≥ 0,70 | **NO mapeadas** |
+
+**Por qué las de retrieval no se mapean.** Context Precision RAGAS mide qué proporción de los chunks
+recuperados es pertinente; `expected_sources` lista las fuentes *necesarias*, no todas las
+pertinentes, así que una precisión contra esa lista contaría como error toda fuente pertinente no
+listada y subestimaría sistemáticamente. Context Recall RAGAS se mide por afirmaciones de la
+respuesta de referencia; recall@k se mide por archivos. Aplicarles los números 0,75/0,70 sería poner
+un umbral calibrado para otro instrumento. Se reportan sin PASS/FAIL.
+
+Los umbrales se comparan contra la **media entre corridas** del agregado. Una métrica mapeada que no
+se computó (p. ej. `--no-judge`) MUST reportarse como `not_evaluated`, nunca como PASS.
+
+Exit codes, distintos por causa: **0** todo lo mapeado y evaluado pasa; **1** algún agregado mapeado
+queda bajo su umbral; **2** error de la herramienta (argumentos o dataset inválidos, error de un
+turno, salida inválida del juez, `--out` rechazado). Ante 2 el reporte MUST escribirse igual si ya
+hay resultados, marcado `complete: false`. Si concurren las dos causas, MUST ganar 2: un agregado
+sobre datos incompletos no es un FAIL comparable.
+(Previously: exit != 0 si `faithfulness < 0.85` o `context_precision < 0.75` RAGAS; `answer_relevancy`
+y `context_recall` con umbrales documentados no bloqueantes; un solo código de falla.)
+
+#### Scenario: exit 0 cuando las métricas mapeadas pasan
+
+- **GIVEN** puertos falsos que dan `faithfulness_judged = 0.90` y `answer_relevance_judged = 0.85`
+- **WHEN** se ejecuta la herramienta con `--judge`
+- **THEN** exit code 0 y el reporte marca PASS en las dos
+- _Verificación pytest (unit):_ `test_exit_code_is_0_when_mapped_thresholds_pass` — **a crear**
+
+#### Scenario: exit 1 cuando una métrica mapeada falla
+
+- **GIVEN** puertos falsos que dan `faithfulness_judged = 0.70`
+- **WHEN** se ejecuta la herramienta
+- **THEN** exit code 1 y el reporte marca FAIL con el valor y el umbral 0.85
+- _Verificación pytest (unit):_ `test_exit_code_is_1_when_a_mapped_threshold_fails` — **a crear**
+
+#### Scenario: una métrica no mapeada nunca hace fallar la corrida
+
+- **GIVEN** puertos falsos con recall@k = 0 y MRR = 0, y métricas juzgadas sobre su umbral
+- **WHEN** se ejecuta la herramienta
+- **THEN** exit code 0 y las métricas de retrieval figuran sin PASS/FAIL, con estado `unmapped`
+- _Verificación pytest (unit):_ `test_unmapped_metrics_never_fail_the_run` — **a crear**
+
+#### Scenario: un error de la herramienta es exit 2 y el reporte queda escrito incompleto
+
+- **GIVEN** un use case falso que lanza en el segundo turno de un caso
+- **WHEN** se ejecuta la herramienta
+- **THEN** exit code 2, y el reporte existe con `complete: false` y el error registrado en ese turno
+- _Verificación pytest (unit):_ `test_exit_code_is_2_on_runner_error_and_report_is_still_written` — **a crear**
+
+#### Scenario: sin juez, las métricas juzgadas no pasan por omisión
+
+- **GIVEN** `--no-judge`
+- **WHEN** se ejecuta la herramienta
+- **THEN** `faithfulness_judged` y `answer_relevance_judged` figuran `not_evaluated`, no PASS
+- _Verificación pytest (unit):_ `test_no_judge_reports_mapped_metrics_as_not_evaluated` — **a crear**
+
+### Requirement: aislamiento-offline-no-hot-path
+
+La evaluación MUST ser una herramienta de operador offline:
+`python -m mobeats_kb.infrastructure.ops.evaluate_answers`, en el mismo paquete y con el mismo modo
+de ejecución (desde el pod) que `reingest_letter_spaced_pdfs`. Ningún módulo de `mobeats_kb.api`,
+`mobeats_kb.workers`, `mobeats_kb.application`, `mobeats_kb.rag`, `mobeats_kb.ports` ni
+`mobeats_kb.domain` MUST importarla. Ningún job de CI ni tarea de Taskfile MUST ejecutarla contra
+servicios reales; en CI corren solo sus tests unitarios con puertos falsos, que forman parte de la
+suite principal (`apps/backend/tests/unit/`) porque no tocan red, base ni LLM.
+(Previously: script en `eval/ragas_eval.py` fuera del paquete, que MUST NOT importar desde
+`mobeats_kb.*` salvo para armar un pipeline local, con tests en `tests/eval/` excluidos de la suite
+principal. Un módulo de operador vive dentro del paquete, así que la prohibición de importar
+`mobeats_kb.*` se invierte: ahora la herramienta importa el paquete y el paquete no la importa a
+ella.)
+
+#### Scenario: ningún camino de request importa la herramienta
+
+- **GIVEN** el árbol de `apps/backend/src/mobeats_kb/`
+- **WHEN** se recorren los imports (AST) de `api`, `workers`, `application`, `rag`, `ports` y `domain`
+- **THEN** ninguno importa `mobeats_kb.infrastructure.ops.evaluate_answers`
+- _Verificación pytest (unit):_ `test_evaluate_answers_is_not_imported_by_any_request_path` — **a crear**
+
+#### Scenario: ningún job de CI la ejecuta
+
+- **GIVEN** `.gitlab-ci.yml` y `Taskfile.yml`
+- **WHEN** se buscan invocaciones de `evaluate_answers`
+- **THEN** no hay ninguna
+- _Verificación pytest (unit):_ `test_no_ci_job_runs_the_answer_evaluation` — **a crear**
+
+## ADDED Requirements
+
+### Requirement: evaluacion-por-herramienta-de-operador
+
+La herramienta MUST aceptar `--org-id <uuid>`, `--dataset <path>`, `--collection-id <uuid>`
+(repetible, **al menos uno**) y `--out <path>`, todos obligatorios; y `--runs N` (entero ≥ 1, default
+2), `--top-k K` (1..100, default 10, el mismo default que `QueryRequest`), `--judge/--no-judge`
+(default `--judge`). Un argumento faltante o fuera de rango MUST terminar con
+exit 2 antes de abrir sesión o invocar un LLM.
+
+`--collection-id` es obligatorio a propósito: el conjunto vacío significa 0 chunks, nunca "sin
+filtro" (`query-answering §router-composition-root-...`), y un default "todas las colecciones de la
+org" sería una decisión de alcance para un sujeto sintético sin perfil de acceso.
+
+#### Scenario: faltan argumentos obligatorios
+
+- **GIVEN** invocaciones sin `--org-id`, sin `--dataset`, sin `--collection-id` y sin `--out`
+- **WHEN** se ejecuta cada una
+- **THEN** exit code 2 en todas, sin abrir sesión ni invocar un LLM
+- _Verificación pytest (unit):_ `test_evaluate_answers_requires_org_dataset_collection_and_out` — **a crear**
+
+#### Scenario: --runs y --top-k fuera de rango
+
+- **GIVEN** `--runs 0`, `--top-k 0` y `--top-k 101`
+- **WHEN** se ejecuta cada una
+- **THEN** exit code 2
+- _Verificación pytest (unit):_ `test_evaluate_answers_rejects_out_of_range_runs_and_top_k` — **a crear**
+
+### Requirement: el-runner-compone-el-use-case-igual-que-t1-y-no-persiste
+
+Cada turno MUST ejecutarse con `QueryKnowledgeUseCase.stream(...)` compuesto como lo compone T1 en
+`api/query_turn.py` (`_retrieve_and_generate`), **sin modificar `query_turn.py`**: sesión y
+transacción propias → `set_tenant_guc(conn, Claims(org_id=--org-id, sub="eval-runner"))` ANTES de
+cualquier SQL → `PgVectorRetrievalAdapter(conn)` y `PostgresSourceFormatReader(conn)` sobre esa
+conexión → use case con `embedding`, `search`, `llm` y `fast_llm` de las mismas factories que usa la
+API, y `aggregate_guard_enabled` de settings. El constructor MUST recibir **el mismo conjunto de
+kwargs, con valores del mismo tipo y los mismos valores derivados de settings** que en T1. Los
+tunables MUST resolverse una vez por ejecución con `QueryTuningPort.for_org(org_id)`.
+
+La herramienta MUST NOT persistir nada: ni conversaciones ni turnos (no hay T0 ni T2) ni ninguna otra
+fila. Sus únicas sentencias MUST ser los `set_config` del GUC y lecturas.
+
+#### Scenario: la construcción del use case no deriva de la de T1
+
+- **GIVEN** un espía sobre `QueryKnowledgeUseCase.__init__`
+- **WHEN** se ejecuta un turno de T1 (con dependencias falsas) y un turno de la herramienta
+- **THEN** los dos registran los mismos nombres de kwargs, los mismos tipos por kwarg y el mismo
+  `aggregate_guard_enabled`
+- _Verificación pytest (unit):_ `test_evaluate_answers_builds_the_use_case_like_the_query_turn` — **a crear**
+
+#### Scenario: el GUC se arma antes del retrieval, con el sujeto sintético
+
+- **GIVEN** espías de `set_tenant_guc` y de `PgVectorRetrievalAdapter.semantic_search`
+- **WHEN** corre un turno
+- **THEN** `set_tenant_guc` se llamó antes, con `org_id` del argumento y `sub == "eval-runner"`
+- _Verificación pytest (unit):_ `test_evaluate_answers_arms_the_tenant_guc_before_retrieval` — **a crear**
+
+#### Scenario: nunca escribe en la base
+
+- **GIVEN** un registrador de las sentencias ejecutadas en la conexión
+- **WHEN** corre un dataset de dos casos multi-turno
+- **THEN** no hay ningún `INSERT`, `UPDATE` ni `DELETE`, y no se instanció el repositorio de conversación
+- _Verificación pytest (unit):_ `test_evaluate_answers_never_writes_to_the_database` — **a crear**
+
+### Requirement: los-turnos-de-un-caso-se-encadenan-en-vivo
+
+Dentro de un caso, la respuesta **generada** del turno N MUST entrar como historial del turno N+1
+mediante `rag.history.build_history(..., answer_max_chars=tuning.history_answer_max_chars)`,
+respetando `tuning.history_turns` (los últimos N turnos). El primer turno MUST correr sin historial.
+Un turno fallido o sin respuesta MUST NOT entrar al historial (misma regla que T0). `history_turns = 0`
+MUST hacer que cada turno corra sin historial. Cada corrida (`--runs`) MUST empezar cada caso desde
+cero: ninguna respuesta de una corrida entra al historial de otra.
+
+#### Scenario: la respuesta generada alimenta el turno siguiente
+
+- **GIVEN** un caso de dos turnos y un use case falso que registra el `history` recibido
+- **WHEN** corre el caso
+- **THEN** el turno 1 recibió `history == []` y el turno 2 un historial con la respuesta generada en el 1
+- _Verificación pytest (unit):_ `test_evaluate_answers_feeds_the_generated_answer_as_history_of_the_next_turn` — **a crear**
+
+#### Scenario: se respetan history_turns y history_answer_max_chars
+
+- **GIVEN** un caso de cuatro turnos, `history_turns = 2`, `history_answer_max_chars = 200` y respuestas de 500 caracteres
+- **WHEN** corre el cuarto turno
+- **THEN** su historial tiene los turnos 2 y 3, cada respuesta de a lo sumo 200 caracteres; con `history_turns = 0`, vacío
+- _Verificación pytest (unit):_ `test_evaluate_answers_honors_history_turns_and_answer_max_chars` — **a crear**
+
+### Requirement: metricas-deterministicas-de-retrieval-citas-y-latencia
+
+Por turno, siempre, la herramienta MUST computar (definiciones normativas, que el reporte MUST
+repetir):
+
+| Métrica | Definición |
+|---|---|
+| `hit_at_k` | 1 si algún `expected_sources` está entre los primeros k `source_url` **distintos** de `sources`, en orden de primera aparición; si no, 0 |
+| `mrr` | 1/rango del primer `source_url` distinto que está en `expected_sources`; 0 si ninguno |
+| `recall_at_k` | \|expected ∩ primeros k distintos\| / \|expected\| |
+| `citation_validity` | fracción de marcadores `[source: X]` distintos de la respuesta cuyo X ∈ `source_url` de `sources`; `null` si la respuesta no cita |
+| `declined` | `true` si `sources == []` o la respuesta es nula o vacía. Es una **cota inferior**: un generador que declara falta de información teniendo fuentes no se cuenta |
+| `ttft_ms` | desde la invocación de `stream()` hasta el primer `Delta`; `null` si no hubo deltas. **No** es comparable con `rag.stream.ttft_ms`, que mide desde la apertura del turno HTTP |
+| `total_latency_ms` | desde la invocación de `stream()` hasta `Completed` |
+| `usage` | `input_tokens`, `output_tokens`, `cost_usd` y `model` tal como los devuelve el use case |
+
+k es `--top-k`. Con `expected_sources` vacío, `hit_at_k`, `mrr` y `recall_at_k` MUST ser `null` y
+quedar fuera de los agregados (el reporte cuenta cuántos turnos se excluyeron).
+
+#### Scenario: el ranking se mide sobre source_url distintos en orden
+
+- **GIVEN** `sources` con `source_url` `[a, a, b, c]`, `expected_sources = [c]` y k = 2
+- **WHEN** se computan las métricas
+- **THEN** `hit_at_k == 0`, `mrr == 1/3` y `recall_at_k == 0`
+- _Verificación pytest (unit):_ `test_retrieval_metrics_rank_distinct_source_urls_in_order` — **a crear**
+
+#### Scenario: validez de citas
+
+- **GIVEN** una respuesta que cita `[source: a]` y `[source: z]` con `sources` = `[a, b]`, y otra sin citas
+- **WHEN** se computa `citation_validity`
+- **THEN** la primera da 0.5 y la segunda `null`
+- _Verificación pytest (unit):_ `test_citation_validity_counts_only_cited_sources_in_the_retrieved_set` — **a crear**
+
+#### Scenario: declinación y turnos sin fuente esperada
+
+- **GIVEN** un turno con `sources == []` y otro con `expected_sources == []`
+- **WHEN** se computan las métricas
+- **THEN** el primero tiene `declined == true`; el segundo tiene las tres métricas de ranking en `null` y no entra al agregado
+- _Verificación pytest (unit):_ `test_declined_and_unexpected_source_turns_are_handled` — **a crear**
+
+#### Scenario: TTFT y latencia salen del stream
+
+- **GIVEN** un use case falso con reloj controlado: `Sources` en t=100 ms, primer `Delta` en t=300 ms, `Completed` en t=900 ms
+- **WHEN** corre el turno
+- **THEN** `ttft_ms == 300` y `total_latency_ms == 900`; sin deltas, `ttft_ms is None`
+- _Verificación pytest (unit):_ `test_ttft_and_total_latency_are_measured_from_the_stream` — **a crear**
+
+### Requirement: metricas-juzgadas-por-llm-opcionales
+
+Con `--judge`, por turno con respuesta, la herramienta MUST pedir a un LLM juez, mediante
+`LLMPort.generate_tool` (salida estructurada), puntajes en [0, 1]:
+
+- `faithfulness_judged`: ¿lo afirmado en la respuesta está soportado por los **textos** de `sources`
+  (el texto que vio el modelo)? `null` si `sources == []`.
+- `answer_relevance_judged`: ¿la respuesta responde la pregunta del turno?
+- `answer_correctness_judged`: ¿coincide con `reference_answer`? Solo si el turno la trae.
+
+El juez MUST construirse con el proveedor que resuelve settings (en dev, Bedrock por IRSA según
+ADR-039; la herramienta MUST NOT suponer `ANTHROPIC_API_KEY`). El modelo del juez MUST ser
+el modelo **primario** (`get_llm_adapter()`:
+`bedrock_model_id`, Sonnet 4.6 en dev), distinto del que genera (`get_fast_llm_adapter()`: Haiku 4.5
+en dev), para no autoevaluarse. Cuando no hay división de modelos (proveedor `claude`, o `bedrock`
+sin `bedrock_fast_model_id`) los dos coinciden: el reporte MUST marcarlo con
+`judge_is_generator_model: true` y la herramienta MUST advertirlo por stderr. Una salida del juez sin
+puntaje o fuera de [0, 1] MUST registrarse como `judge_error` en ese turno (métrica `null`), no
+redondearse. Con `--no-judge` MUST NOT haber ninguna llamada al juez.
+
+No hay flag para elegir otro modelo de juez (decisión del usuario, 2026-10-21): ofrecerlo exigiría
+duplicar la composición del adaptador por proveedor que vive en `api/dependencies`, y la división
+primario/rápido ya separa juez y generador en dev. Juzgar con otro modelo se hace cambiando el modelo
+primario en el entorno de la corrida (`BEDROCK_MODEL_ID`), que el generador no usa cuando hay modelo
+rápido.
+
+#### Scenario: faithfulness se juzga contra los textos recuperados
+
+- **GIVEN** un juez falso que registra lo que recibe y `sources` con textos conocidos
+- **WHEN** corre un turno con `--judge`
+- **THEN** la llamada de faithfulness contiene la respuesta y esos textos, y se hizo por `generate_tool`
+- _Verificación pytest (unit):_ `test_judge_scores_faithfulness_against_the_retrieved_source_texts` — **a crear**
+
+#### Scenario: el juez por defecto es el modelo primario y la coincidencia se marca
+
+- **GIVEN** settings `bedrock` con modelo primario P y rápido F, y luego `bedrock` sin rápido
+- **WHEN** se arma el juez
+- **THEN** en el primer caso el modelo del juez es P y `judge_is_generator_model` es `false`; en el segundo es `true`
+- _Verificación pytest (unit):_ `test_judge_model_defaults_to_the_primary_model_and_flags_self_grading` — **a crear**
+
+#### Scenario: una salida inválida del juez es un error registrado
+
+- **GIVEN** un juez falso que devuelve `{"score": 1.4}` y luego `{}`
+- **WHEN** corre el turno
+- **THEN** la métrica es `null`, el turno lleva `judge_error`, y la corrida termina con exit 2
+- _Verificación pytest (unit):_ `test_invalid_judge_output_is_recorded_as_a_judge_error` — **a crear**
+
+#### Scenario: sin juez no hay llamadas al juez
+
+- **GIVEN** `--no-judge` y un juez falso que lanza `AssertionError` si se invoca
+- **WHEN** corre un dataset completo
+- **THEN** termina sin invocarlo
+- _Verificación pytest (unit):_ `test_no_judge_makes_no_judge_calls` — **a crear**
+
+### Requirement: reporte-json-comparable-fuera-del-repo
+
+La herramienta MUST escribir en `--out` un JSON con: `format_version`; `complete`; configuración
+(`org_id`, `collection_ids`, `top_k`, `runs`, `judge`, tunables resueltos); ids de modelo (generador
+tal como lo reporta `usage.model`, juez, embeddings); `dataset_sha256` y conteo de casos y turnos (NO
+la ruta del dataset); `git_sha` si está disponible en el entorno, si no `null`; por corrida y por
+turno: pregunta, respuesta, `retrieval_question`, `rewritten` (`retrieval_question != question`),
+`source_url` recuperados y todas las métricas; y por métrica: definición, estado de mapeo al PRD,
+y agregado con `mean`, `min`, `max`, `stdev` y `n` **entre corridas**. Con `n < 3` el agregado MUST
+llevar `anecdotal: true`.
+
+El reporte contiene respuestas generadas a partir de documentos reales: `--out` MUST rechazarse
+(exit 2, antes de ejecutar nada) si resuelve dentro de un árbol de trabajo de Git.
+
+#### Scenario: el reporte trae configuración, modelos, hash y métricas por turno
+
+- **GIVEN** una corrida con puertos falsos sobre el ejemplo sintético
+- **WHEN** se lee el JSON de `--out`
+- **THEN** trae todos los campos listados, `dataset_sha256` coincide con el del archivo, y la ruta del dataset no aparece
+- _Verificación pytest (unit):_ `test_report_contains_config_models_dataset_hash_and_per_turn_metrics` — **a crear**
+
+#### Scenario: agregados con dispersión y aviso de anécdota
+
+- **GIVEN** `--runs 2` con valores de faithfulness 0.8 y 0.9, y luego `--runs 3`
+- **WHEN** se lee el agregado
+- **THEN** con 2 corridas `mean == 0.85`, `min == 0.8`, `max == 0.9`, `n == 2` y `anecdotal == true`; con 3, `anecdotal == false`
+- _Verificación pytest (unit):_ `test_report_aggregates_mean_and_spread_and_flags_anecdotal_runs` — **a crear**
+
+#### Scenario: la reescritura del seguimiento queda registrada
+
+- **GIVEN** un caso de dos turnos donde el analizador falso reescribe el segundo
+- **WHEN** se lee el reporte
+- **THEN** el turno 2 trae la reescritura en `retrieval_question` y `rewritten == true`; el turno 1, `rewritten == false`
+- _Verificación pytest (unit):_ `test_report_records_the_retrieval_question_of_each_turn` — **a crear**
+
+#### Scenario: --out dentro de un repo se rechaza
+
+- **GIVEN** un directorio temporal con `git init` y `--out` apuntando adentro
+- **WHEN** se ejecuta la herramienta
+- **THEN** exit code 2 sin invocar el use case, y no se escribe ningún archivo
+- _Verificación pytest (unit):_ `test_evaluate_answers_refuses_an_out_path_inside_a_git_work_tree` — **a crear**
+
+#### Scenario: los nombres de métrica no son los de RAGAS
+
+- **GIVEN** un reporte cualquiera
+- **WHEN** se listan sus claves de métrica
+- **THEN** ninguna es `faithfulness`, `answer_relevancy`, `context_precision` ni `context_recall`, y cada una trae `definition`
+- _Verificación pytest (unit):_ `test_report_metric_names_are_not_ragas_names_and_carry_definitions` — **a crear**
+
+### Requirement: sin-dependencia-ragas-ni-script-heredado
+
+`ragas` MUST NOT figurar en ningún grupo de dependencias de `apps/backend/pyproject.toml` ni como
+paquete en `apps/backend/uv.lock`. El directorio `apps/backend/eval/` (stub `ragas_eval.py` y
+`dataset/ragas_dataset.json`) MUST NOT existir.
+
+#### Scenario: ragas no es dependencia
+
+- **GIVEN** `pyproject.toml` y `uv.lock`
+- **WHEN** se buscan entradas de `ragas`
+- **THEN** no hay ninguna, en ningún grupo ni en el lock
+- _Verificación pytest (unit):_ `test_ragas_is_not_a_backend_dependency` — **a crear**
+
+#### Scenario: el script heredado no existe
+
+- **GIVEN** el árbol `apps/backend/`
+- **WHEN** se busca `eval/`
+- **THEN** no existe
+- _Verificación pytest (unit):_ `test_legacy_ragas_eval_directory_is_gone` — **a crear**

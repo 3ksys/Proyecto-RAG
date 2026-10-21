@@ -4,7 +4,7 @@ Cubre:
 - query_knowledge_base emite span rag.pipeline con scope.kind, scope.area_id,
   org.id, rag.chunks_retrieved y rag.retrieval_latency_ms.
 - en modo General el span NO emite scope.area_id, ni siquiera en None.
-- rag.faithfulness_score NO se emite (RAGAS offline, R6).
+- rag.faithfulness_score NO se emite (faithfulness offline en evaluate_answers, R6).
 - validate_test_case emite span rag.pipeline -- y ALLI project.id NO cambia.
 - query_knowledge_base sin TracerProvider no lanza (no-op).
 
@@ -405,7 +405,7 @@ async def test_query_router_omits_scope_area_ids_in_general_mode(
 async def test_query_router_does_not_emit_faithfulness_score(
     span_exporter: Any,
 ) -> None:
-    """rag.faithfulness_score NO se setea en el span (RAGAS offline, R6)."""
+    """rag.faithfulness_score NO se setea en el span (faithfulness offline, R6)."""
     from mobeats_kb.api.routers.query import query_knowledge_base
 
     uc_result = {

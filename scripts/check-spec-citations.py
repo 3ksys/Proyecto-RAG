@@ -70,33 +70,72 @@ Queda SIN resolver, reportado por la auditoria y NO reproducido: que
 `JS_TITLE_RE` con DOTALL pueda fabricar titulos partidos por un salto de linea.
 Al medirlo dio cero. Se deja anotado por si reaparece.
 
-EL MODO DE FALSO NEGATIVO QUE ESTE CHECKER TIENE HOY, Y NO CIERRA (2026-09-17)
------------------------------------------------------------------------------
+EL MODO DE FALSO NEGATIVO DE LAS CITAS MULTILINEA (abierto 2026-09-17, cerrado 2026-10-21)
+-----------------------------------------------------------------------------------------
 Todo lo de arriba son modos de FALSO POSITIVO: citas vivas que el checker
 marcaba colgadas. Este es el contrario, y es peor, porque un falso negativo se
 ve exactamente igual que "OK: ninguna cita nueva sin resolver".
 
-`collect_citations()` corre `CITATION_RE` LINEA POR LINEA. Cuando el marcador
-`_Verificacion vitest:_` queda SOLO en su linea y los nombres van en la
+`collect_citations()` corria `CITATION_RE` LINEA POR LINEA. Cuando el marcador
+`_Verificacion vitest:_` quedaba SOLO en su linea y los nombres iban en la
 continuacion -- que es como el formateo de markdown parte las citas largas --
-el grupo capturado es la cadena VACIA, `NAME_RE` no encuentra nada, y la cita
-ENTERA queda fuera del corpus. No falla: desaparece. Por eso tampoco figura en
-`.citation-baseline.json`, que solo puede contener lo que el checker vio.
+el grupo capturado era la cadena VACIA y la cita ENTERA quedaba fuera del
+corpus. Y con el calificador partido (`(...` en una linea, `...):_` en la
+siguiente) el marcador ni siquiera matcheaba. Medido el 2026-09-17: ~102 citas
+con el grupo vacio; el 2026-10-21, ademas, 14 calificadores partidos.
 
-Medido el 2026-09-17 sobre `openspec/specs`: de 1136 citas tipadas visibles,
-hay OTRAS **102** con el grupo vacio, o sea nombres que el gate nunca mira.
-El caso que lo destapo venia del ciclo `drive-shared-drive-sync`: un rename de
-test aterrizado dejaba el spec citando el nombre viejo, y el checker no lo vio
-porque el nombre estaba en la linea de abajo.
+Se dejo abierto a proposito y se cerro con el procedimiento que este docstring
+fijaba: extender el colector, correr `--all`, triagear los nuevos uno por uno, y
+recien ahi tocar el baseline. Ahora (`_citation_at`):
 
-NO se cierra en este commit A PROPOSITO. Consumir las continuaciones agrega
-~102 citas al corpus de golpe; las que no resuelvan hacen fallar el gate y
-obligan a regenerar el baseline, que es mezclar "arreglar el checker" con
-"perdonar deuda nueva sin triage". Cerrarlo es un cambio propio: extender el
-colector a parrafo, correr `--all`, triagear los nuevos no-resueltos UNO POR
-UNO, y recien ahi `--update-baseline`.
+  - Si el cuerpo de la linea del marcador no tiene NINGUN nombre entre
+    backticks, se sigue leyendo en las lineas de abajo hasta un corte (linea en
+    blanco, item de lista, encabezado, `**GIVEN/WHEN/THEN/AND**`, fence u otro
+    marcador) o hasta `MAX_CONTINUATION_LINES`. La cita se reporta en la linea
+    del MARCADOR, asi que las claves del baseline no se mueven.
+  - Un calificador abierto al final de la linea se une con las siguientes
+    hasta que cierre en `):_`, con el mismo tope.
+  - Un cuerpo que YA trae nombres se trata exactamente como antes: la linea de
+    abajo no se mira, aunque el primer nombre no sea `test_...`.
 
-Mientras tanto, la defensa barata es de ESCRITURA: poner el nombre del test en
+El triage del 2026-10-21 (+103 citas visibles, 2008 -> 2111) dejo dos falsos
+positivos del colector, y se cerraron en el colector, no en el baseline:
+
+7. UN MARCADOR ENTRE BACKTICKS ES UNA MENCION. Una nota que dice "la base tiene
+   8 lineas `_Verificacion pytest:_`" no es una cita: NO produce ninguna, ni con
+   un nombre en su propia linea ni por continuacion. Si en la misma linea hay
+   despues un marcador REAL, la cita es de ese (su herramienta, su cuerpo, su
+   continuacion). Un marcador cuenta como citado si el caracter anterior es un
+   backtick. La primera version solo le negaba la continuacion y seguia
+   extrayendo los nombres de su linea: el GIVEN de un scenario que mencionaba el
+   marcador y un `test_` de ejemplo fabricaba una cita colgada (2026-10-21).
+8. `citaba` ES HISTORIA, NO CITA. "**SIN VERIFICAR.** Lo citaba `test_viejo`"
+   nombra el test RETIRADO de un scenario declarado sin verificar. Se excluye
+   SOLO el nombre que `citaba` GOBIERNA: el backtick que le sigue
+   inmediatamente, aunque caiga en la linea de abajo ("Lo citaba" al final de
+   una linea, el nombre al principio de la siguiente). Es la misma convencion
+   que `(Previously: citaba ...)` del punto 4. Eran 5 citas colgadas fabricadas.
+     - Un nombre vivo DESPUES de la historia, en la misma linea, sigue siendo
+       la cita ("antes citaba `a`; ahora `b`" cita `b`).
+     - Un `citaba` que no gobierna ningun nombre (le sigue prosa: "citaba la
+       capa equivocada") no le niega la continuacion al cuerpo.
+     - La linea donde aparece el nombre gobernado TERMINA la continuacion: lo
+       de abajo es el relato del test retirado ("venia renombrado desde `c`",
+       otro nombre muerto), no la cita. Si el marcador trae en su propia linea
+       solo el nombre gobernado, no hay cita ni continuacion.
+   La primera version cortaba la linea entera en `citaba` y le negaba la
+   continuacion a todo cuerpo que lo dijera: un nombre vivo despues de la
+   historia, o en la linea de abajo de un `citaba` sin nombre, se perdia en
+   silencio. Sobre el arbol del 2026-10-21 no habia ninguna instancia; el
+   corpus no cambio con el arreglo.
+   Lo que la regla NO ve, a proposito: "citaba `a`; ahora" con el nombre vivo
+   recien en la linea de abajo. La linea que resuelve la historia termina la
+   continuacion, y distinguir ese caso del relato de arriba exige leer prosa.
+
+Lo que SIGUE sin verse, a proposito: una linea cuyo cuerpo trae un backtick que
+NO es un test (`level-access-grants`, `ChatPanel.test.tsx`) y el `test_...` en
+la linea de abajo. Es la regla de arriba -- un cuerpo con nombres no cambia --
+y el remedio sigue siendo de ESCRITURA: poner el nombre del test PRIMERO en
 la MISMA linea que `_Verificacion <tool>:_`, aunque la linea quede larga.
 
 
@@ -141,12 +180,52 @@ _NOT_SOURCE = {
 
 # Citas TIPADAS unicamente. `_Verificacion:_` a secas suele citar un comando de
 # shell, no un test, y no es verificable por este medio.
+# Entre la herramienta y `:_` se admite UN calificador entre parentesis
+# (`pytest (unit):_`, `pytest (integracion, testcontainers):_`). Sin el, esas
+# lineas no matcheaban y la cita desaparecia del corpus: 161 citas en 17 specs
+# que el gate daba por OK sin mirarlas (2026-10-21). Los grupos no cambian: 1 es
+# la herramienta y 2 el cuerpo, con o sin calificador.
 CITATION_RE = re.compile(
-    r"_Verificaci[oó]n\s+(pytest|vitest|playwright)\s*:_\s*(.*)",
+    r"_Verificaci[oó]n\s+(pytest|vitest|playwright)\s*(?:\([^)]*\))?\s*:_\s*(.*)",
     re.IGNORECASE,
 )
+#: Tope de lineas que se miran DESPUES del marcador: para buscar el cuerpo de una
+#: cita cuyo marcador quedo solo en su linea, y para cerrar un calificador partido.
+MAX_CONTINUATION_LINES = 4
+
 # Los nombres van entre backticks. Una linea puede citar varios.
 NAME_RE = re.compile(r"`([A-Za-z_][\w.\-]*)`")
+
+# Un marcador cuyo calificador quedo ABIERTO al final de la linea: el `)` y el
+# `:_` caen en la linea siguiente (14 casos en `openspec/specs` el 2026-10-21).
+SPLIT_QUALIFIER_RE = re.compile(
+    r"_Verificaci[oó]n\s+(?:pytest|vitest|playwright)\s*\([^)]*$",
+    re.IGNORECASE,
+)
+# Donde termina el cuerpo de una cita que sigue en las lineas de abajo: linea en
+# blanco, item nuevo de lista (`- `, `* `, `+ `, `1. `), encabezado, linea
+# `**GIVEN/WHEN/THEN/AND**`, fence de codigo, u otro marcador `_Verificacion`.
+CONTINUATION_STOP_RE = re.compile(
+    r"""^\s*(?:
+        $                                   # linea en blanco
+        | [-*+]\s                           # bullet
+        | \d+[.)]\s                         # item numerado
+        | \#                                # encabezado
+        | \*\*(?:GIVEN|WHEN|THEN|AND)\*\*   # paso de escenario
+        | (?:```|~~~)                       # fence
+    )
+    | _Verificaci[oó]n                      # otro marcador, en cualquier lugar
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+# `citaba` cuenta la HISTORIA de una cita (un test retirado o que nunca existio),
+# no la cita: es la misma convencion que `(Previously: citaba ...)`. Sin esto la
+# continuacion levantaba como cita el nombre viejo de un scenario declarado
+# **SIN VERIFICAR.** (2026-10-21: 5 casos en `auto-instrumentation` y
+# `semantic-retrieval`). El grupo 1 es el nombre que GOBIERNA: el backtick que le
+# sigue inmediatamente (en el cuerpo ya unido, el salto de linea es un espacio).
+# Solo ese nombre se excluye; lo que va despues sigue contando.
+HISTORICAL_MENTION_RE = re.compile(r"\bcitaba\b(\s*`[A-Za-z_][\w.\-]*`)?", re.IGNORECASE)
 
 PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
 
@@ -228,16 +307,83 @@ def build_js_index() -> set[str]:
     return names
 
 
+def _strip_historical(body: str) -> tuple[str, bool]:
+    """-> (cuerpo sin los nombres que gobierna `citaba`, si gobernaba alguno)."""
+    governed = False
+
+    def drop(m: re.Match[str]) -> str:
+        nonlocal governed
+        if m.group(1) is None:
+            return m.group(0)
+        governed = True
+        return "citaba"
+
+    return HISTORICAL_MENTION_RE.sub(drop, body), governed
+
+
+def _is_quoted(text: str, start: int) -> bool:
+    """Un marcador precedido por un backtick es una MENCION en codigo inline."""
+    return start > 0 and text[start - 1] == "`"
+
+
+def _first_real_marker(text: str) -> re.Match[str] | None:
+    """El primer marcador NO citado de `text`. Una mencion entre backticks no se
+    lleva la linea: se sigue buscando un marcador real mas adelante."""
+    m = CITATION_RE.search(text)
+    while m is not None and _is_quoted(text, m.start()):
+        m = CITATION_RE.search(text, m.start() + 1)
+    return m
+
+
+def _citation_at(lines: list[str], idx: int) -> tuple[str, str] | None:
+    """-> (herramienta, cuerpo) si `lines[idx]` abre una cita tipada, o None.
+
+    El cuerpo se busca en la propia linea; si ahi no hay ningun nombre entre
+    backticks, sigue en las lineas de abajo hasta un corte o hasta el tope. Un
+    cuerpo que ya trae nombres se devuelve tal cual: la linea de abajo no se mira.
+    """
+    line = lines[idx]
+    after = idx + 1  # primera linea que todavia no forma parte del marcador
+    m = _first_real_marker(line)
+    if m is None and SPLIT_QUALIFIER_RE.search(line):
+        # Calificador partido: unir con las lineas siguientes hasta que cierre.
+        joined = line
+        for j in range(idx + 1, min(idx + 1 + MAX_CONTINUATION_LINES, len(lines))):
+            joined += " " + lines[j].strip()
+            m = _first_real_marker(joined)
+            if m is not None:
+                after = j + 1
+                break
+    if m is None:
+        return None
+    body = m.group(2)
+    live, governed = _strip_historical(body)
+    if not NAME_RE.findall(live) and not governed:
+        for j in range(after, min(after + MAX_CONTINUATION_LINES, len(lines))):
+            if CONTINUATION_STOP_RE.search(lines[j]):
+                break
+            body += " " + lines[j].strip()
+            # Se re-evalua sobre el cuerpo UNIDO: un `citaba` al final de una linea
+            # gobierna el backtick con que empieza la siguiente.
+            live, governed = _strip_historical(body)
+            # La linea que trae un nombre vivo, o la que resuelve la historia,
+            # termina la continuacion.
+            if governed or NAME_RE.findall(live):
+                break
+    return m.group(1).lower(), live
+
+
 def collect_citations() -> list[tuple[Path, int, str, str]]:
     """-> (archivo, linea, herramienta, nombre citado)"""
     out: list[tuple[Path, int, str, str]] = []
     for spec in sorted(SPECS.rglob("spec.md")):
-        for i, line in enumerate(_read(spec).splitlines(), start=1):
-            m = CITATION_RE.search(line)
-            if not m:
+        lines = _read(spec).splitlines()
+        for i in range(1, len(lines) + 1):
+            found = _citation_at(lines, i - 1)
+            if found is None:
                 continue
-            tool = m.group(1).lower()
-            for name in NAME_RE.findall(m.group(2))[:1]:
+            tool, body = found
+            for name in NAME_RE.findall(body)[:1]:
                 # Los nombres de archivo no son funciones de test (falso positivo 2).
                 if name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".md")):
                     continue

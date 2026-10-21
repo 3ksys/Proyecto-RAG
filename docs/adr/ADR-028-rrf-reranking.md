@@ -27,6 +27,10 @@ El reranker es el nodo central del pipeline RAG: ordena los chunks antes de pasa
 - El reranker es puro (sin I/O, sin red, sin SDK) y testeable con fixtures de Python puro.
 - k=60 es un valor estándar de la literatura RRF que suaviza el efecto de posición sin sesgar excesivamente hacia el top-1. No requiere tuning inicial.
 - Si RAGAS offline reporta `context_precision < 0.75`, el swap a cross-encoder es el próximo paso — la función `rerank()` está diseñada para ese cambio.
+  **Actualizado por `evaluacion-de-respuestas`: este disparador quedó SIN INSTRUMENTO.** RAGAS y
+  `context_precision` se retiraron; la herramienta que los reemplaza (`mobeats_kb.infrastructure.ops.evaluate_answers`) publica hit@k, MRR y
+  recall@k por archivo, que NO son context precision y no tienen umbral (`unmapped`). La decisión
+  de AD-004 la toma una persona comparando corridas (`rag-evaluation §thresholds-objetivo-prd-6-1`).
 - Los scores RRF resultantes alimentan directamente el cálculo de `confidence` (ADR-029).
 
 ## Alternativas descartadas

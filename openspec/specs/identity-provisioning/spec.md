@@ -193,7 +193,7 @@ autorización se resuelve en Postgres por request.
 - **WHEN** se resuelve el acceso sobre esa colección
 - **THEN** el conjunto de sensibilidades es `{P, C}`
 - **AND** ninguna de las dos concesiones degrada ni anula a la otra
-- _Verificación pytest (unit, función pura):_ `test_collection_scope_wins_over_org_scope_even_if_less_permissive` — test EXISTENTE, **a reescribir e invertir**, renombrándolo a `test_overlapping_grants_are_unioned_not_ranked`. **MUST NOT borrarse sin reemplazo**: es el único test que fija qué pasa ante solapamiento, y sin él la implementación puede elegir cualquier semántica
+- _Verificación pytest (unit, función pura):_ `test_overlapping_grants_are_unioned_not_ranked` (`apps/backend/tests/unit/services/test_access_resolution.py`) — reescribe e invierte al test anterior (Previously: citaba `test_collection_scope_wins_over_org_scope_even_if_less_permissive`). **MUST NOT borrarse sin reemplazo**: es el único test que fija qué pasa ante solapamiento, y sin él la implementación puede elegir cualquier semántica
 
 #### Scenario: una concesión de área se expande al conjunto de collections del área
 
@@ -677,7 +677,7 @@ concurrentemente por un ADMIN, no por otro login self-service. Este re-lookup es
 - **AND** su conjunto resuelto de colecciones accesibles es vacío
 - **AND** la request continúa sin 401
 - _Verificación pytest (integración, testcontainers):_
-  `test_login_unknown_email_provisions_active_user_with_self_service_grant` — test EXISTENTE, **a reescribir y renombrar** a `test_login_unknown_email_provisions_active_user_without_any_grant`. El nombre viejo afirma que se crea un grant, que es exactamente lo que este delta prohíbe
+  `test_login_unknown_email_provisions_active_user_without_any_grant` (`apps/backend/tests/integration/test_identity_provisioning.py`) — reescribe y renombra al test anterior (Previously: citaba `test_login_unknown_email_provisions_active_user_with_self_service_grant`). El nombre viejo afirmaba que se crea un grant, que es exactamente lo que este requirement prohíbe
 
 #### Scenario: sin claim name, display_name cae a la parte local del email
 

@@ -117,3 +117,13 @@ EXPOSE 8000
 # terminal: an open stream ends by then. The chart's terminationGracePeriodSeconds is sized above this PLUS the
 # drain; tests/unit/test_shutdown_budget.py pins the relation.
 CMD ["uvicorn", "mobeats_kb.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "135"]
+
+# The commit this image was built from (git-sha-en-la-imagen). evaluate_answers writes it
+# as `git_sha` in its report (report.py, git_sha_from_env), so two runs can be tied to a
+# commit. CI passes it (.gitlab/ci/build.yml, .buildkit_ecr: build-arg:GIT_SHA=$CI_COMMIT_SHA);
+# a local build without --build-arg leaves it empty and the report writes null.
+# LAST on purpose: the SHA changes on every commit, and here it only touches metadata, so
+# the heavy RUN/COPY layers above keep their cache. tests/unit/test_image_git_sha.py pins it.
+ARG GIT_SHA=""
+ENV GIT_SHA=${GIT_SHA}
+LABEL org.opencontainers.image.revision=${GIT_SHA}

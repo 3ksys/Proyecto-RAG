@@ -12,6 +12,31 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+**Evaluación de respuestas: herramienta de operador `evaluate_answers`; se retiran RAGAS y `eval/`**
+
+`python -m mobeats_kb.infrastructure.ops.evaluate_answers` corre un dataset de conversaciones
+multi-turno contra el pipeline real de query, compuesto como el turno T1 de `api/query_turn.py`
+(GUC de la org con sujeto sintético `eval-runner`, `collection_ids` explícitos) y **sin escribir
+nada** en la base: cada transacción se revierte. Mide hit@k, MRR y recall@k sobre `source_url`
+distintos, validez de citas, declinación, TTFT y latencia; con `--judge` (por defecto) suma tres
+puntajes juzgados por el modelo **primario** por `generate_tool`, distinto del rápido que genera.
+Escribe un reporte JSON comparable entre corridas (agregados con dispersión, `anecdotal` con menos
+de tres corridas, `dataset_sha256` y nunca la ruta del dataset) y sale 0/1/2; `--out` se rechaza
+dentro de cualquier árbol de Git porque el reporte contiene respuestas sobre documentos reales.
+
+**Estas métricas NO son RAGAS** y no son comparables con benchmarks RAGAS. Solo
+`faithfulness_judged` (0,85) y `answer_relevance_judged` (0,80) se comparan contra el PRD §6.1;
+las de retrieval se publican `unmapped`. El disparador de cross-encoder de ADR-028
+(`context_precision < 0.75`) queda **sin instrumento**, anotado en el ADR.
+
+Se borra `apps/backend/eval/` (el stub `ragas_eval.py`, que llamaba a `evaluate()` sin LLM y caía
+en OpenAI, y nunca pudo correr en el pod porque la imagen instala `--no-dev`) y se quita `ragas`
+del grupo dev: el lock pierde 25 paquetes, entre ellos `langchain-openai`, `openai` e `instructor`,
+que solo `ragas` requería.
+
+Procedimiento de operador, formato del dataset, regla PII y cómo comparar dos corridas:
+`docs/setup/evaluate-answers-runbook.md`.
+
 **Áreas, Niveles y Proyectos personales (MVP1) archivado: el eje organizacional entra a la línea base**
 
 Se fusionaron los **21 deltas** de `areas-niveles-proyectos-mvp1` en `openspec/specs/`: **117

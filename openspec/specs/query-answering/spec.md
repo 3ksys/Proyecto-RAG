@@ -39,6 +39,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/query-answering/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `evaluacion-de-respuestas`** (carril Medio, archivado el 2026-10-21). **Agregó 1**: `el-resultado-del-use-case-expone-retrieval-question-solo-del-lado-del-servidor` (al final del archivo). Sin MODIFIED a propósito: `execute-retorna-answer-sources-confidence` exige "al menos" sus claves, `contrato-completo-post-query-json-schema` arma la respuesta campo por campo y `router-composition-root-set-tenant-guc-antes-de-retrieval` no cambia.
+> Delta de origen: `openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/specs/query-answering/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/evaluacion-de-respuestas/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 > Esta tabla registra el estado al cierre de su ciclo (`bloque-5-rag-engine`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement. En particular, la celda *Depende de* nombra `require(Action.READ)`: ese eje se retiró y hoy el endpoint autoriza con `require_scope()` (`api/routers/query.py:245`), como ya dice el texto normativo más abajo.
 
@@ -48,11 +53,11 @@
 | Change | `bloque-5-rag-engine` |
 | Tarea roadmap | B5.7, B5.8 |
 | Trazabilidad proposal | §What Changes §4 "query_analyzer + generator + confidence"; §What Changes §5 "Grafo LangGraph + use cases"; §What Changes §6 "Cableado de endpoints + composition root"; §Riesgos R2 (RLS sin GUC = 0 filas o fuga), R3 (SLA P95 2000ms), R4 (grounding debil), R6 (confidence ausente en QueryResponse) |
-| Decisiones resueltas | AD-004 (RRF puro k=60 — ranking ordinal, cross-encoder diferido); AD-005 (confidence = min(1.0, top1_rrf / NORM) con NORM=2/(k+1), faithfulness RAGAS offline); D-retrieval (RetrievalPort nuevo, ChunkRepositoryPort puro escritura); D-grafo (LangGraph en rag/, nodos solo ports, composicion en api/routers/query.py); D-scope (/query + /validate, Doc Gen Worker diferido); D-citas (source_url + chunk_index, sin JOIN a sources); D-llm (ClaudeAdapter default claude-sonnet-4-6); D-tipado (RAGState TypedDict) |
+| Decisiones resueltas | AD-004 (RRF puro k=60 — ranking ordinal, cross-encoder diferido); AD-005 (confidence = min(1.0, top1_rrf / NORM) con NORM=2/(k+1), faithfulness offline, juzgada por LLM en `mobeats_kb.infrastructure.ops.evaluate_answers`); D-retrieval (RetrievalPort nuevo, ChunkRepositoryPort puro escritura); D-grafo (LangGraph en rag/, nodos solo ports, composicion en api/routers/query.py); D-scope (/query + /validate, Doc Gen Worker diferido); D-citas (source_url + chunk_index, sin JOIN a sources); D-llm (ClaudeAdapter default claude-sonnet-4-6); D-tipado (RAGState TypedDict) |
 | ADR relacionados | ADR-028 (RRF/AD-004); ADR-029 (confidence/AD-005); ADR-030 (grafo LangGraph); ADR-026 (LLMPort/Claude); ADR-027 (RetrievalPort/pgvector cosine) |
 | Archivos afectados | `apps/backend/src/mobeats_kb/application/use_cases/query_knowledge.py` (reemplaza stub); `apps/backend/src/mobeats_kb/api/routers/query.py` (composition root real); `apps/backend/src/mobeats_kb/api/schemas/query.py` (agrega confidence); `apps/backend/tests/unit/use_cases/test_query_knowledge_use_case.py` (nuevo); `apps/backend/tests/integration/test_query_endpoint.py` (nuevo/amplia) |
 | Depende de | B5.1 (ClaudeAdapter / LLMPort); B5.3 (RetrievalPort + PgVectorRetrievalAdapter, semantic_search cosine bajo RLS); B5.3+B5.4 (hybrid-search-fusion: nodo retriever + reranker RRF, confidence AD-005); B5.5 (rag-graph: build_graph, RAGState, nodos query_analyzer/generator); B2 (set_tenant_guc, JWT claims con org_id); B3 (endpoint POST /query contrato base, require(Action.READ)) |
-| Habilita | B6 (frontend chat consume POST /query con confidence); B7 (observabilidad — spans del use case y el grafo); B5.10 (RAGAS eval usa las respuestas producidas por esta capability) |
+| Habilita | B6 (frontend chat consume POST /query con confidence); B7 (observabilidad — spans del use case y el grafo); B5.10 (`mobeats_kb.infrastructure.ops.evaluate_answers` evalua las respuestas producidas por esta capability) |
 | Modo testing | **Strict TDD — pytest** — unit con ports mockeados (AsyncMock); integration con testcontainers (Postgres+pgvector + RLS org A/B, OpenSearch, Claude fake/mock, JWT RS256 real) |
 
 ---
@@ -1040,3 +1045,37 @@ La implementación inicial MAY leer variables de entorno.
 - **WHEN** corre una repregunta por `/query/stream`
 - **THEN** `for_org` se llamó exactamente una vez, con el `org_id` de los claims
 - _Verificación pytest (integración):_ `test_query_tuning_is_resolved_once_per_request_from_claims_org`
+
+---
+
+### Requirement: el-resultado-del-use-case-expone-retrieval-question-solo-del-lado-del-servidor
+
+El resultado de `QueryKnowledgeUseCase` (el estado de `Completed` y el retorno de `execute`) MUST
+incluir `retrieval_question: str`: la reescritura autónoma cuando el analizador de una repregunta la
+produjo, y la pregunta tal como se escribió en cualquier otro caso (primera pregunta, reescritura
+vacía o rechazada). La clave es **server-only**: MUST NOT aparecer en la respuesta de `POST /query`,
+en ningún evento SSE de `POST /query/stream` (`sources`, `delta`, `final`, `error` ni ningún otro) ni
+persistirse en `conversation_messages`. La prohibición de llevar la reescritura en atributos de span
+(`rag-graph`, escenario del límite de 1000 caracteres) no cambia.
+
+#### Scenario: el resultado lleva la pregunta de retrieval
+
+- **GIVEN** un grafo falso cuyo analizador reescribe `"¿y el segundo?"` como `"segundo paso del alta"`
+- **WHEN** se consume `uc.stream(...)` con historial, y por separado sin historial con `"q"`
+- **THEN** el estado de `Completed` trae `retrieval_question == "segundo paso del alta"` en el primero y `== "q"` en el segundo
+- _Verificación pytest (unit):_ `test_use_case_result_carries_the_retrieval_question`
+
+#### Scenario: /query no devuelve la reescritura
+
+- **GIVEN** una repregunta cuyo analizador falso reescribe a `REESCRITURA-CENTINELA`, con respuesta y fuentes que no contienen ese literal
+- **WHEN** `POST /query`
+- **THEN** el cuerpo JSON no contiene la clave `retrieval_question` ni el literal `REESCRITURA-CENTINELA` en ningún nivel
+- _Verificación pytest:_ `test_query_response_never_carries_the_retrieval_question`
+
+#### Scenario: /query/stream no emite la reescritura en ningún evento
+
+- **GIVEN** la misma repregunta por `POST /query/stream`
+- **WHEN** se lee el stream completo hasta `final`
+- **THEN** ningún evento contiene la clave `retrieval_question` ni el literal `REESCRITURA-CENTINELA`
+- **AND** la fila del turno en `conversation_messages` tampoco contiene el literal
+- _Verificación pytest:_ `test_query_stream_events_never_carry_the_retrieval_question`

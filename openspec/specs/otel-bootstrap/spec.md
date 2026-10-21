@@ -460,7 +460,7 @@ Los spans que no se pudieron exportar MAY perderse; perderlos es el comportamien
 | Span LLM en `ClaudeAdapter` (`llm.generate`) | F2, scope de `custom-spans-llm-rag` | Spec `custom-spans-llm-rag` |
 | Span raíz `rag.pipeline` en `query.py`/`validate.py` | F2, scope de `custom-spans-llm-rag` | Spec `custom-spans-llm-rag` |
 | SigNoz en Helm + doble toggle + ConfigMap K8s | F0, scope de `signoz-helm-deploy` | Spec `signoz-helm-deploy` |
-| `rag.faithfulness_score` en runtime | RAGAS es offline-only (`eval/ragas_eval.py`) | Trabajo futuro (post-B7, R6) |
+| `rag.faithfulness_score` en runtime | La faithfulness es offline-only (`faithfulness_judged` de `mobeats_kb.infrastructure.ops.evaluate_answers`) | Trabajo futuro (post-B7, R6) |
 | B7.4 OTel en frontend (Web Vitals + propagación W3C TraceContext) | Depende de B6 + cambio separado | B7.4 (change separado) |
 | B7.5 Dashboards SigNoz + alertas P1/P2/P3 del PRD §7.3 | Requiere SigNoz estable con datos | B7.5 (change separado) |
 | `service.version` reconciliada | `src/mobeats_kb/__init__.py` ya define `__version__ = "0.1.0"`; hay fuentes divergentes (init, main.py línea 66=0.3.1, pyproject=0.7.0). Apply DEBE reconciliar: actualizar `__version__` al valor canónico, corregir `main.py`, y consumir `mobeats_kb.__version__` en `Resource(service.version)`. No "introducir" — actualizar fuente existente. (design §7 decisión 1) |

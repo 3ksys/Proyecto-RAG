@@ -27,7 +27,7 @@ Los scores RRF del reranker ya están disponibles en el estado del grafo antes d
 - La confianza refleja la calidad del retrieval (¿qué tan bien rankeó el reranker?), no directamente la faithfulness de la respuesta. Es una señal proxy, no una garantía de grounding.
 - El campo es aditivo: no rompe el contrato de `/query` establecido en B3 (el schema se extiende, no se modifica).
 - Los tests de confianza son puramente determinísticos: dado un score RRF de top1, el valor de confidence es computado analíticamente.
-- La evaluación de faithfulness real queda en `eval/ragas_eval.py` (offline, ADR-028 trigger: `context_precision < 0.75`).
+- La evaluación de faithfulness real queda offline, en `mobeats_kb.infrastructure.ops.evaluate_answers` (`faithfulness_judged`, juzgada por LLM). *(Actualizado por `evaluacion-de-respuestas`: antes nombraba `eval/ragas_eval.py`, borrado; el disparador `context_precision < 0.75` de ADR-028 quedó sin instrumento.)*
 
 ## Alternativas descartadas
 
