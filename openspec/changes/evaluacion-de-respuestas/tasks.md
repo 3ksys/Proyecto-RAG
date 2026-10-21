@@ -151,31 +151,41 @@ Backup con `cp` tomado **inmediatamente antes** de cada mutante y verificado por
 después de revertir; nunca `git checkout --`. Verificar que el mutante se aplicó (conteo OK/MISS).
 Distinguir rojo por aserción (exit 1) de error de colección (exit 2): este último no prueba nada.
 
-- [ ] 3.1 (a) `retrieval_question` nunca sale: 3.1a agregar la clave a la respuesta JSON de `/query`
+- [x] 3.1 (a) `retrieval_question` nunca sale: 3.1a agregar la clave a la respuesta JSON de `/query`
   en `query_turn.py`; 3.1b incluirla en el evento `sources` o `final` del stream; 3.1c persistirla en
   la fila del turno; 3.1d quitarla de `_shape_result`. Cada uno MUST poner en rojo su test.
-- [ ] 3.2 (b) `--out` dentro de un repo: 3.2a guarda que siempre acepta; 3.2b mirar solo `.git` en el
+- [x] 3.2 (b) `--out` dentro de un repo: 3.2a guarda que siempre acepta; 3.2b mirar solo `.git` en el
   directorio inmediato (sin subir por los padres); 3.2c chequear después de ejecutar el use case.
-- [ ] 3.3 (c) nunca escribe: 3.3a ejecutar un `INSERT` o instanciar el repositorio de conversación en
+- [x] 3.3 (c) nunca escribe: 3.3a ejecutar un `INSERT` o instanciar el repositorio de conversación en
   el runner; 3.3b mover `set_tenant_guc` después del retrieval; 3.3c `sub` distinto de `"eval-runner"`;
   3.3d omitir `aggregate_guard_enabled` o pasar otro valor en la construcción del use case.
-- [ ] 3.4 (d) exit codes: 3.4a devolver 1 cuando concurren error y FAIL; 3.4b `>=` → `>` en el umbral;
+- [x] 3.4 (d) exit codes: 3.4a devolver 1 cuando concurren error y FAIL; 3.4b `>=` → `>` en el umbral;
   3.4c tratar `not_evaluated` como PASS; 3.4d incluir métricas `unmapped` en la decisión; 3.4e
   redondear (clamp) un puntaje del juez fuera de rango en vez de `judge_error`.
-- [ ] 3.5 Registrar mutante → test que lo mató → exit code. Un sobreviviente se reporta y bloquea.
+- [x] 3.5 Registrar mutante → test que lo mató → exit code. Un sobreviviente se reporta y bloquea.
+  **Resultado (2026-10-21): 26 mutantes, 26 muertos, 0 sobrevivientes, 0 inválidos.** Además de
+  3.1-3.4: `aggregate_guard_enabled=True` (3.3d-value), `rollback`→`commit` (3.3a-commit), `sub` en
+  la construcción de `Claims` (3.3c-claims), techo ×100 y sin `ceiling.expired()` (C1/C2), import del
+  tool en `api` (top-level y diferido, G1) y línea `evaluate_answers` en `.gitlab/ci/test.yml` (G2).
+  Todos exit 1 por aserción en el test esperado; tabla completa en `apply-progress` de Engram.
 
 ## Fase 4 — Gates (una vez por cambio)
 
-- [ ] 4.1 `docker version`. Estáticos desde `apps/backend`: `ruff check .`, `ruff format --check .`,
+- [x] 4.1 `docker version`. Estáticos desde `apps/backend`: `ruff check .`, `ruff format --check .`,
   `mypy src`, `lint-imports`. Frontend: confirmar con `git diff --stat dev -- apps/frontend` que no hay
   cambios (no corre suite de frontend).
-- [ ] 4.2 Dirigido + guards transversales del backend (`test_lint_imports_*`,
+- [x] 4.2 Dirigido + guards transversales del backend (`test_lint_imports_*`,
   `test_require_scope_routes_declare_a_scope_or_are_allowlisted`,
   `test_conversation_handlers_set_guc_before_any_conversation_sql`).
-- [ ] 4.3 **Suite completa del backend UNA vez**, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por
+- [x] 4.3 **Suite completa del backend UNA vez**, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por
   lista ordenada de archivos en llamadas <10 min; `test_xlsx_memory_ceiling.py` y
   `test_json_memory_ceiling.py` aislados y pagados una vez. Sin pipear el exit code; contar tests.
-- [ ] 4.4 `python scripts/check-spec-citations.py` y `task ci:validate` antes de entregar para push.
+- [x] 4.4 `python scripts/check-spec-citations.py` y `task ci:validate` antes de entregar para push.
+  **Resultado (2026-10-21, HEAD 287083d3):** ruff check/format (518), mypy (230), lint-imports (3 kept)
+  OK; sin diff de frontend contra `origin/dev`. Suite completa `--no-cov`, `KB_REQUIRE_INTEGRATION=1`,
+  10 chunks por lista ordenada: **3701 passed, 1 skipped, 0 failed** = 3702 colectados. El skip es el
+  exento declarado (`test_e2e_auto_instrumentation.py:495`, sin instrumentor OTel de OpenSearch).
+  `test_xlsx_memory_ceiling.py` 11,5 min aislado. Citas: 41 no resueltas, ninguna nueva. `ci:validate` OK.
 
 ## Plan de commits (tests con su código; asuntos en español; sin atribución de IA)
 
