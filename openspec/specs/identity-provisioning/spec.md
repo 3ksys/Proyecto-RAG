@@ -677,7 +677,7 @@ concurrentemente por un ADMIN, no por otro login self-service. Este re-lookup es
 - **AND** su conjunto resuelto de colecciones accesibles es vacío
 - **AND** la request continúa sin 401
 - _Verificación pytest (integración, testcontainers):_
-  `test_login_unknown_email_provisions_active_user_with_self_service_grant` — test EXISTENTE, **a reescribir y renombrar** a `test_login_unknown_email_provisions_active_user_without_any_grant`. El nombre viejo afirma que se crea un grant, que es exactamente lo que este delta prohíbe
+  `test_login_unknown_email_provisions_active_user_without_any_grant` (`apps/backend/tests/integration/test_identity_provisioning.py`) — reescribe y renombra al test anterior (Previously: citaba `test_login_unknown_email_provisions_active_user_with_self_service_grant`). El nombre viejo afirmaba que se crea un grant, que es exactamente lo que este requirement prohíbe
 
 #### Scenario: sin claim name, display_name cae a la parte local del email
 
