@@ -51,11 +51,15 @@
     # Build + push a ECR. SIN cache de registry a propósito: los repos ECR son IMMUTABLE
     # (no se puede sobreescribir un tag `:cache`). Optimización futura compatible con
     # immutable: `--export-cache type=inline` (cachea capas dentro de la propia imagen).
+    # GIT_SHA (git-sha-en-la-imagen): el commit completo queda horneado en la imagen del api
+    # para que el reporte de evaluación de respuestas lo registre. build:frontend sobreescribe
+    # `script` y NO lo recibe. tests/unit/test_image_git_sha.py fija este argumento.
     - |
       buildctl-daemonless.sh build \
         --frontend dockerfile.v0 \
         --local context="$BUILD_CONTEXT" \
         --local dockerfile="$BUILD_CONTEXT" \
+        --opt build-arg:GIT_SHA="$CI_COMMIT_SHA" \
         --output type=image,name="${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}",push=true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
