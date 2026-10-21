@@ -34,6 +34,9 @@ en OpenAI, y nunca pudo correr en el pod porque la imagen instala `--no-dev`) y 
 del grupo dev: el lock pierde 25 paquetes, entre ellos `langchain-openai`, `openai` e `instructor`,
 que solo `ragas` requería.
 
+Procedimiento de operador, formato del dataset, regla PII y cómo comparar dos corridas:
+`docs/setup/evaluate-answers-runbook.md`.
+
 **Áreas, Niveles y Proyectos personales (MVP1) archivado: el eje organizacional entra a la línea base**
 
 Se fusionaron los **21 deltas** de `areas-niveles-proyectos-mvp1` en `openspec/specs/`: **117

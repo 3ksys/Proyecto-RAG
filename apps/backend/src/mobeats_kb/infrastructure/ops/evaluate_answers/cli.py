@@ -96,7 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--runs", type=int, default=DEFAULT_RUNS, help="Runs (>= 1, default 2)")
     parser.add_argument(
-        "--top-k", type=int, default=DEFAULT_TOP_K, help="k of the ranking metrics (1..100)"
+        "--top-k",
+        type=int,
+        default=DEFAULT_TOP_K,
+        help="Retrieval top_k, also the k of hit@k/recall@k (1..100)",
     )
     parser.add_argument(
         "--judge",
