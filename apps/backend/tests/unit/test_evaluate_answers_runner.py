@@ -185,16 +185,19 @@ def _settings(aggregate_guard_enabled: bool) -> SimpleNamespace:
 
 @dataclass
 class _ScriptedUseCase:
-    """Stands in for ``QueryKnowledgeUseCase``: records the history of each turn and
-    the scope it streamed with (``streamed``), and answers ``answer_for(question)``;
-    ``fail_on`` raises for that question."""
+    """Stands in for ``QueryKnowledgeUseCase``: records its constructor kwargs
+    (``constructions``), the history of each turn and the scope it streamed with
+    (``streamed``), and answers ``answer_for(question)``; ``fail_on`` raises for that
+    question."""
 
     answers: dict[str, str | None] = field(default_factory=dict)
     fail_on: frozenset[str] = frozenset()
     histories: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
     streamed: list[dict[str, Any]] = field(default_factory=list)
+    constructions: list[dict[str, Any]] = field(default_factory=list)
 
-    def factory(self, **_kwargs: Any) -> _ScriptedUseCase:
+    def factory(self, **kwargs: Any) -> _ScriptedUseCase:
+        self.constructions.append(kwargs)
         return self
 
     async def stream(
@@ -378,6 +381,27 @@ async def test_evaluate_answers_streams_with_the_operator_org_collections_and_to
         assert call["top_k"] == 7, "the operator's --top-k reaches retrieval"
         assert call["org_id"] == _ORG
         assert tuple(call["collection_ids"]) == (_COLLECTION, other_collection)
+
+
+@pytest.mark.asyncio
+async def test_evaluate_answers_generates_on_the_fast_llm_not_on_the_judge_model() -> None:
+    # Two DISTINCT objects: with the same one in both slots (as the other fixtures
+    # pass), a swap of ``llm``/``fast_llm`` is invisible, and the report would still
+    # say ``judge_is_generator_model: false``.
+    primary, fast = AsyncMock(name="primary-llm"), AsyncMock(name="fast-llm")
+    base = _ports()
+    ports = RunnerPorts(**{**base.__dict__, "llm": primary, "fast_llm": fast})
+    fake = _ScriptedUseCase()
+
+    with patch.object(runner_module, "QueryKnowledgeUseCase", fake.factory):
+        await _runner(ports).run(_dataset(("a", 2)), runs=1)
+
+    assert len(fake.constructions) == 2, "control: one use case per turn"
+    for kwargs in fake.constructions:
+        assert kwargs["llm"] is primary, "the primary model stays in the llm slot"
+        assert kwargs["fast_llm"] is fast, "the fast model stays in the fast_llm slot"
+        assert kwargs["embedding"] is base.embedding
+        assert kwargs["search"] is base.search
 
 
 # ---------------------------------------------------------------------------
