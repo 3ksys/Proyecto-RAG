@@ -757,7 +757,7 @@ de la pregunta reescrita.
 
 | Comportamiento | Razón | Dónde se implementa |
 |----------------|-------|---------------------|
-| `rag.faithfulness_score` en runtime | RAGAS es offline-only (`eval/ragas_eval.py`); el atributo no es computable en el hot path de una request (R6) | Change separado (scoring en runtime) |
+| `rag.faithfulness_score` en runtime | La faithfulness es offline-only: la juzga un LLM en la herramienta de operador `mobeats_kb.infrastructure.ops.evaluate_answers` (`faithfulness_judged`); el atributo no es computable en el hot path de una request (R6) | Change separado (scoring en runtime) |
 | ~~Tokens en `stream()` de `ClaudeAdapter`~~ **Resuelto por `streaming-e-hilo-de-conversacion` (2026-10-10):** `stream()` se retiró del puerto y `stream_with_usage` emite tokens en el span `llm.generate` (`span-llm-en-claude-adapter-captura-tokens-model-latency`) | El `usage` de stream llega en `message_delta`; los routers `/query`/`/validate` usan `generate`/`generate_tool`, no `stream` — fuera del hot path MVP | Trabajo futuro en B7 |
 | Anidación verificada E2E (spans auto bajo nodo) | Requiere testcontainers + TracerProvider real — es el gate F3, no un unit test de esta capability | Gate F3 (verificación E2E en SigNoz) |
 | OTel en frontend (Web Vitals + propagación W3C TraceContext) | Depende de B6 completado; change separado | B7.4 |

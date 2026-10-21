@@ -598,7 +598,7 @@ Los siguientes comportamientos estan explicitamente fuera del alcance de `auto-i
 - **Spans custom de nodo RAG** (`rag.retriever`, `rag.query_analyzer`, etc.) y span `rag.pipeline`: cubiertos en la capability `custom-spans-llm-rag`.
 - **Span LLM** (`llm.generate` con `llm.input_tokens`/`llm.output_tokens`): cubierto en `custom-spans-llm-rag`.
 - **SigNoz UI visible en port-forward**: cubierto en `signoz-helm-deploy`.
-- **`rag.faithfulness_score` en runtime**: RAGAS es offline-only. El atributo se emite null hasta que exista scoring en runtime (R6, diferido a trabajo futuro).
+- **`rag.faithfulness_score` en runtime**: la faithfulness es offline-only (`faithfulness_judged` de `mobeats_kb.infrastructure.ops.evaluate_answers`). El atributo se emite null hasta que exista scoring en runtime (R6, diferido a trabajo futuro).
 - **B7.4** (OTel frontend, Web Vitals, propagacion de traza browser-backend): change separado.
 - **B7.5** (dashboards + alertas P1/P2/P3 del PRD §7.3): change separado.
 - **CloudWatch / PagerDuty**: diferidos a B8.

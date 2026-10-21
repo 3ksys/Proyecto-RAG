@@ -19,7 +19,7 @@
 | Change | `bloque-5-rag-engine` |
 | Tarea roadmap | B5.1 |
 | Trazabilidad proposal | §What Changes §1 "LLMPort → ClaudeAdapter + settings"; §Riesgos R1 (import-linter anthropic confinado), R3 (SLA P95 2000ms — prompt caching), R7 (pin anthropic sin version) |
-| Decisiones resueltas | D-llm (ClaudeAdapter en `infrastructure/adapters/llm/`, default `claude-sonnet-4-6`, swappable a Bedrock, pin `anthropic`); AD-005 (confidence de retrieval en runtime, faithfulness RAGAS offline — `ClaudeAdapter` NO computa faithfulness) |
+| Decisiones resueltas | D-llm (ClaudeAdapter en `infrastructure/adapters/llm/`, default `claude-sonnet-4-6`, swappable a Bedrock, pin `anthropic`); AD-005 (confidence de retrieval en runtime, faithfulness offline, juzgada por LLM en `mobeats_kb.infrastructure.ops.evaluate_answers` — `ClaudeAdapter` NO computa faithfulness) |
 | ADR relacionados | ADR-026 (LLMPort/Claude — se escribe en el apply) |
 | Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/claude_adapter.py` (nuevo); `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/errors.py` (nuevo); `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/__init__.py` (nuevo); `apps/backend/src/mobeats_kb/api/settings.py` (agregar `anthropic_api_key`, `llm_model`, `llm_max_tokens`); `apps/backend/tests/unit/adapters/test_claude_adapter.py` (nuevo) |
 | Depende de | `LLMPort` ABC existente (`ports/llm_port.py`, stubs `generate`/`stream`); `api/settings.py` (ya existe — se extiende); `pyproject.toml` (pin `anthropic`) |

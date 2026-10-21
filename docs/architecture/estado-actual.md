@@ -717,7 +717,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | SigNoz local | ⏳ | Su migrator de ClickHouse cuelga el `helm upgrade` (pre-upgrade hook timeout) → la demo lo fuerza a `false` |
 | Dashboards + alertas | ⏳ | B7.5 diferido |
 | OTel en el frontend | ⏳ | B7.4 diferido |
-| `rag.faithfulness_score` en runtime | 🟡 null | RAGAS es offline-only; poblarlo en el hot path exige una 2ª llamada LLM (viola el SLA P95 2000ms) |
+| `rag.faithfulness_score` en runtime | 🟡 null | La faithfulness es offline-only (`faithfulness_judged` de `evaluate_answers`); poblarlo en el hot path exige una 2ª llamada LLM (viola el SLA P95 2000ms) |
 
 ### RAG / datos
 

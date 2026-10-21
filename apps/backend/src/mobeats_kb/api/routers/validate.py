@@ -128,7 +128,8 @@ async def validate_test_case(
         # rag.chunks_retrieved: NO se emite en /validate — ValidateTestCaseUseCase.execute()
         # retorna solo {is_valid, issues, suggestions, confidence} y nunca expone
         # reranked_chunks.  Emitirlo siempre como 0 sería una métrica engañosa.
-        # rag.faithfulness_score: NO se emite — RAGAS offline-only (R6, ADR-036)
+        # rag.faithfulness_score: NO se emite — faithfulness offline-only (R6, ADR-036;
+        # la juzga la herramienta de operador evaluate_answers, no el hot path)
 
     return ValidateResponse(
         is_valid=result["is_valid"],
