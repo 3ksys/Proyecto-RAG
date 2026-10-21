@@ -82,7 +82,7 @@ contra el código que se embarca.
   → `PgVectorRetrievalAdapter(conn)` + `PostgresSourceFormatReader(conn)` → `uc.stream(...)`;
   `QueryTuningPort.for_org` una vez por ejecución; historial con `rag.history.build_history`; cada
   corrida empieza cada caso desde cero; turno fallido no entra al historial.
-- [ ] 1.5 Gates del lote (desde `apps/backend`): `uv run ruff check .` · `uv run ruff format --check .` ·
+- [x] 1.5 Gates del lote (desde `apps/backend`): `uv run ruff check .` · `uv run ruff format --check .` ·
   `uv run mypy src` · `uv run lint-imports`; pytest dirigido del lote con `KB_REQUIRE_INTEGRATION=1`
   **+ grep de `_shape_result`/claves del resultado y de fakes de `QueryKnowledgeUseCase` en `tests/`**
   (un test que compare el dict completo rompe en otro archivo). Contar tests reportados; no pipear el
