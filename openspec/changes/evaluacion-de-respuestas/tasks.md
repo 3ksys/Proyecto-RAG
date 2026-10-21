@@ -213,3 +213,20 @@ en el commit de archivado, junto con la reescritura del spec que deja de citarla
 - `test_evaluate_answers_builds_the_use_case_like_the_query_turn` necesita ejecutar T1 con fakes; si
   T1 no es construible sin base, reportar en vez de debilitar la comparación.
 - `.gitlab/ci/deploy.yml:854` tiene un `echo` placeholder que menciona RAGAS: no ejecuta nada; se deja.
+
+## Corrección post-review (lente reliability, una transacción)
+
+Tres hallazgos no bloqueantes, todos huecos de test: el código de producción no cambió
+(`apps/backend/src` idéntico byte a byte). Cada mutante se aplicó a `runner.py`, murió con exit 1
+por aserción y el archivo se restauró con `cp` verificando sha256.
+
+- [x] RELIABILITY-001 — `test_evaluate_answers_streams_with_the_operator_org_collections_and_top_k`
+  (runner) y `test_the_report_config_is_the_scope_the_use_case_streamed_with` (CLI): el scope que
+  recibe `uc.stream()` es el del operador y el que declara el reporte. Mutantes `top_k=10`,
+  `org_id=EVAL_RUNNER_SUB` y `collection_ids[:1]`: los tres muertos en ambos tests.
+- [x] RELIABILITY-002 — `test_evaluate_answers_generates_on_the_fast_llm_not_on_the_judge_model`:
+  dobles distintos para `llm` y `fast_llm`, identidad en los kwargs del constructor. Mutante de
+  intercambio: muerto.
+- [x] RELIABILITY-003 — `test_ttft_and_total_latency_are_measured_from_the_stream`: abrir la sesión
+  (2 s) y armar el GUC (3 s) avanzan el reloj. Mutantes con `started` antes de `sessionmaker()`
+  (5300 ms) y antes del GUC (3300 ms): muertos.
