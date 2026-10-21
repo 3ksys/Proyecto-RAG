@@ -486,15 +486,18 @@ class _TimedUseCase:
         return self
 
     async def stream(self, **_kwargs: Any) -> AsyncIterator[Any]:
+        # Offsets from the clock at the stream's invocation: the time already spent
+        # opening the session and arming the GUC is NOT part of the turn's timings.
+        invoked = self.clock.now
         sources = [{"source_url": "synthetic-a.md", "chunk_index": 0, "text": "t"}]
-        self.clock.now = 0.100
+        self.clock.now = invoked + 0.100
         yield Sources(sources=sources)
         if self.with_deltas:
-            self.clock.now = 0.300
+            self.clock.now = invoked + 0.300
             yield Delta(text="uno ")
-            self.clock.now = 0.500
+            self.clock.now = invoked + 0.500
             yield Delta(text="dos")
-        self.clock.now = 0.900
+        self.clock.now = invoked + 0.900
         yield Completed(
             {
                 "answer": "uno dos" if self.with_deltas else None,
@@ -507,23 +510,52 @@ class _TimedUseCase:
         )
 
 
+@dataclass
+class _SlowSessionmaker(_FakeSessionmaker):
+    """Opening a session takes 2 s on ``clock``."""
+
+    clock: _Clock = field(default_factory=_Clock)
+
+    def __call__(self) -> _FakeSession:
+        self.clock.now += 2.0
+        return super().__call__()
+
+
+async def _timed_turn(with_deltas: bool) -> Any:
+    """One turn whose session open (2 s) and GUC (3 s) advance the clock BEFORE the
+    stream is invoked, so a timer started any earlier than ``stream()`` inflates
+    both numbers."""
+    clock = _Clock()
+    timed = _TimedUseCase(clock, with_deltas=with_deltas)
+    real_guc = runner_module.set_tenant_guc
+    guc_at: list[float] = []
+
+    async def _slow_guc(conn: Any, claims: Any) -> None:
+        guc_at.append(clock.now)
+        clock.now += 3.0
+        await real_guc(conn, claims)
+
+    with (
+        patch.object(runner_module, "QueryKnowledgeUseCase", timed.factory),
+        patch.object(runner_module, "set_tenant_guc", _slow_guc),
+    ):
+        ports = _ports(sm=_SlowSessionmaker(clock=clock))
+        result = await _runner(ports, clock=clock).run(_dataset(("a", 1)), runs=1)
+    assert guc_at == [2.0], "control: the session opened (2 s) before the GUC (3 s)"
+    return result.runs[0].cases[0].turns[0]
+
+
 @pytest.mark.asyncio
 async def test_ttft_and_total_latency_are_measured_from_the_stream() -> None:
-    clock = _Clock()
-    timed = _TimedUseCase(clock)
-    with patch.object(runner_module, "QueryKnowledgeUseCase", timed.factory):
-        result = await _runner(_ports(), clock=clock).run(_dataset(("a", 1)), runs=1)
-    turn = result.runs[0].cases[0].turns[0]
+    turn = await _timed_turn(with_deltas=True)
+    assert turn.error is None, turn.error
     assert turn.ttft_ms == pytest.approx(300)
     assert turn.total_latency_ms == pytest.approx(900)
 
-    clock = _Clock()
-    silent = _TimedUseCase(clock, with_deltas=False)
-    with patch.object(runner_module, "QueryKnowledgeUseCase", silent.factory):
-        result = await _runner(_ports(), clock=clock).run(_dataset(("a", 1)), runs=1)
-    turn = result.runs[0].cases[0].turns[0]
-    assert turn.ttft_ms is None
-    assert turn.total_latency_ms == pytest.approx(900)
+    silent = await _timed_turn(with_deltas=False)
+    assert silent.error is None, silent.error
+    assert silent.ttft_ms is None
+    assert silent.total_latency_ms == pytest.approx(900)
 
 
 # ---------------------------------------------------------------------------
