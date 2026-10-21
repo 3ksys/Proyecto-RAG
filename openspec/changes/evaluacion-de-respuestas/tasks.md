@@ -65,7 +65,7 @@ contra el código que se embarca.
   `reference_answer` opcional; error tipado ante cualquier violación) +
   `tests/fixtures/eval/synthetic_conversations.json` (≥1 caso de un turno, ≥1 de dos o más; fuentes
   `synthetic-*`).
-- [ ] 1.3 **Métricas determinísticas (puras).** RED: `test_retrieval_metrics_rank_distinct_source_urls_in_order`,
+- [x] 1.3 **Métricas determinísticas (puras).** RED: `test_retrieval_metrics_rank_distinct_source_urls_in_order`,
   `test_citation_validity_counts_only_cited_sources_in_the_retrieved_set`,
   `test_declined_and_unexpected_source_turns_are_handled`. GREEN: `evaluate_answers/metrics.py`
   (`hit_at_k`, `mrr`, `recall_at_k` sobre `source_url` distintos en orden de aparición; `citation_validity`
