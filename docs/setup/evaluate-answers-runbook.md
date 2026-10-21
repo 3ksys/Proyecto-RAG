@@ -222,8 +222,11 @@ ruido. Con `n < 3` en cualquiera de los dos lados, la comparación es una anécd
 1. **Sin `--judge-model`.** El juez corre siempre sobre el adaptador primario
    (`get_llm_adapter()`). Juzgar con otro modelo exigiría duplicar la composición del adaptador de
    `api/dependencies`; queda fuera hasta decidir cómo exponerla.
-2. **`git_sha` sale de la variable de entorno `GIT_SHA`**, que hoy ninguna imagen define: en el pod
-   va a figurar `null`. Anotar a mano la imagen desplegada al comparar.
+2. **`git_sha` sale de la variable de entorno `GIT_SHA`**, que la imagen del api trae horneada: en
+   una imagen construida por CI es el commit completo (`$CI_COMMIT_SHA`, también en la etiqueta
+   `org.opencontainers.image.revision`). Una imagen construida localmente (`task` / `docker build`
+   sin `--build-arg GIT_SHA=...`) la deja vacía y el reporte escribe `null`: en ese caso, anotar a
+   mano la imagen al comparar.
 3. **El dataset no se valida contra la org**: una fuente esperada mal escrita o de otra colección
    simplemente nunca aparece y baja hit@k. Revisar `retrieved_source_urls` antes de culpar al
    retrieval.
