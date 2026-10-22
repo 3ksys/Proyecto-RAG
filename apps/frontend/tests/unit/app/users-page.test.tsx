@@ -754,4 +754,65 @@ describe("UsersPage — buscador general y orden por columna (P-10)", () => {
 
     expect(screen.getByText("1 - 10 de 12")).toBeInTheDocument();
   });
+
+  // RELIABILITY-002 — el texto libre "activo" también trae "Inactivo" (es
+  // subcadena, a propósito); el filtro "Estado" es lo que aísla un estado.
+  const ESTADO = { name: "Estado" };
+
+  it("test_users_page_estado_activo_isolates_the_active_users", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.type(screen.getByRole("textbox", SEARCH), "activo");
+    expect(rowNames()).toEqual(["Sofía Ramírez", "Martín Gómez", "Lucía Fernández"]);
+
+    await user.clear(screen.getByRole("textbox", SEARCH));
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "active");
+    expect(rowNames()).toEqual(["Sofía Ramírez", "Martín Gómez"]);
+  });
+
+  it("test_users_page_estado_combines_with_acceso_and_search", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "active");
+    await user.selectOptions(screen.getByLabelText("Acceso"), "area:a-tech");
+    await user.type(screen.getByRole("textbox", SEARCH), "gomez");
+    expect(rowNames()).toEqual(["Martín Gómez"]);
+
+    // Martín es de Tecnología y se llama Gómez, pero no está Inactivo.
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "inactive");
+    expect(screen.queryAllByTestId("user-table-row")).toHaveLength(0);
+
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "all");
+    expect(rowNames()).toEqual(["Martín Gómez"]);
+  });
+
+  it("test_users_page_estado_change_resets_to_page_1", async () => {
+    // Las 12 filas están Activas: con "Activo" siguen ocupando dos páginas, así
+    // que `clampPage` no la salva — solo el reset explícito vuelve a la 1.
+    const user = userEvent.setup();
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("11 - 12 de 12")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "active");
+    expect(screen.getByText("1 - 10 de 12")).toBeInTheDocument();
+  });
+
+  it("test_users_page_estado_offers_the_closed_set_even_without_rows_in_that_state", () => {
+    // A diferencia de "Acceso", "Estado" es un conjunto CERRADO de tres valores:
+    // ofrecerlo entero no fabrica un filtro imposible, dice "no hay ninguno".
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    const options = Array.from(
+      screen.getByRole("combobox", ESTADO).querySelectorAll("option")
+    ).map((o) => o.textContent);
+    expect(options).toEqual(["Todos los estados", "Activo", "Pendiente", "Inactivo"]);
+  });
 });

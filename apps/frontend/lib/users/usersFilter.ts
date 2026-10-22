@@ -23,7 +23,7 @@ import { normalizeSearchText } from "@/lib/textSearch";
 import { subjectLabel, subjectState } from "@/lib/users/userSubject";
 import type { UserLabelResolvers } from "@/lib/users/usersSort";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
-import type { UserRecord } from "@/types/users";
+import type { UserRecord, UserStatus } from "@/types/users";
 
 export function filterUsersBySubject(
   users: UserRecord[],
@@ -77,4 +77,65 @@ export function filterUsersBySearch<T extends UserRecord>(
       (cell) => normalizeSearchText(cell).includes(needle)
     )
   );
+}
+
+/**
+ * RELIABILITY-002 — EL FILTRO "ESTADO"
+ * ------------------------------------
+ * El buscador es texto libre y matchea por subcadena, así que "activo" también
+ * trae las filas "Inactivo". Es lo esperable en un buscador y no se cambia; lo
+ * que faltaba era una forma de AISLAR un estado, y ésa es este filtro.
+ *
+ * Compara el VALOR (`active`, `pending`, `inactive`) por igualdad exacta. Nunca
+ * por subcadena, ni de la etiqueta ni del valor: "Activo" está dentro de
+ * "Inactivo" y `"active"` está dentro de `"inactive"`.
+ */
+
+/** El valor del filtro "Estado": `"all"` o un `UserStatus` exacto. */
+export type UserStatusFilterValue = "all" | UserStatus;
+
+export interface UserStatusFilterOption {
+  value: UserStatusFilterValue;
+  label: string;
+}
+
+/** La opción "sin filtro" del dropdown "Estado". */
+export const USER_STATUS_FILTER_ALL_LABEL = "Todos los estados";
+
+/**
+ * El orden del dropdown. `satisfies Record<UserStatus, number>` lo vuelve
+ * exhaustivo en compilación: un `UserStatus` nuevo que no figure acá es un
+ * error de tipos, no una opción que falta en silencio.
+ */
+const USER_STATUS_FILTER_ORDER = {
+  active: 0,
+  pending: 1,
+  inactive: 2,
+} satisfies Record<UserStatus, number>;
+
+/** Total y pura: `"all"` devuelve la lista entera. */
+export function filterUsersByStatus<T extends UserRecord>(
+  users: T[],
+  filter: UserStatusFilterValue
+): T[] {
+  if (filter === "all") return users;
+  return users.filter((user) => user.status === filter);
+}
+
+/**
+ * Las opciones del dropdown "Estado". A diferencia de "Acceso" NO se derivan de
+ * las filas: es un conjunto CERRADO de tres valores, y ofrecer uno que ninguna
+ * fila tiene dice "no hay ninguno", no fabrica un filtro imposible.
+ *
+ * Las etiquetas se INYECTAN —las mismas `getUserStatusConfig` que pinta el
+ * `UserStatusPill` de la fila—, porque `lib/` no importa de `components/`.
+ */
+export function userStatusFilterOptions(labels: UserLabelResolvers): UserStatusFilterOption[] {
+  const statuses = (Object.keys(USER_STATUS_FILTER_ORDER) as UserStatus[]).sort(
+    (a, b) => USER_STATUS_FILTER_ORDER[a] - USER_STATUS_FILTER_ORDER[b]
+  );
+  return [
+    { value: "all", label: USER_STATUS_FILTER_ALL_LABEL },
+    ...statuses.map((status) => ({ value: status, label: labels.statusLabel(status) })),
+  ];
 }

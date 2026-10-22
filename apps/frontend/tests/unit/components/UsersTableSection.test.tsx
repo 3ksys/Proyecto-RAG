@@ -61,6 +61,7 @@ function renderSection(overrides: Partial<Parameters<typeof UsersTableSection>[0
   const props = {
     users: buildUsers(10),
     subjectFilter: "all" as const,
+    statusFilter: "all" as const,
     view: DEFAULT_USERS_VIEW,
     onViewChange: vi.fn(),
     page: 1,
@@ -143,6 +144,16 @@ describe("UsersTableSection — filtering (Acceso) applied before pagination", (
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(1);
     expect(screen.getByText("Usuario 7")).toBeInTheDocument();
     expect(screen.getByText("1 - 1 de 1")).toBeInTheDocument();
+  });
+
+  it("test_users_table_section_filters_by_status_then_paginates_the_filtered_set", () => {
+    // RELIABILITY-002: "Estado" se aplica antes de paginar, por valor exacto.
+    const users = buildUsers(10, (i) => (i < 7 ? { status: "inactive" } : {}));
+    renderSection({ users, statusFilter: "active", page: 1, pageSize: 4 });
+
+    expect(screen.getAllByTestId("user-table-row")).toHaveLength(3);
+    expect(screen.getByText("Usuario 8")).toBeInTheDocument();
+    expect(screen.getByText("1 - 3 de 3")).toBeInTheDocument();
   });
 
   it("test_users_table_section_empty_variant_when_the_filter_matches_nothing", () => {

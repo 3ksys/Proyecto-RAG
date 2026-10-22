@@ -18,14 +18,19 @@
  * `users` prop is now the real `useUsers()` (`GET /users`) result.
  *
  * P-10 — BUSCADOR Y ORDEN. El orden de operaciones es el de
- * `SourcesTableSection.tsx` y por la misma razón: filtrar (Acceso + buscador,
- * con AND) → ordenar → paginar. Ordenar después de paginar ordenaría sólo la
+ * `SourcesTableSection.tsx` y por la misma razón: filtrar (Acceso + Estado +
+ * buscador, con AND) → ordenar → paginar. Ordenar después de paginar ordenaría sólo la
  * página visible bajo un encabezado que promete la lista entera.
  *
  * PURE: no hooks, no store reads, no HTTP calls.
  */
 
-import { filterUsersBySearch, filterUsersBySubject } from "@/lib/users/usersFilter";
+import {
+  filterUsersBySearch,
+  filterUsersByStatus,
+  filterUsersBySubject,
+} from "@/lib/users/usersFilter";
+import type { UserStatusFilterValue } from "@/lib/users/usersFilter";
 import { sortUsers } from "@/lib/users/usersSort";
 import type { UserLabelResolvers, UsersViewState } from "@/lib/users/usersSort";
 import { getUserStatusConfig } from "@/components/molecules/UserStatusPill";
@@ -37,9 +42,10 @@ import type { UserRecord } from "@/types/users";
 
 /**
  * La etiqueta VISIBLE del estado, cableada acá desde su única fuente
- * (`UserStatusPill`): `lib/` no importa de `components/`.
+ * (`UserStatusPill`): `lib/` no importa de `components/`. Exportada para que la
+ * página arme las opciones del filtro "Estado" con las MISMAS etiquetas.
  */
-const USER_LABELS: UserLabelResolvers = {
+export const USER_LABELS: UserLabelResolvers = {
   statusLabel: (status) => getUserStatusConfig(status).label,
 };
 
@@ -47,6 +53,8 @@ export interface UsersTableSectionProps {
   /** RAW, unfiltered/unpaginated — the full list the real `useUsers()` hook supplies. */
   users: UserRecord[];
   subjectFilter: SubjectFilterValue;
+  /** Filtro "Estado", valor exacto (RELIABILITY-002); ver `lib/users/usersFilter.ts`. */
+  statusFilter: UserStatusFilterValue;
   /** Búsqueda + orden (P-10); ver `lib/users/usersSort.ts`. */
   view: UsersViewState;
   onViewChange: (next: UsersViewState) => void;
@@ -61,6 +69,7 @@ export interface UsersTableSectionProps {
 export function UsersTableSection({
   users,
   subjectFilter,
+  statusFilter,
   view,
   onViewChange,
   page,
@@ -71,7 +80,7 @@ export function UsersTableSection({
 }: UsersTableSectionProps) {
   // 1. filtrar -> 2. ordenar -> 3. paginar. No reordenar; ver el docstring.
   const filtered = filterUsersBySearch(
-    filterUsersBySubject(users, subjectFilter),
+    filterUsersByStatus(filterUsersBySubject(users, subjectFilter), statusFilter),
     view.search,
     USER_LABELS
   );

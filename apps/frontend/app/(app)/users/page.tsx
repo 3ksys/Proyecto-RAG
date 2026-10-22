@@ -11,9 +11,11 @@ import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { EditUserModal } from "@/components/organisms/EditUserModal";
-import { UsersTableSection } from "@/components/molecules/UsersTableSection";
+import { USER_LABELS, UsersTableSection } from "@/components/molecules/UsersTableSection";
 import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 import { subjectFilterOptions } from "@/lib/users/userSubject";
+import { userStatusFilterOptions } from "@/lib/users/usersFilter";
+import type { UserStatusFilterValue } from "@/lib/users/usersFilter";
 import { DEFAULT_USERS_VIEW } from "@/lib/users/usersSort";
 import type { UsersViewState } from "@/lib/users/usersSort";
 import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
@@ -125,6 +127,9 @@ function UsersPageContent() {
   const { claims } = useAuth();
 
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
+  // Estado (RELIABILITY-002): el buscador matchea por subcadena y "activo" trae
+  // también "Inactivo"; este filtro compara el valor exacto.
+  const [statusFilter, setStatusFilter] = useState<UserStatusFilterValue>("all");
   // Búsqueda + orden (P-10) en UN objeto, como `/sources`: un solo
   // `handleViewChange` es lo que garantiza volver a la página 1 en TODO cambio.
   const [view, setView] = useState<UsersViewState>(DEFAULT_USERS_VIEW);
@@ -142,9 +147,16 @@ function UsersPageContent() {
   // primera persona de un Area no seria creable nunca y un Area nueva seria
   // invisible. Las dos derivaciones se ven iguales y solo una es valida.
   const subjectOptions = subjectFilterOptions(users ?? []);
+  // Conjunto cerrado, con las etiquetas del `UserStatusPill` (`USER_LABELS`).
+  const statusOptions = userStatusFilterOptions(USER_LABELS);
 
   function handleSubjectFilterChange(value: SubjectFilterValue) {
     setSubjectFilter(value);
+    setPage(1);
+  }
+
+  function handleStatusFilterChange(value: UserStatusFilterValue) {
+    setStatusFilter(value);
     setPage(1);
   }
 
@@ -281,6 +293,9 @@ function UsersPageContent() {
         subjectFilter={subjectFilter}
         subjectOptions={subjectOptions}
         onSubjectFilterChange={handleSubjectFilterChange}
+        statusFilter={statusFilter}
+        statusOptions={statusOptions}
+        onStatusFilterChange={handleStatusFilterChange}
         onNewUser={() => setNewUserOpen(true)}
       />
 
@@ -303,6 +318,7 @@ function UsersPageContent() {
         <UsersTableSection
           users={users ?? []}
           subjectFilter={subjectFilter}
+          statusFilter={statusFilter}
           view={view}
           onViewChange={handleViewChange}
           page={page}
