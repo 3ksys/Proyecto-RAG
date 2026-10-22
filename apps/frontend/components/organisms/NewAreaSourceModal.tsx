@@ -78,14 +78,14 @@ import type { SupportedFormat, SupportedFormatsResponse } from "@/types/api";
 const FOLDER_TYPE_ORDER: Sensitivity[] = ["publico_interno", "restringido", "confidencial"];
 
 const FORMATS_PENDING_SELECTION_COPY =
-  "Elija Área y Tipo de carpeta para ver los formatos aceptados.";
+  "Elegí el Área y el Tipo de carpeta para ver los formatos aceptados.";
 
 const FORMATS_LOADING_COPY = "Cargando formatos aceptados…";
 
 // Non-committal on purpose: when the formats query fails nothing is known
 // about what this collection accepts, so the copy names no extension.
 const FORMATS_ERROR_COPY =
-  "No se pudieron obtener los formatos aceptados para esta carpeta. Cierre el modal y vuelva a intentarlo.";
+  "No se pudieron obtener los formatos aceptados para esta carpeta. Cerrá el modal y volvé a intentarlo.";
 
 // ---------------------------------------------------------------------------
 // RESI-001 (review correction, SEV-UPLOAD-TIMEOUT-COMMITTAL) — same
