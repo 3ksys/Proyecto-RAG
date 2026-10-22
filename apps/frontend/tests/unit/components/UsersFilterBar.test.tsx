@@ -33,6 +33,8 @@ function renderBar(overrides: Partial<Parameters<typeof UsersFilterBar>[0]> = {}
     subjectFilter: "all" as const,
     subjectOptions: OPTIONS,
     onSubjectFilterChange: vi.fn(),
+    searchValue: "",
+    onSearchChange: vi.fn(),
     ...overrides,
   };
   return { ...render(<UsersFilterBar {...props} />), props };
@@ -125,5 +127,22 @@ describe("UsersFilterBar — Nuevo usuario button", () => {
 
     await user.click(button);
     expect(onNewUser).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("UsersFilterBar — buscador general (P-10)", () => {
+  it("test_users_filter_bar_renders_the_global_search_box", () => {
+    renderBar({ searchValue: "ana" });
+    const box = screen.getByRole("textbox", { name: "Buscar en todas las columnas" });
+    expect(box).toHaveAttribute("placeholder", "Buscar en todas las columnas");
+    expect(box).toHaveValue("ana");
+  });
+
+  it("test_users_filter_bar_typing_calls_on_search_change", async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    renderBar({ onSearchChange });
+    await user.type(screen.getByRole("textbox", { name: "Buscar en todas las columnas" }), "l");
+    expect(onSearchChange).toHaveBeenCalledWith("l");
   });
 });

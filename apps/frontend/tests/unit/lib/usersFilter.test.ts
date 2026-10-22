@@ -14,7 +14,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { filterUsersBySubject } from "@/lib/users/usersFilter";
+import { filterUsersBySubject, filterUsersBySearch } from "@/lib/users/usersFilter";
+import type { UserLabelResolvers } from "@/lib/users/usersSort";
 import type { UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
 
@@ -95,5 +96,71 @@ describe("filterUsersBySubject", () => {
 
   it("test_filter_returns_an_empty_array_for_an_empty_input_list", () => {
     expect(filterUsersBySubject([], "all")).toEqual([]);
+  });
+});
+
+/**
+ * P-10 — buscador general. Las etiquetas de Estado se INYECTAN (viven en
+ * `UserStatusPill`, un componente), igual que `lib/sourcesFilter.ts`.
+ */
+const LABELS: UserLabelResolvers = {
+  statusLabel: (status) =>
+    ({ active: "Activo", inactive: "Inactivo", pending: "Pendiente" })[status],
+};
+
+const LUCIA = buildUser({
+  id: "lucia",
+  display_name: "Lucía Fernández",
+  email: "lucia.fernandez@tekiio.com",
+  subject: memberSubject("a-mkt", "Marketing"),
+  status: "inactive",
+});
+const MARTIN = buildUser({
+  id: "martin",
+  display_name: "Martín Gómez",
+  email: "martin.gomez@tekiio.com",
+  subject: memberSubject("a-tech", "Tecnología"),
+  status: "active",
+});
+const CAMILA = buildUser({
+  id: "camila",
+  display_name: "Camila Sosa",
+  email: "camila.sosa@tekiio.com",
+  subject: EMPTY_SUBJECT,
+  status: "pending",
+});
+const SEARCH_USERS = [LUCIA, MARTIN, CAMILA];
+
+describe("filterUsersBySearch", () => {
+  it("test_filter_users_by_search_matches_every_visible_text_column", () => {
+    // Nombre, Email, Acceso (etiqueta del sujeto) y Estado (etiqueta visible).
+    expect(filterUsersBySearch(SEARCH_USERS, "Fernández", LABELS)).toEqual([LUCIA]);
+    expect(filterUsersBySearch(SEARCH_USERS, "martin.gomez@", LABELS)).toEqual([MARTIN]);
+    expect(filterUsersBySearch(SEARCH_USERS, "Tecnología", LABELS)).toEqual([MARTIN]);
+    expect(filterUsersBySearch(SEARCH_USERS, "Sin asignar", LABELS)).toEqual([CAMILA]);
+    expect(filterUsersBySearch(SEARCH_USERS, "Pendiente", LABELS)).toEqual([CAMILA]);
+  });
+
+  it("test_filter_users_by_search_ignores_accents_and_case", () => {
+    expect(filterUsersBySearch(SEARCH_USERS, "lucia", LABELS)).toEqual([LUCIA]);
+    expect(filterUsersBySearch(SEARCH_USERS, "MARTIN.GOMEZ", LABELS)).toEqual([MARTIN]);
+    expect(filterUsersBySearch(SEARCH_USERS, "tecnologia", LABELS)).toEqual([MARTIN]);
+    expect(filterUsersBySearch(SEARCH_USERS, "  INACTIVO ", LABELS)).toEqual([LUCIA]);
+  });
+
+  it("test_filter_users_by_search_with_a_blank_query_returns_every_user", () => {
+    expect(filterUsersBySearch(SEARCH_USERS, "", LABELS)).toEqual(SEARCH_USERS);
+    expect(filterUsersBySearch(SEARCH_USERS, "   ", LABELS)).toEqual(SEARCH_USERS);
+    expect(filterUsersBySearch([], "lucia", LABELS)).toEqual([]);
+  });
+
+  it("test_filter_users_by_search_never_matches_raw_enum_values", () => {
+    // `pending` es el valor crudo de Camila; en pantalla dice "Pendiente".
+    expect(filterUsersBySearch(SEARCH_USERS, "pending", LABELS)).toEqual([]);
+  });
+
+  it("test_filter_users_by_search_matches_within_one_cell_never_across_two", () => {
+    // "Sosa camila" no aparece en ninguna celda: unir campos lo haría matchear.
+    expect(filterUsersBySearch(SEARCH_USERS, "sosa camila", LABELS)).toEqual([]);
   });
 });

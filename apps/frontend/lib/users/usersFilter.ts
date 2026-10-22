@@ -19,7 +19,9 @@
  * `GET /areas`—: ver `lib/users/userSubject.ts`.
  */
 
-import { subjectState } from "@/lib/users/userSubject";
+import { normalizeSearchText } from "@/lib/textSearch";
+import { subjectLabel, subjectState } from "@/lib/users/userSubject";
+import type { UserLabelResolvers } from "@/lib/users/usersSort";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
 import type { UserRecord } from "@/types/users";
 
@@ -45,5 +47,34 @@ export function filterUsersBySubject(
   const areaId = filter.slice("area:".length);
   return users.filter(
     (user) => subjectState(user.subject) === "member" && user.subject.area_id === areaId
+  );
+}
+
+
+/**
+ * P-10 — el buscador general. True cuando el término aparece DENTRO de una de
+ * las celdas de texto que la fila muestra: Nombre, Email, Acceso (la etiqueta
+ * del sujeto) y Estado (la etiqueta visible).
+ *
+ * Por celda, nunca sobre un texto concatenado: unir los campos dejaría que un
+ * término cruce el borde entre dos columnas y matchee algo que no se ve en
+ * ningún lado. Los valores crudos (`pending`, el `area_id`) no se buscan: no
+ * aparecen en pantalla. Mayúsculas y acentos se pliegan con
+ * `normalizeSearchText` (`lib/textSearch.ts`), el único normalizador.
+ *
+ * Total y pura: un término vacío o de solo espacios devuelve la lista entera.
+ */
+export function filterUsersBySearch<T extends UserRecord>(
+  users: T[],
+  query: string,
+  labels: UserLabelResolvers
+): T[] {
+  const needle = normalizeSearchText(query);
+  if (needle === "") return users;
+
+  return users.filter((user) =>
+    [user.display_name, user.email, subjectLabel(user.subject), labels.statusLabel(user.status)].some(
+      (cell) => normalizeSearchText(cell).includes(needle)
+    )
   );
 }

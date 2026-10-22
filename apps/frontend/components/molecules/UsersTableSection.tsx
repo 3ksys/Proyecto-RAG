@@ -17,20 +17,39 @@
  * prop and its filtering are REMOVED (see `usersFilter.ts` for why), and the
  * `users` prop is now the real `useUsers()` (`GET /users`) result.
  *
+ * P-10 — BUSCADOR Y ORDEN. El orden de operaciones es el de
+ * `SourcesTableSection.tsx` y por la misma razón: filtrar (Acceso + buscador,
+ * con AND) → ordenar → paginar. Ordenar después de paginar ordenaría sólo la
+ * página visible bajo un encabezado que promete la lista entera.
+ *
  * PURE: no hooks, no store reads, no HTTP calls.
  */
 
-import { filterUsersBySubject } from "@/lib/users/usersFilter";
+import { filterUsersBySearch, filterUsersBySubject } from "@/lib/users/usersFilter";
+import { sortUsers } from "@/lib/users/usersSort";
+import type { UserLabelResolvers, UsersViewState } from "@/lib/users/usersSort";
+import { getUserStatusConfig } from "@/components/molecules/UserStatusPill";
 import { getPageCount, clampPage, paginate } from "@/lib/pagination";
 import { UsersTable } from "@/components/molecules/UsersTable";
 import { TablePagination } from "@/components/molecules/TablePagination";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
 import type { UserRecord } from "@/types/users";
 
+/**
+ * La etiqueta VISIBLE del estado, cableada acá desde su única fuente
+ * (`UserStatusPill`): `lib/` no importa de `components/`.
+ */
+const USER_LABELS: UserLabelResolvers = {
+  statusLabel: (status) => getUserStatusConfig(status).label,
+};
+
 export interface UsersTableSectionProps {
   /** RAW, unfiltered/unpaginated — the full list the real `useUsers()` hook supplies. */
   users: UserRecord[];
   subjectFilter: SubjectFilterValue;
+  /** Búsqueda + orden (P-10); ver `lib/users/usersSort.ts`. */
+  view: UsersViewState;
+  onViewChange: (next: UsersViewState) => void;
   page: number;
   pageSize: number;
   onPageChange: (page: number) => void;
@@ -42,25 +61,38 @@ export interface UsersTableSectionProps {
 export function UsersTableSection({
   users,
   subjectFilter,
+  view,
+  onViewChange,
   page,
   pageSize,
   onPageChange,
   onPageSizeChange,
   onEditUser,
 }: UsersTableSectionProps) {
-  const filtered = filterUsersBySubject(users, subjectFilter);
-  const pageCount = getPageCount(filtered.length, pageSize);
+  // 1. filtrar -> 2. ordenar -> 3. paginar. No reordenar; ver el docstring.
+  const filtered = filterUsersBySearch(
+    filterUsersBySubject(users, subjectFilter),
+    view.search,
+    USER_LABELS
+  );
+  const sorted = sortUsers(filtered, view.sortKey, view.sortDirection, USER_LABELS);
+  const pageCount = getPageCount(sorted.length, pageSize);
   const currentPage = clampPage(page, pageCount);
-  const pageItems = paginate(filtered, currentPage, pageSize);
+  const pageItems = paginate(sorted, currentPage, pageSize);
 
   return (
     <div className="flex flex-col gap-4">
-      <UsersTable users={pageItems} onEditUser={onEditUser} />
+      <UsersTable
+        users={pageItems}
+        view={view}
+        onViewChange={onViewChange}
+        onEditUser={onEditUser}
+      />
       <TablePagination
         page={currentPage}
         pageCount={pageCount}
         pageSize={pageSize}
-        totalItems={filtered.length}
+        totalItems={sorted.length}
         onPageChange={onPageChange}
         onPageSizeChange={onPageSizeChange}
       />

@@ -25,12 +25,24 @@
  * sería invisible. Las dos derivaciones se ven iguales y sólo una es válida.
  *
  * "Nuevo usuario": deshabilitado SÓLO cuando no hay `onNewUser`.
+ *
+ * P-10 — BUSCADOR GENERAL
+ * ------------------------
+ * La misma caja que `SourcesFilterBar` (texto, ubicación y forma): busca en
+ * Nombre, Email, Acceso y Estado, sin mayúsculas ni acentos
+ * (`filterUsersBySearch`). Se combina con el filtro por Acceso.
  */
 
-import { Plus } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import type { SubjectFilterOption, SubjectFilterValue } from "@/lib/users/userSubject";
 
+/** Placeholder Y `aria-label`, el mismo texto que el buscador de `/sources`. */
+const GLOBAL_SEARCH_LABEL = "Buscar en todas las columnas";
+
 export interface UsersFilterBarProps {
+  /** El término del buscador general — ver el header. */
+  searchValue: string;
+  onSearchChange: (value: string) => void;
   subjectFilter: SubjectFilterValue;
   /** Derivadas de las filas cargadas por el llamante — ver el header. */
   subjectOptions: SubjectFilterOption[];
@@ -40,6 +52,8 @@ export interface UsersFilterBarProps {
 }
 
 export function UsersFilterBar({
+  searchValue,
+  onSearchChange,
   subjectFilter,
   subjectOptions,
   onSubjectFilterChange,
@@ -48,6 +62,22 @@ export function UsersFilterBar({
   return (
     <div className="flex items-center justify-between gap-6">
       <div className="flex flex-wrap items-end gap-6">
+        {/* Buscador general — cliente, sobre la lista ya traída (P-10). */}
+        <div className="relative flex h-[50px] w-[280px] items-center">
+          <Search
+            className="pointer-events-none absolute left-3 size-5 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={searchValue}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder={GLOBAL_SEARCH_LABEL}
+            aria-label={GLOBAL_SEARCH_LABEL}
+            className="h-full w-full rounded-md border border-input bg-background pl-10 pr-3 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+        </div>
+
         {/* Acceso — filtro por sujeto sobre la lista real de GET /users. */}
         <div className="flex flex-col gap-1">
           <label htmlFor="users-filter-subject" className="text-xs text-muted-foreground">
