@@ -20,8 +20,10 @@ verificó que siguiera abierto.
 - [ ] **U-02** UAT-54779 (OpenProject work package 54779, reportado por Nahiz): "No llega el mail al
   usuario al crear usuario y enviar invitación". Causa: el sistema nunca envía mails; `POST /users`
   solo crea la fila `pending` (`api/routers/users.py:530`) y no hay integración de correo. Se parte en
-  dos: **U-02a** (Chico, ahora) el alta deja de prometer un mail; **U-02b** (Grande, agrupar con
-  P-01/P-02) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
+  dos: **U-02a** el alta deja de prometer un mail — **cerrado 2026-10-22 por
+  `usuarios-buscador-orden-y-alta-honesta`** (el botón dice "Crear usuario" y el éxito muestra el
+  link de la app para pasárselo a la persona); **U-02b** (Grande, agrupar con P-01/P-02, **sigue
+  abierto**) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
   de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. 2026-10-22.
 
 ## Producto y funcionalidad

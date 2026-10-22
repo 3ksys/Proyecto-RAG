@@ -299,11 +299,11 @@ describe("NewUserModal — submitting state", () => {
     const submitBtn = screen.getByTestId("new-user-modal-submit-btn");
     expect(submitBtn).toBeDisabled();
     expect(submitBtn).toHaveAttribute("aria-busy", "true");
-    expect(submitBtn).toHaveTextContent("Enviando...");
+    expect(submitBtn).toHaveTextContent("Creando...");
     expect(screen.getByRole("button", { name: /cancelar/i })).toBeDisabled();
 
     resolve();
-    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+    expect(await screen.findByText(/Usuario creado/)).toBeInTheDocument();
   });
 
   it("test_new_user_modal_submit_calls_on_create_user_with_the_identity_and_the_subject", async () => {
@@ -329,8 +329,16 @@ describe("NewUserModal — submitting state", () => {
   });
 });
 
-describe("NewUserModal — success closes the modal", () => {
-  it("test_new_user_modal_resolved_submit_calls_on_open_change_false", async () => {
+describe("NewUserModal — U-02a (UAT-54779): el alta no promete un mail", () => {
+  it("test_new_user_modal_submit_button_says_crear_usuario_and_never_promises_an_invitation", () => {
+    renderModal();
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toHaveTextContent("Crear usuario");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).not.toHaveTextContent(/invitaci[oó]n/i);
+    expect(dialog).not.toHaveTextContent(/enviar|te enviamos|recibir[aá]/i);
+  });
+
+  it("test_new_user_modal_success_shows_the_google_login_link_instead_of_closing", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
@@ -339,7 +347,111 @@ describe("NewUserModal — success closes the modal", () => {
     await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    const notice = await screen.findByTestId("new-user-modal-success");
+    expect(notice).toHaveTextContent(
+      "Usuario creado. Todavía no enviamos invitaciones por mail: avisale que ingrese con su cuenta de Google en"
+    );
+    expect(screen.getByTestId("new-user-modal-app-link")).toHaveTextContent(window.location.origin);
+    // El formulario ya no está: no se puede reenviar el mismo alta por error.
+    expect(screen.queryByTestId("new-user-modal-submit-btn")).not.toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("test_new_user_modal_copiar_link_writes_the_url_and_says_copiado", async () => {
+    const user = userEvent.setup();
+    // Después de `setup()`: user-event instala su propio portapapeles.
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    renderModal({ onCreateUser: vi.fn().mockResolvedValue(undefined) });
+
+    await fillIdentity(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+    await user.click(await screen.findByRole("button", { name: "Copiar link" }));
+
+    expect(writeText).toHaveBeenCalledWith(window.location.origin);
+    expect(await screen.findByRole("button", { name: "Copiado" })).toBeInTheDocument();
+  });
+
+  it("test_new_user_modal_copy_failure_keeps_the_link_visible", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    renderModal({ onCreateUser: vi.fn().mockResolvedValue(undefined) });
+
+    await fillIdentity(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+    await user.click(await screen.findByRole("button", { name: "Copiar link" }));
+
+    expect(screen.queryByRole("button", { name: "Copiado" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copiar link" })).toBeInTheDocument();
+    expect(screen.getByTestId("new-user-modal-app-link")).toHaveTextContent(window.location.origin);
+  });
+
+  it("test_new_user_modal_listo_closes_the_modal", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    renderModal({ onOpenChange, onCreateUser: vi.fn().mockResolvedValue(undefined) });
+
+    await fillIdentity(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+    await user.click(await screen.findByRole("button", { name: "Listo" }));
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("test_new_user_modal_late_resolution_after_close_does_not_show_success", async () => {
+    // Pregunta de diseño (b): una creación que resuelve con el modal cerrado
+    // —Escape u overlay durante el envío— no puede dejar el éxito "pegado" en
+    // el próximo alta, ni reabrir el modal.
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const { promise, resolve } = deferred<void>();
+    const onCreateUser = vi.fn().mockReturnValue(promise);
+    const { rerender } = render(
+      <NewUserModal open onOpenChange={onOpenChange} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+
+    await fillIdentity(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    rerender(
+      <NewUserModal
+        open={false}
+        onOpenChange={onOpenChange}
+        areas={AREAS}
+        onCreateUser={onCreateUser}
+      />
+    );
+    rerender(
+      <NewUserModal open onOpenChange={onOpenChange} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+    resolve();
+    await promise;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.queryByTestId("new-user-modal-success")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toHaveValue("");
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toHaveTextContent("Crear usuario");
+    expect(onOpenChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it("test_new_user_modal_reopen_after_success_shows_a_pristine_form", async () => {
+    const user = userEvent.setup();
+    const onCreateUser = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <NewUserModal open onOpenChange={vi.fn()} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+    await fillIdentity(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+    await screen.findByTestId("new-user-modal-success");
+
+    rerender(
+      <NewUserModal open={false} onOpenChange={vi.fn()} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+    rerender(
+      <NewUserModal open onOpenChange={vi.fn()} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+
+    expect(screen.queryByTestId("new-user-modal-success")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toHaveValue("");
   });
 });
 
@@ -422,7 +534,7 @@ describe("NewUserModal — reopening resets to pristine", () => {
 });
 
 describe("NewUserModal — default onCreateUser (runtime harness, no injected mock)", () => {
-  it("test_new_user_modal_default_on_create_user_resolves_and_closes_the_modal", async () => {
+  it("test_new_user_modal_default_on_create_user_resolves_and_shows_the_success_state", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     renderModal({ onOpenChange });
@@ -430,6 +542,7 @@ describe("NewUserModal — default onCreateUser (runtime harness, no injected mo
     await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(await screen.findByTestId("new-user-modal-success")).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });

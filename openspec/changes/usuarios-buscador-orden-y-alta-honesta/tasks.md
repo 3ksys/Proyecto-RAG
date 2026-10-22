@@ -36,12 +36,12 @@ Chain strategy: pending
 
 ## Fase 2 — Unidad B: el alta deja de prometer un mail (U-02a, UAT-54779)
 
-- [ ] 2.1 **Botón** "Crear usuario" / "Creando...". RED en `NewUserModal.test.tsx`.
-- [ ] 2.2 **Estado de éxito** con link, "Copiar link" (feedback "Copiado"; fallo → link visible) y
+- [x] 2.1 **Botón** "Crear usuario" / "Creando...". RED en `NewUserModal.test.tsx`.
+- [x] 2.2 **Estado de éxito** con link, "Copiar link" (feedback "Copiado"; fallo → link visible) y
   "Listo". Los tests viejos que afirmaban el cierre automático se reemplazan.
-- [ ] 2.3 **Resolución tardía**: la resolución se ata al intento (ref de generación); cerrar o
+- [x] 2.3 **Resolución tardía**: la resolución se ata al intento (ref de generación); cerrar o
   desmontar la invalida.
-- [ ] 2.4 Grep de `invitación`/`invitacion`/`mail`/`correo` en componentes y en la página de usuarios:
+- [x] 2.4 Grep de `invitación`/`invitacion`/`mail`/`correo` en componentes y en la página de usuarios:
   ningún texto promete un mail enviado.
 
 ## Fase 3 — Cierre
