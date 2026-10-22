@@ -34,16 +34,24 @@
  * el mismo átomo que usan `AreaFolderCard`/`ContentAccessMatrix` — nunca un
  * cuarto array hardcodeado.
  *
- * SOLO .CSV, Y EL TOPE DE TAMAÑO ES UNA DIVERGENCIA DECLARADA
- * --------------------------------------------------------------
- * El Figma dice "Máximo 5 MB", pero el backend real acepta hasta 6 MiB
- * (`apps/backend/.../api/settings.py:896`, `csv_max_upload_bytes =
- * 6_291_456`). Se valida en el cliente contra 5 MB (el número que el
- * copy MUESTRA), no contra el tope real del backend: así el copy nunca
- * miente sobre lo que este formulario acepta, y nunca se rechaza acá algo
- * que el backend hubiera aceptado bajo su propio tope más generoso —
- * la elección es estrictamente MÁS conservadora, nunca al revés. Reportado
- * como divergencia de brief, no corregido en silencio.
+ * FORMATOS Y TOPES SALEN DEL BACKEND, NUNCA DE ESTE ARCHIVO
+ * ----------------------------------------------------------
+ * `alta-de-fuente-formatos-del-backend` (UAT-54777): antes este modal
+ * hardcodeaba `.csv`, `text/csv` y un tope de 5 MB, así que rechazaba PDF,
+ * Word y Excel que el backend sí acepta. Hoy pide
+ * `GET /collections/{collection_id}/sources/formats` (`useSupportedFormats`)
+ * para la MISMA colección a la que sube, y de esa respuesta salen las
+ * extensiones aceptadas, el `content_type` que se envía y el tope — el de
+ * CADA formato (`SupportedFormat.max_bytes`: XLSX, JSON y CSV tienen topes
+ * propios menores que el global), no el global.
+ *
+ * La validación es DERIVADA en cada render a partir de (archivo, formatos),
+ * no guardada en estado al elegir el archivo: un archivo adjuntado antes de
+ * elegir Área y Tipo de carpeta se juzga en cuanto llegan los formatos, y
+ * se vuelve a juzgar si cambia la colección. Sin formatos (todavía cargando,
+ * o la consulta falló) el submit queda deshabilitado; si falló, se dice, y
+ * NO se cae a una lista por defecto — un `.csv` implícito es exactamente el
+ * defecto que esto corrige.
  *
  * PURELY CONTROLLED sobre su propio submit — mismo split que
  * `NewUserModal`/`NewPersonalProjectModal`: el propio componente compone los
@@ -59,17 +67,25 @@ import { useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
+import { formatMaxBytesLabel } from "@/components/organisms/CreateSourceForm";
 import { LEVEL_LABELS, type Sensitivity } from "@/components/atoms/LevelLabel";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useUploadSource } from "@/lib/api/useUploadSource";
+import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
+import type { SupportedFormat, SupportedFormatsResponse } from "@/types/api";
 
 const FOLDER_TYPE_ORDER: Sensitivity[] = ["publico_interno", "restringido", "confidencial"];
 
-/** Ver docstring del módulo: conservador a propósito frente a los 6 MiB reales del backend. */
-const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
+const FORMATS_PENDING_SELECTION_COPY =
+  "Elija Área y Tipo de carpeta para ver los formatos aceptados.";
 
-const CONTENT_TYPE = "text/csv";
+const FORMATS_LOADING_COPY = "Cargando formatos aceptados…";
+
+// Non-committal on purpose: when the formats query fails nothing is known
+// about what this collection accepts, so the copy names no extension.
+const FORMATS_ERROR_COPY =
+  "No se pudieron obtener los formatos aceptados para esta carpeta. Cierre el modal y vuelva a intentarlo.";
 
 // ---------------------------------------------------------------------------
 // RESI-001 (review correction, SEV-UPLOAD-TIMEOUT-COMMITTAL) — same
@@ -89,14 +105,39 @@ export interface NewAreaSourceModalProps {
   onOpenChange: (open: boolean) => void;
 }
 
-function validateFile(file: File): string | null {
-  if (!file.name.toLowerCase().endsWith(".csv")) {
-    return "Solo se aceptan archivos .csv.";
+function acceptedExtensions(formats: SupportedFormat[]): string[] {
+  return formats.flatMap((format) => format.extensions);
+}
+
+/** The registry entry whose extensions include the file's (case-insensitive), or null. */
+function matchFormat(file: File, formats: SupportedFormat[]): SupportedFormat | null {
+  const lastDot = file.name.lastIndexOf(".");
+  if (lastDot <= 0) return null;
+  const extension = file.name.slice(lastDot).toLowerCase();
+  return formats.find((format) => format.extensions.includes(extension)) ?? null;
+}
+
+function validateFile(file: File, formats: SupportedFormat[]): string | null {
+  const format = matchFormat(file, formats);
+  if (format === null) {
+    return `Solo se aceptan archivos ${acceptedExtensions(formats).join(", ")}.`;
   }
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    return "El archivo supera el máximo de 5 MB.";
+  if (file.size > format.max_bytes) {
+    const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    return `El archivo supera el máximo de ${formatMaxBytesLabel(format.max_bytes)} para archivos ${extension}.`;
   }
   return null;
+}
+
+/** "Formatos: .pdf, .csv · Máximo 25 MiB (.csv: 6 MiB)" — per-format caps only where they differ. */
+function formatsHint({ formats, max_bytes }: SupportedFormatsResponse): string {
+  const stricter = formats
+    .filter((format) => format.max_bytes !== max_bytes)
+    .flatMap((format) =>
+      format.extensions.map((ext) => `${ext}: ${formatMaxBytesLabel(format.max_bytes)}`)
+    );
+  const caps = stricter.length > 0 ? ` (${stricter.join(", ")})` : "";
+  return `Formatos: ${acceptedExtensions(formats).join(", ")} · Máximo ${formatMaxBytesLabel(max_bytes)}${caps}`;
 }
 
 export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalProps) {
@@ -104,7 +145,6 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
   const [areaId, setAreaId] = useState("");
   const [sensitivity, setSensitivity] = useState<Sensitivity | "">("");
   const [file, setFile] = useState<File | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -115,19 +155,32 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
   const selectedFolder =
     areaDetail?.folders.find((folder) => folder.sensitivity === sensitivity) ?? null;
 
+  // Same collection the upload goes to; disabled (no data) until it resolves.
+  const formatsQuery = useSupportedFormats(selectedFolder?.id ?? null);
+  const supported = selectedFolder !== null ? formatsQuery.data : undefined;
+  const formatsFailed = selectedFolder !== null && supported === undefined && formatsQuery.isError;
+
+  // Derived, never stored: re-judged whenever the file, the collection or
+  // the formats change (see module docstring).
+  const fileError =
+    file !== null && supported !== undefined ? validateFile(file, supported.formats) : null;
+  const matchedFormat =
+    file !== null && supported !== undefined && fileError === null
+      ? matchFormat(file, supported.formats)
+      : null;
+
   const canSubmit =
     areaId !== "" &&
     sensitivity !== "" &&
     selectedFolder !== null &&
     file !== null &&
-    fileError === null &&
+    matchedFormat !== null &&
     !isPending;
 
   function resetForm() {
     setAreaId("");
     setSensitivity("");
     setFile(null);
-    setFileError(null);
     setSubmitError(null);
   }
 
@@ -139,14 +192,7 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
   }
 
   function applyFile(candidate: File | null) {
-    if (candidate === null) {
-      setFile(null);
-      setFileError(null);
-      return;
-    }
-    const problem = validateFile(candidate);
-    setFile(problem === null ? candidate : null);
-    setFileError(problem);
+    setFile(candidate);
   }
 
   function handleFileInputChange(e: ChangeEvent<HTMLInputElement>) {
@@ -159,13 +205,13 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
   }
 
   async function handleSubmit() {
-    if (!canSubmit || selectedFolder === null || file === null) return;
+    if (!canSubmit || selectedFolder === null || file === null || matchedFormat === null) return;
     setSubmitError(null);
     try {
       await uploadMutation.mutateAsync({
         collection_id: selectedFolder.id,
         name: file.name,
-        content_type: CONTENT_TYPE,
+        content_type: matchedFormat.content_type,
         file,
       });
       resetForm();
@@ -264,7 +310,20 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
             Arrastrá tu archivo acá o{" "}
             <span className="underline">seleccioná desde tu computadora</span>
           </p>
-          <p className="text-xs text-muted-foreground">Solo archivos .csv · Máximo 5 MB</p>
+          {supported !== undefined ? (
+            <p
+              data-testid="new-area-source-modal-formats-hint"
+              className="text-xs text-muted-foreground"
+            >
+              {formatsHint(supported)}
+            </p>
+          ) : (
+            !formatsFailed && (
+              <p className="text-xs text-muted-foreground">
+                {selectedFolder === null ? FORMATS_PENDING_SELECTION_COPY : FORMATS_LOADING_COPY}
+              </p>
+            )
+          )}
           {file && (
             <p className="text-xs text-foreground">Archivo elegido: {file.name}</p>
           )}
@@ -272,11 +331,17 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
             ref={fileInputRef}
             data-testid="new-area-source-modal-file-input"
             type="file"
-            accept=".csv"
+            accept={supported ? acceptedExtensions(supported.formats).join(",") : undefined}
             onChange={handleFileInputChange}
             className="hidden"
           />
         </div>
+
+        {formatsFailed && (
+          <p role="alert" className="text-xs text-destructive">
+            {FORMATS_ERROR_COPY}
+          </p>
+        )}
 
         {fileError && (
           <p role="alert" className="text-xs text-destructive">

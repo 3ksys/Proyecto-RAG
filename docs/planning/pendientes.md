@@ -17,10 +17,7 @@ verificó que siguiera abierto.
 
 ## UAT (reportes de Tekiio)
 
-- [ ] **U-01** UAT-54777 (OpenProject work package 54777, reportado por Nahiz): el alta de fuentes
-  por Área solo acepta `.csv`. Causa: `NewAreaSourceModal` hardcodea `.csv`, `text/csv` y 5 MB, y no
-  consulta `GET /collections/{id}/sources/formats`; el backend ya acepta PDF, DOCX, XLSX, CSV, TXT,
-  Markdown y JSON. **Chico**, solo frontend. 2026-10-22.
+Sin puntos abiertos.
 
 ## Producto y funcionalidad
 
@@ -132,3 +129,9 @@ verificó que siguiera abierto.
 ## Cerrados
 
 <!-- Mover acá cada punto al cerrarlo: `- [x] **ID** … — cerrado AAAA-MM-DD por <change>` -->
+
+- [x] **U-01** UAT-54777 (OpenProject work package 54777, reportado por Nahiz): el alta de fuentes
+  por Área solo acepta `.csv`. Causa: `NewAreaSourceModal` hardcodea `.csv`, `text/csv` y 5 MB, y no
+  consulta `GET /collections/{id}/sources/formats`; el backend ya acepta PDF, DOCX, XLSX, CSV, TXT,
+  Markdown y JSON. **Chico**, solo frontend. 2026-10-22. — cerrado 2026-10-22 por
+  `alta-de-fuente-formatos-del-backend`
