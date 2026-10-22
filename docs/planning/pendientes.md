@@ -17,7 +17,12 @@ verificó que siguiera abierto.
 
 ## UAT (reportes de Tekiio)
 
-Sin puntos abiertos.
+- [ ] **U-02** UAT-54779 (OpenProject work package 54779, reportado por Nahiz): "No llega el mail al
+  usuario al crear usuario y enviar invitación". Causa: el sistema nunca envía mails; `POST /users`
+  solo crea la fila `pending` (`api/routers/users.py:530`) y no hay integración de correo. Se parte en
+  dos: **U-02a** (Chico, ahora) el alta deja de prometer un mail; **U-02b** (Grande, agrupar con
+  P-01/P-02) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
+  de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. 2026-10-22.
 
 ## Producto y funcionalidad
 
@@ -40,6 +45,9 @@ Sin puntos abiertos.
   estar cubierto por el alcance por área/colección **(sin verificar)**. `estado-actual.md` §9, 2026-07.
 - [ ] **P-09** Textos de los estados vacíos del home (cero módulos visibles), pendientes de diseño.
   **Chico** **(sin verificar)**. Archive de `figma-shell-home-migration`, 2026-08-20.
+- [ ] **P-10** La pantalla de usuarios no tiene buscador general ni orden por columna (solo filtra por
+  sujeto, `UsersTableSection.tsx:51`); replicar el patrón de fuentes (`lib/sourcesFilter.ts`,
+  `lib/sourcesSort.ts`, `SortHeaderButton`). **Chico**. Pedido por el usuario, 2026-10-22.
 
 ## Calidad de respuestas
 
