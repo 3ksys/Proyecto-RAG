@@ -241,8 +241,9 @@ def test_invalid_dataset_fails_before_any_llm_call(tmp_path: Path, payload: Any)
 
 
 def _git_init(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True)  # noqa: S603, S607
+    # A `.git` directory is exactly what `inside_git_work_tree` looks for. Not `git init`:
+    # the CI test image has no git binary (FileNotFoundError in test:backend).
+    (path / ".git").mkdir(parents=True)
 
 
 def test_evaluate_answers_refuses_an_out_path_inside_a_git_work_tree(tmp_path: Path) -> None:
