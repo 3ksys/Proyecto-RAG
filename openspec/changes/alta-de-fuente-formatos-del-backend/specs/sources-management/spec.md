@@ -160,3 +160,12 @@ no figuran en la respuesta y por lo tanto no figuran en el texto ni pasan la val
 - **THEN** se muestra un error de formatos no disponibles, el submit queda deshabilitado y no se
   ofrece ninguna lista de extensiones
 - _Verificación vitest:_ `test_new_area_source_modal_keeps_submit_disabled_when_the_formats_fail`
+
+#### Scenario: un 413 del servidor nombra el tamaño y no invita a reintentar
+
+- **GIVEN** un archivo que pasa la validación del modal (el tope global del backend acota el cuerpo
+  multipart completo, así que un archivo a pocos bytes del tope puede superarlo igual)
+- **WHEN** el upload falla con HTTP 413
+- **THEN** el error dice que el archivo supera el tamaño máximo que acepta el servidor y NO invita a
+  "Intentá de nuevo"; el resto de los errores conserva su texto
+- _Verificación vitest:_ `test_new_area_source_modal_shows_a_size_message_without_retry_on_413`

@@ -100,6 +100,12 @@ const UPLOAD_TIMEOUT_COPY =
 
 const GENERIC_UPLOAD_FAILURE_COPY = "No se pudo cargar la fuente. Intentá de nuevo.";
 
+// RELIABILITY-001 (review correction) — the server's global cap bounds the
+// WHOLE multipart body, so a file just under it can pass `validateFile` and
+// still be rejected. Retrying the same file fails the same way: never invite it.
+const UPLOAD_TOO_LARGE_COPY =
+  "El archivo supera el tamaño máximo que acepta el servidor. Elegí un archivo más chico.";
+
 export interface NewAreaSourceModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -226,11 +232,19 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
       // imported here; its `.timeout` marker is read structurally instead.
       const isTimeout =
         (uploadError as { timeout?: boolean } | null)?.timeout === true;
-      // Every other rejection (413/415/422/network/generic) IS a confirmed
+      // `.status` read structurally too, for the same boundary reason.
+      const status = (uploadError as { status?: number } | null)?.status;
+      // Every other rejection (415/422/network/generic) IS a confirmed
       // outcome — same generic-message idiom as `NewUserModal`/`AreaDetail`'s
       // own mutation handlers for statuses this flow does not yet map to
       // distinct copy.
-      setSubmitError(isTimeout ? UPLOAD_TIMEOUT_COPY : GENERIC_UPLOAD_FAILURE_COPY);
+      setSubmitError(
+        isTimeout
+          ? UPLOAD_TIMEOUT_COPY
+          : status === 413
+            ? UPLOAD_TOO_LARGE_COPY
+            : GENERIC_UPLOAD_FAILURE_COPY
+      );
     }
   }
 

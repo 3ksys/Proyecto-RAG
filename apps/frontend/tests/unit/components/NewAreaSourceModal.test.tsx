@@ -26,6 +26,7 @@
  *   test_new_area_source_modal_submit_disabled_until_area_folder_and_file_are_set
  *   test_new_area_source_modal_submits_with_the_folder_id_as_collection_id
  *   test_new_area_source_modal_shows_an_error_message_on_upload_failure
+ *   test_new_area_source_modal_shows_a_size_message_without_retry_on_413
  *   test_new_area_source_modal_shows_non_committal_copy_on_upload_timeout
  *   test_new_area_source_modal_uploads_pdf_docx_and_xlsx_with_their_own_content_type
  *   test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones
@@ -225,6 +226,29 @@ describe("NewAreaSourceModal", () => {
     await user.click(submitButton());
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo/i);
+  });
+
+  // RELIABILITY-001 (review correction): the global cap applies to the WHOLE
+  // multipart body server-side (sources.py: Content-Length pre-reject +
+  // `assert_within_limit(len(buf), limit)`), so a file a few hundred bytes
+  // under it passes the client check and still gets a 413. Retrying the same
+  // file fails identically, so the copy names the size and never invites a
+  // retry. No client-side overhead margin is invented: the server decides.
+  it("test_new_area_source_modal_shows_a_size_message_without_retry_on_413", async () => {
+    const user = userEvent.setup();
+    mutateAsync.mockRejectedValueOnce(
+      Object.assign(new Error("HTTP 413: Upload exceeds the configured size limit."), { status: 413 })
+    );
+    withAreaDetail();
+    renderModal();
+
+    await chooseFolder(user);
+    await user.upload(fileInput(), buildFile("manual.pdf", 25 * MIB - 100));
+    await user.click(submitButton());
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/supera el tamaño máximo que acepta el servidor/i);
+    expect(alert).not.toHaveTextContent(/intentá de nuevo/i);
   });
 
   // RESI-001 (review correction) — SEV-UPLOAD-TIMEOUT-COMMITTAL reintroduced:
