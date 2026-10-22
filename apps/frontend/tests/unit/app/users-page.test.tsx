@@ -642,3 +642,177 @@ describe("UsersPage — Tipo de usuario wired to PUT /users/{id}/admin", () => {
     expect(screen.getByRole("dialog")).not.toHaveTextContent(/tu sesión/i);
   });
 });
+
+describe("UsersPage — buscador general y orden por columna (P-10)", () => {
+  const SEARCH = { name: "Buscar en todas las columnas" };
+  const rowNames = () =>
+    screen.getAllByTestId("user-table-row").map((row) => row.firstChild?.textContent);
+
+  function twelveUsers(): UserRecord[] {
+    return Array.from({ length: 12 }, (_, i) => ({
+      id: `u-${i + 1}`,
+      display_name: i === 11 ? "Lucía Fernández" : `Persona ${i + 1}`,
+      email: `persona${i + 1}@tekiio.com`,
+      subject: EMPTY_SUBJECT,
+      status: "active" as const,
+    }));
+  }
+
+  it("test_users_page_search_filters_rows_and_resets_to_page_1", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("11 - 12 de 12")).toBeInTheDocument();
+
+    // "lucia" sin acento encuentra "Lucía", que está en la página 2.
+    await user.type(screen.getByRole("textbox", SEARCH), "lucia");
+
+    expect(rowNames()).toEqual(["Lucía Fernández"]);
+    expect(screen.getByText("1 - 1 de 1")).toBeInTheDocument();
+  });
+
+  it("test_users_page_search_resets_to_page_1_even_when_the_page_would_still_exist", async () => {
+    // `clampPage` es la red de seguridad, no el mecanismo: con 12 resultados
+    // que siguen ocupando dos páginas, solo el reset explícito vuelve a la 1.
+    const user = userEvent.setup();
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    await user.type(screen.getByRole("textbox", SEARCH), "tekiio");
+
+    expect(screen.getByText("1 - 10 de 12")).toBeInTheDocument();
+  });
+
+  it("test_users_page_search_combines_with_the_subject_filter", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.selectOptions(screen.getByLabelText("Acceso"), "area:a-tech");
+    // Tecnología + "gomez" deja a Martín; "sofia" (Administradora) no es de
+    // Tecnología, así que la combinación no deja a nadie.
+    await user.type(screen.getByRole("textbox", SEARCH), "gomez");
+    expect(rowNames()).toEqual(["Martín Gómez"]);
+
+    await user.clear(screen.getByRole("textbox", SEARCH));
+    await user.type(screen.getByRole("textbox", SEARCH), "sofia");
+    expect(screen.queryAllByTestId("user-table-row")).toHaveLength(0);
+  });
+
+  it("test_users_page_untouched_table_keeps_the_fetch_order", () => {
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+    expect(rowNames()).toEqual([
+      "Sofía Ramírez",
+      "Martín Gómez",
+      "Lucía Fernández",
+      "Camila Sosa",
+    ]);
+  });
+
+  it("test_users_page_header_click_sorts_and_sets_aria_sort", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    const nameHeader = () => screen.getByRole("columnheader", { name: "Nombre" });
+    expect(nameHeader()).toHaveAttribute("aria-sort", "none");
+
+    await user.click(screen.getByRole("button", { name: "Nombre" }));
+    expect(rowNames()).toEqual([
+      "Camila Sosa",
+      "Lucía Fernández",
+      "Martín Gómez",
+      "Sofía Ramírez",
+    ]);
+    expect(nameHeader()).toHaveAttribute("aria-sort", "ascending");
+    expect(screen.getByRole("columnheader", { name: "Email" })).toHaveAttribute(
+      "aria-sort",
+      "none"
+    );
+
+    await user.click(screen.getByRole("button", { name: "Nombre" }));
+    expect(rowNames()).toEqual([
+      "Sofía Ramírez",
+      "Martín Gómez",
+      "Lucía Fernández",
+      "Camila Sosa",
+    ]);
+    expect(nameHeader()).toHaveAttribute("aria-sort", "descending");
+  });
+
+  it("test_users_page_sorting_resets_to_page_1", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    await user.click(screen.getByRole("button", { name: "Email" }));
+
+    expect(screen.getByText("1 - 10 de 12")).toBeInTheDocument();
+  });
+
+  // RELIABILITY-002 — el texto libre "activo" también trae "Inactivo" (es
+  // subcadena, a propósito); el filtro "Estado" es lo que aísla un estado.
+  const ESTADO = { name: "Estado" };
+
+  it("test_users_page_estado_activo_isolates_the_active_users", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.type(screen.getByRole("textbox", SEARCH), "activo");
+    expect(rowNames()).toEqual(["Sofía Ramírez", "Martín Gómez", "Lucía Fernández"]);
+
+    await user.clear(screen.getByRole("textbox", SEARCH));
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "active");
+    expect(rowNames()).toEqual(["Sofía Ramírez", "Martín Gómez"]);
+  });
+
+  it("test_users_page_estado_combines_with_acceso_and_search", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "active");
+    await user.selectOptions(screen.getByLabelText("Acceso"), "area:a-tech");
+    await user.type(screen.getByRole("textbox", SEARCH), "gomez");
+    expect(rowNames()).toEqual(["Martín Gómez"]);
+
+    // Martín es de Tecnología y se llama Gómez, pero no está Inactivo.
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "inactive");
+    expect(screen.queryAllByTestId("user-table-row")).toHaveLength(0);
+
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "all");
+    expect(rowNames()).toEqual(["Martín Gómez"]);
+  });
+
+  it("test_users_page_estado_change_resets_to_page_1", async () => {
+    // Las 12 filas están Activas: con "Activo" siguen ocupando dos páginas, así
+    // que `clampPage` no la salva — solo el reset explícito vuelve a la 1.
+    const user = userEvent.setup();
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("11 - 12 de 12")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole("combobox", ESTADO), "active");
+    expect(screen.getByText("1 - 10 de 12")).toBeInTheDocument();
+  });
+
+  it("test_users_page_estado_offers_the_closed_set_even_without_rows_in_that_state", () => {
+    // A diferencia de "Acceso", "Estado" es un conjunto CERRADO de tres valores:
+    // ofrecerlo entero no fabrica un filtro imposible, dice "no hay ninguno".
+    setupMocks({ users: twelveUsers() });
+    render(<UsersPage />);
+
+    const options = Array.from(
+      screen.getByRole("combobox", ESTADO).querySelectorAll("option")
+    ).map((o) => o.textContent);
+    expect(options).toEqual(["Todos los estados", "Activo", "Pendiente", "Inactivo"]);
+  });
+});

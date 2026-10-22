@@ -16,6 +16,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
+import { DEFAULT_USERS_VIEW } from "@/lib/users/usersSort";
 import type { UserRecord } from "@/types/users";
 import type { UserSubject } from "@/types/api";
 
@@ -60,6 +61,9 @@ function renderSection(overrides: Partial<Parameters<typeof UsersTableSection>[0
   const props = {
     users: buildUsers(10),
     subjectFilter: "all" as const,
+    statusFilter: "all" as const,
+    view: DEFAULT_USERS_VIEW,
+    onViewChange: vi.fn(),
     page: 1,
     pageSize: 4,
     onPageChange: vi.fn(),
@@ -142,6 +146,16 @@ describe("UsersTableSection — filtering (Acceso) applied before pagination", (
     expect(screen.getByText("1 - 1 de 1")).toBeInTheDocument();
   });
 
+  it("test_users_table_section_filters_by_status_then_paginates_the_filtered_set", () => {
+    // RELIABILITY-002: "Estado" se aplica antes de paginar, por valor exacto.
+    const users = buildUsers(10, (i) => (i < 7 ? { status: "inactive" } : {}));
+    renderSection({ users, statusFilter: "active", page: 1, pageSize: 4 });
+
+    expect(screen.getAllByTestId("user-table-row")).toHaveLength(3);
+    expect(screen.getByText("Usuario 8")).toBeInTheDocument();
+    expect(screen.getByText("1 - 3 de 3")).toBeInTheDocument();
+  });
+
   it("test_users_table_section_empty_variant_when_the_filter_matches_nothing", () => {
     renderSection({ users: buildUsers(10), subjectFilter: "area:a-mkt" });
 
@@ -163,5 +177,31 @@ describe("UsersTableSection — filtering (Acceso) applied before pagination", (
 
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(2);
     expect(screen.getByText("1 - 2 de 2")).toBeInTheDocument();
+  });
+});
+
+describe("UsersTableSection — búsqueda y orden antes de paginar (P-10)", () => {
+  it("test_users_table_section_sorts_the_whole_list_before_paginating", () => {
+    // Descendente por nombre: la página 1 tiene que empezar por "Usuario 9"
+    // (collator numérico: 10 > 9), no por el último de la primera página.
+    renderSection({
+      view: { ...DEFAULT_USERS_VIEW, sortKey: "display_name", sortDirection: "desc" },
+    });
+    const names = screen.getAllByTestId("user-table-row").map((r) => r.firstChild?.textContent);
+    expect(names).toEqual(["Usuario 10", "Usuario 9", "Usuario 8", "Usuario 7"]);
+  });
+
+  it("test_users_table_section_search_and_subject_filter_combine", () => {
+    const users = buildUsers(4, (i) =>
+      i === 0 ? { subject: ADMIN_SUBJECT } : {}
+    );
+    // Acceso=admin deja solo a Usuario 1; "usuario2" solo matchea a Usuario 2.
+    // Con AND no queda nadie; ignorar cualquiera de los dos dejaría una fila.
+    renderSection({
+      users,
+      subjectFilter: "admin",
+      view: { ...DEFAULT_USERS_VIEW, search: "usuario2" },
+    });
+    expect(screen.queryAllByTestId("user-table-row")).toHaveLength(0);
   });
 });

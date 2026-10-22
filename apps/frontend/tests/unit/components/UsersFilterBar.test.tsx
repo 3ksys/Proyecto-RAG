@@ -19,6 +19,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import type { SubjectFilterOption } from "@/lib/users/userSubject";
+import type { UserStatusFilterOption } from "@/lib/users/usersFilter";
 
 const OPTIONS: SubjectFilterOption[] = [
   { value: "all", label: "Todos" },
@@ -28,11 +29,23 @@ const OPTIONS: SubjectFilterOption[] = [
   { value: "area:a-tech", label: "Tecnología" },
 ];
 
+const STATUS_OPTIONS: UserStatusFilterOption[] = [
+  { value: "all", label: "Todos los estados" },
+  { value: "active", label: "Activo" },
+  { value: "pending", label: "Pendiente" },
+  { value: "inactive", label: "Inactivo" },
+];
+
 function renderBar(overrides: Partial<Parameters<typeof UsersFilterBar>[0]> = {}) {
   const props = {
     subjectFilter: "all" as const,
     subjectOptions: OPTIONS,
     onSubjectFilterChange: vi.fn(),
+    searchValue: "",
+    onSearchChange: vi.fn(),
+    statusFilter: "all" as const,
+    statusOptions: STATUS_OPTIONS,
+    onStatusFilterChange: vi.fn(),
     ...overrides,
   };
   return { ...render(<UsersFilterBar {...props} />), props };
@@ -125,5 +138,50 @@ describe("UsersFilterBar — Nuevo usuario button", () => {
 
     await user.click(button);
     expect(onNewUser).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("UsersFilterBar — buscador general (P-10)", () => {
+  it("test_users_filter_bar_renders_the_global_search_box", () => {
+    renderBar({ searchValue: "ana" });
+    const box = screen.getByRole("textbox", { name: "Buscar en todas las columnas" });
+    expect(box).toHaveAttribute("placeholder", "Buscar en todas las columnas");
+    expect(box).toHaveValue("ana");
+  });
+
+  it("test_users_filter_bar_typing_calls_on_search_change", async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    renderBar({ onSearchChange });
+    await user.type(screen.getByRole("textbox", { name: "Buscar en todas las columnas" }), "l");
+    expect(onSearchChange).toHaveBeenCalledWith("l");
+  });
+});
+
+describe("UsersFilterBar — Estado dropdown (RELIABILITY-002)", () => {
+  it("test_users_filter_bar_renders_the_estado_dropdown_with_the_given_options", () => {
+    renderBar();
+    const options = Array.from(
+      screen.getByRole("combobox", { name: "Estado" }).querySelectorAll("option")
+    ).map((o) => [o.getAttribute("value"), o.textContent]);
+    expect(options).toEqual([
+      ["all", "Todos los estados"],
+      ["active", "Activo"],
+      ["pending", "Pendiente"],
+      ["inactive", "Inactivo"],
+    ]);
+  });
+
+  it("test_users_filter_bar_selecting_activo_calls_on_status_filter_change_with_active", async () => {
+    const user = userEvent.setup();
+    const onStatusFilterChange = vi.fn();
+    renderBar({ onStatusFilterChange });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Estado" }), "active");
+    expect(onStatusFilterChange).toHaveBeenCalledWith("active");
+  });
+
+  it("test_users_filter_bar_estado_reflects_the_controlled_value", () => {
+    renderBar({ statusFilter: "inactive" });
+    expect(screen.getByRole("combobox", { name: "Estado" })).toHaveValue("inactive");
   });
 });

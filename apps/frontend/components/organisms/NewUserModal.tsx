@@ -43,11 +43,27 @@
  * del backend: es la MISMA, escrita una vez en
  * `lib/users/memberSubjectDraft.ts`. Lo que evita es el viaje a un 422 seguro y,
  * más importante, que la UI permita ARMAR la disyunción inválida.
+ *
+ * U-02a (UAT-54779) — EL ALTA NO PROMETE UN MAIL QUE NO SE ENVÍA
+ * ---------------------------------------------------------------
+ * El botón decía "Crear y enviar invitación", y el sistema no envía ningún mail:
+ * `POST /users` sólo crea la fila `pending`. La persona igual puede entrar —su
+ * primer login con Google activa la fila—, así que el modal ahora dice "Crear
+ * usuario" y, al resolver, NO se cierra solo: muestra el link de la app para que
+ * el administrador se lo pase, con "Copiar link" y "Listo". El envío real es
+ * U-02b (`docs/planning/pendientes.md`).
+ *
+ * UNA RESOLUCIÓN TARDÍA NO TOCA UN MODAL QUE YA NO ES EL SUYO. Se puede cerrar
+ * con Escape u overlay mientras la creación está en curso. Cada envío toma un
+ * número de intento (`attemptRef`); cerrar, reabrir o desmontar lo avanza, y el
+ * resultado de un intento viejo se descarta. Sin eso, una creación lenta dejaría
+ * el éxito de la persona anterior pegado en el próximo alta. La resolución nunca
+ * llama a `onOpenChange`: sólo "Listo" cierra, y nada reabre.
  */
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
@@ -78,6 +94,11 @@ const PRISTINE_FORM: CreateUserFormInput = {
   subject: EMPTY_MEMBER_SUBJECT_DRAFT,
 };
 
+/** La URL de la app que el administrador le pasa a la persona creada. */
+function appUrl(): string {
+  return typeof window === "undefined" ? "" : window.location.origin;
+}
+
 export interface NewUserModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -103,17 +124,31 @@ export function NewUserModal({
   onCreateUser = defaultCreateUser,
 }: NewUserModalProps) {
   const [form, setForm] = useState<CreateUserFormInput>(PRISTINE_FORM);
-  const [status, setStatus] = useState<"idle" | "pending" | "error">("idle");
+  const [status, setStatus] = useState<"idle" | "pending" | "error" | "success">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  // Número de intento vigente — ver "UNA RESOLUCIÓN TARDÍA" en el docstring.
+  const attemptRef = useRef(0);
 
   // Re-arm to pristine every time the modal (re)opens — see module docstring.
+  // Abrir O cerrar invalida cualquier creación en curso.
   useEffect(() => {
+    attemptRef.current += 1;
     if (open) {
       setForm(PRISTINE_FORM);
       setStatus("idle");
       setError(null);
+      setCopied(false);
     }
   }, [open]);
+
+  // Desmontar también la invalida: nada escribe estado en un componente que ya no está.
+  useEffect(
+    () => () => {
+      attemptRef.current += 1;
+    },
+    []
+  );
 
   const isPending = status === "pending";
   const identityComplete =
@@ -146,18 +181,69 @@ export function NewUserModal({
     // Defense in depth: the button is already `disabled` while incomplete, but a
     // native form can still be submitted (e.g. Enter in the email field).
     if (!canSubmit) return;
+    const attempt = attemptRef.current;
     setStatus("pending");
     setError(null);
     try {
       await onCreateUser(form);
-      setStatus("idle");
-      onOpenChange(false);
+      if (attempt !== attemptRef.current) return;
+      setStatus("success");
     } catch (err) {
+      if (attempt !== attemptRef.current) return;
       setStatus("error");
       setError(
         err instanceof Error ? err.message : "No se pudo crear el usuario. Intentá de nuevo."
       );
     }
+  }
+
+  async function handleCopyLink() {
+    try {
+      await navigator.clipboard.writeText(appUrl());
+      setCopied(true);
+    } catch {
+      // Sin portapapeles (permiso denegado, contexto no seguro): el link sigue
+      // en pantalla y se puede seleccionar a mano. No se afirma "Copiado".
+      setCopied(false);
+    }
+  }
+
+  if (status === "success") {
+    const url = appUrl();
+    return (
+      <FormModalShell open={open} onOpenChange={onOpenChange} title="Nuevo usuario">
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-foreground" data-testid="new-user-modal-success" role="status">
+            Usuario creado. Todavía no enviamos invitaciones por mail: avisale que ingrese con su
+            cuenta de Google en{" "}
+            <span
+              className="select-all break-all font-medium text-foreground"
+              data-testid="new-user-modal-app-link"
+            >
+              {url}
+            </span>
+            .
+          </p>
+          <div className="flex justify-end gap-[10px] pt-[14px]">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className="rounded-xl px-4 py-2 text-sm font-medium leading-5 text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              {copied ? "Copiado" : "Copiar link"}
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="flex items-center gap-2 rounded-xl bg-success px-4 py-2 text-sm font-medium text-success-foreground hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <Check className="h-5 w-5" aria-hidden="true" />
+              Listo
+            </button>
+          </div>
+        </div>
+      </FormModalShell>
+    );
   }
 
   return (
@@ -250,7 +336,7 @@ export function NewUserModal({
             className="flex items-center gap-2 rounded-xl bg-success px-4 py-2 text-sm font-medium text-success-foreground hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Check className="h-5 w-5" aria-hidden="true" />
-            {isPending ? "Enviando..." : "Crear y enviar invitación"}
+            {isPending ? "Creando..." : "Crear usuario"}
           </button>
         </div>
       </form>

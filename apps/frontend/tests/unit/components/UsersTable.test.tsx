@@ -18,6 +18,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UsersTable } from "@/components/molecules/UsersTable";
+import { DEFAULT_USERS_VIEW } from "@/lib/users/usersSort";
 import type { UserRecord } from "@/types/users";
 import type { UserSubject } from "@/types/api";
 
@@ -34,6 +35,9 @@ const EMPTY_SUBJECT: UserSubject = {
 
 const ADMIN_SUBJECT: UserSubject = { ...EMPTY_SUBJECT, is_admin: true };
 
+/** P-10: la tabla recibe la vista (orden) y avisa el cambio; acá, sin orden. */
+const SORT_PROPS = { view: DEFAULT_USERS_VIEW, onViewChange: vi.fn() };
+
 function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
     id: "user-1",
@@ -47,7 +51,7 @@ function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
 
 describe("UsersTable — header (verified Figma column mapping)", () => {
   it("test_users_table_renders_the_four_headers_in_document_order", () => {
-    render(<UsersTable users={[]} />);
+    render(<UsersTable users={[]} {...SORT_PROPS} />);
 
     const headerRow = screen.getAllByRole("row")[0];
     const headers = within(headerRow)
@@ -65,7 +69,7 @@ describe("UsersTable — rows", () => {
       buildUser({ id: "2", display_name: "Usuario B" }),
       buildUser({ id: "3", display_name: "Usuario C" }),
     ];
-    render(<UsersTable users={users} />);
+    render(<UsersTable users={users} {...SORT_PROPS} />);
 
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(3);
     expect(screen.getByText("Usuario A")).toBeInTheDocument();
@@ -82,7 +86,7 @@ describe("UsersTable — onEditUser pass-through (PR3b unidad 5)", () => {
       buildUser({ id: "1", display_name: "Usuario A" }),
       buildUser({ id: "2", display_name: "Usuario B" }),
     ];
-    render(<UsersTable users={users} onEditUser={onEditUser} />);
+    render(<UsersTable users={users} onEditUser={onEditUser} {...SORT_PROPS} />);
 
     await user.click(screen.getByRole("button", { name: "Asignar acceso a Usuario B" }));
 
@@ -93,17 +97,55 @@ describe("UsersTable — onEditUser pass-through (PR3b unidad 5)", () => {
 
 describe("UsersTable — empty state (variant required by the apply bar)", () => {
   it("test_users_table_renders_an_in_table_empty_message_when_users_is_empty", () => {
-    render(<UsersTable users={[]} />);
+    render(<UsersTable users={[]} {...SORT_PROPS} />);
 
     expect(screen.getByTestId("users-table-empty-row")).toBeInTheDocument();
     expect(screen.queryAllByTestId("user-table-row")).toHaveLength(0);
   });
 
   it("test_users_table_empty_message_spans_every_visible_column", () => {
-    render(<UsersTable users={[]} />);
+    render(<UsersTable users={[]} {...SORT_PROPS} />);
     expect(screen.getByTestId("users-table-empty-row").querySelector("td")).toHaveAttribute(
       "colspan",
       "5"
     );
+  });
+});
+
+describe("UsersTable — orden por columna (P-10)", () => {
+  it("test_users_table_sets_aria_sort_only_on_sortable_columns", () => {
+    render(
+      <UsersTable
+        users={[]}
+        view={{ ...DEFAULT_USERS_VIEW, sortKey: "email", sortDirection: "desc" }}
+        onViewChange={vi.fn()}
+      />
+    );
+    const headers = within(screen.getAllByRole("row")[0]).getAllByRole("columnheader");
+    expect(headers.map((h) => h.getAttribute("aria-sort"))).toEqual([
+      "none",
+      "descending",
+      "none",
+      "none",
+      null,
+    ]);
+  });
+
+  it("test_users_table_sort_header_click_requests_the_next_sort_state", async () => {
+    const user = userEvent.setup();
+    const onViewChange = vi.fn();
+    render(
+      <UsersTable
+        users={[]}
+        view={{ ...DEFAULT_USERS_VIEW, search: "ana" }}
+        onViewChange={onViewChange}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Estado" }));
+    expect(onViewChange).toHaveBeenCalledWith({
+      search: "ana",
+      sortKey: "status",
+      sortDirection: "asc",
+    });
   });
 });
