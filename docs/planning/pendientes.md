@@ -15,6 +15,13 @@ verificó que siguiera abierto.
   auth), **Grande** (migración, auth, RLS o permisos). Los Grandes se agrupan en un solo ciclo.
 - `(sin verificar)` = no se pudo confirmar que siga abierto; revisarlo antes de planificarlo.
 
+## UAT (reportes de Tekiio)
+
+- [ ] **U-01** UAT-54777 (OpenProject work package 54777, reportado por Nahiz): el alta de fuentes
+  por Área solo acepta `.csv`. Causa: `NewAreaSourceModal` hardcodea `.csv`, `text/csv` y 5 MB, y no
+  consulta `GET /collections/{id}/sources/formats`; el backend ya acepta PDF, DOCX, XLSX, CSV, TXT,
+  Markdown y JSON. **Chico**, solo frontend. 2026-10-22.
+
 ## Producto y funcionalidad
 
 - [ ] **P-01** Pantalla de settings de admin para los tunables globales (turnos de historial, flag de
@@ -65,7 +72,8 @@ verificó que siguiera abierto.
 
 ## Ingesta
 
-- [ ] **I-01** PPTX y OCR: pospuestos por decisión del usuario, no cancelados. Engram #2013, 2026-08-18.
+- [ ] **I-01** PPTX y OCR: pospuestos por decisión del usuario, no cancelados; PPTX reconfirmado como
+  pendiente el 2026-10-22 al revisar UAT-54777. Engram #2013, 2026-08-18.
 - [ ] **I-02** El techo de 300 MiB de XLSX no está validado contra el límite de memoria del pod: falta
   medir un workbook cerca de los caps en Linux. Archive de `ingest-xlsx-source-type`, 2026-08-17.
 - [ ] **I-03** Proyección de CSV/XLSX: una columna sin nombre se etiqueta por letra (`L: ARS`) y una
@@ -76,6 +84,9 @@ verificó que siguiera abierto.
   pasos (LOGIN del rol y `RECONCILER_DATABASE_URL`). 2026-08-17.
 - [ ] **I-06** Transcripción de audio/video con Whisper (`pending_transcription`, G7) **(sin verificar
   si sigue en el roadmap)**. `estado-actual.md` §9.
+- [ ] **I-07** Formatos viejos de Office `.doc` y `.xls`: el backend solo parsea `.docx` y `.xlsx`.
+  Hace falta un parser nuevo por formato. **Medio**. Surgió de UAT-54777, 2026-10-22; mientras tanto,
+  convertir a `.docx`/`.xlsx`.
 
 ## Seguridad y permisos
 
