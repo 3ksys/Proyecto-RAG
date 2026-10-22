@@ -13,7 +13,7 @@
  */
 
 /** Rango Unicode de las marcas diacríticas combinantes que deja `NFD`. */
-const COMBINING_MARKS = /[̀-ͯ]/g;
+const COMBINING_MARKS = /[\u0300-\u036f]/g;
 
 export function normalizeSearchText(text: string): string {
   return text.normalize("NFD").replace(COMBINING_MARKS, "").toLowerCase().trim();
