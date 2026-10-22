@@ -1,0 +1,123 @@
+# Pendientes del proyecto
+
+Lista viva de lo que quedó abierto, consolidada el 2026-10-22 a partir de Engram, los reportes de los
+cambios archivados (`openspec/changes/archive/`) y la documentación. Antes de incluir cada punto se
+verificó que siguiera abierto.
+
+## Cómo se mantiene
+
+- **Se cierra en el mismo commit que lo resuelve.** Al cerrar un punto, marcarlo `[x]`, agregar la
+  fecha y el cambio que lo cerró (`— cerrado 2026-11-03 por <change>`), y moverlo a "Cerrados".
+- **Un punto nuevo entra con su fuente y su fecha**, igual que los de abajo.
+- **El estado no se escribe como prosa en otros archivos**: si `CLAUDE.md` o un README necesitan
+  citar un pendiente, apuntan a su ID de acá.
+- Carril estimado: **Chico** (sin migración ni auth), **Medio** (capability nueva, sin migración ni
+  auth), **Grande** (migración, auth, RLS o permisos). Los Grandes se agrupan en un solo ciclo.
+- `(sin verificar)` = no se pudo confirmar que siga abierto; revisarlo antes de planificarlo.
+
+## Producto y funcionalidad
+
+- [ ] **P-01** Pantalla de settings de admin para los tunables globales (turnos de historial, flag de
+  streaming; hoy detrás de `QueryTuningPort.for_org`). **Grande**. Engram #3137, 2026-10-09.
+- [ ] **P-02** Export del feedback 👎 (con comentario y turnos previos). Leer feedback ajeno choca con
+  la RLS por dueño de `conversation_messages`. **Grande**, agrupar con P-01. Engram #3260, 2026-10-21.
+- [ ] **P-03** Largo de las respuestas. **Decisión de producto**: el generador es ~73% del tiempo
+  total (P50 3,55 s). Engram #3292, 2026-10-22.
+- [ ] **P-04** Generación de documentos: `POST /generate` encola `generate_document_stub`, sin worker
+  ni UI (`api/routers/generate.py:65`). **Grande**. Engram #1728, 2026-07-29.
+- [ ] **P-05** No se puede borrar un Área con carpeta de Drive vinculada o con documentos: no existe
+  la acción de desvincular ni de purgar. **Medio**. VERIFY-W3 de `areas-eliminar-y-ordenar`, 2026-09-26.
+- [ ] **P-06** `RoleAreaDetail` no tiene rama 404: un link viejo a un Área borrada muestra el error
+  genérico. **Chico**. VERIFY-W2 de `areas-eliminar-y-ordenar`, 2026-09-26.
+- [ ] **P-07** SCOPED-001: si se corta la primera pregunta hecha desde un proyecto,
+  `assignConversationToProject` corre antes de que exista la conversación. **Chico**. Engram #3159,
+  2026-10-10.
+- [ ] **P-08** Selección de fuentes por consulta (grounding-scope, Phase 4): nunca se construyó; puede
+  estar cubierto por el alcance por área/colección **(sin verificar)**. `estado-actual.md` §9, 2026-07.
+- [ ] **P-09** Textos de los estados vacíos del home (cero módulos visibles), pendientes de diseño.
+  **Chico** **(sin verificar)**. Archive de `figma-shell-home-migration`, 2026-08-20.
+
+## Calidad de respuestas
+
+- [ ] **Q-01** Primera corrida real de `evaluate_answers` con un golden dataset del operador, fuera de
+  Git (ver `docs/setup/evaluate-answers-runbook.md`). Destraba Q-02, Q-05 y R-01. Engram #3275,
+  2026-10-21.
+- [ ] **Q-02** Reranker cross-encoder (AD-004, ADR-028): se decide comparando hit@k y MRR entre
+  corridas de eval. Archive de `evaluacion-de-respuestas`, 2026-10-21.
+- [ ] **Q-03** Ranking: una consulta que no nombra su fuente trae fragmentos irrelevantes (9 de 10 en
+  la validación de CSV). **Medio/Grande**. CHANGELOG y `estado-actual.md` §9, 2026-08-18.
+- [ ] **Q-04** El guard de agregación no cubre preguntas de orden o extremo ("el primer registro"); los
+  agregados sobre fuentes no tabulares no se retestearon en dev. **Chico/Medio** **(sin verificar)**.
+  Archives de `ingest-csv-source-type` y `tabular-aggregation-guard`, 2026-08-18.
+- [ ] **Q-05** Validar la calidad de Haiku en español (modelo rápido del generador en dev). Se hace
+  con Q-01. CHANGELOG, 2026-07.
+
+## Rendimiento
+
+- [ ] **R-01** La reescritura de los seguimientos (~1 s en serie) es ~45% de su TTFT (~2,1 s).
+  Opciones: retrieval con la pregunta literal en paralelo, o reescritura más rápida. Medir antes y
+  después con `evaluate_answers`. **Chico/Medio**. Engram #3292, 2026-10-22.
+- [ ] **R-02** Arranque en frío de ~2–3 s en la primera consulta después de un rato sin uso
+  (establecimiento de conexión). Una sola muestra: medir más antes de actuar. Engram #3292, 2026-10-22.
+- [ ] **R-03** Prueba manual 8.2 del streaming (render incremental a través del ALB, voto que
+  sobrevive la recarga, turno fallido) sin tildar en el `tasks.md` archivado **(sin verificar si se
+  hizo)**. Archive de `streaming-e-hilo-de-conversacion`.
+
+## Ingesta
+
+- [ ] **I-01** PPTX y OCR: pospuestos por decisión del usuario, no cancelados. Engram #2013, 2026-08-18.
+- [ ] **I-02** El techo de 300 MiB de XLSX no está validado contra el límite de memoria del pod: falta
+  medir un workbook cerca de los caps en Linux. Archive de `ingest-xlsx-source-type`, 2026-08-17.
+- [ ] **I-03** Proyección de CSV/XLSX: una columna sin nombre se etiqueta por letra (`L: ARS`) y una
+  celda vacía se omite (D-P6, tomada sin confirmación del usuario). **Chico**. 2026-08-18.
+- [ ] **I-04** `ensure_index(ignore=400)` también se traga errores de mapping
+  (`opensearch_adapter.py:281`). **Chico**. 2026-08-17.
+- [ ] **I-05** Reconciler de fuentes huérfanas: desplegado pero apagado a propósito. Activarlo son dos
+  pasos (LOGIN del rol y `RECONCILER_DATABASE_URL`). 2026-08-17.
+- [ ] **I-06** Transcripción de audio/video con Whisper (`pending_transcription`, G7) **(sin verificar
+  si sigue en el roadmap)**. `estado-actual.md` §9.
+
+## Seguridad y permisos
+
+- [ ] **S-01** Sensibilidad y acceso a la información (punto aparte que el usuario pospuso). La
+  clasificación de los documentos es del admin de la KB (Tekiio); de nuestro lado queda la oferta de un
+  listado de solo lectura de colección / nivel / usuarios con acceso. Engram #3132, 2026-10-08.
+- [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
+  aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
+  2026-09-02.
+- [ ] **S-03** El auto-login de demo (`NEXT_PUBLIC_DEV_AUTOLOGIN`) sigue en el código (login,
+  `authorizedFetch`, `oidc`). Revisar o quitar. **Chico**.
+- [ ] **S-04** RESIL-001: el 401 no tiene degradación elegante (decisión de producto); hoy cierra solo
+  la propia pestaña **(sin verificar si alcanza)**.
+- [ ] **S-05** Camino a producción (qa-gate, deploy-prod, security scan, WAF, rotar el secret de RDS,
+  runner dentro de la VPC): diferido a propósito por la fase MVP. Engram #1707, 2026-07-28.
+
+## Deuda técnica y tooling
+
+- [ ] **T-01** `bash.exe.stackdump` trackeado en la raíz del repo. **Chico**, commit aparte. Engram
+  #3159, 2026-10-10.
+- [ ] **T-02** 27 citas de spec sin resolver (de 2126); 12 son de `ollama-helm-deploy`, probablemente
+  una capability retirada. Residuo del gate: 154 marcadores sin cita y el caso "citaba `a`; ahora" con
+  el nombre vivo en la línea siguiente. Archive de `gate-de-citas-multilinea`, 2026-10-21.
+- [ ] **T-03** 2 tests de `ChatPanel` en cuarentena con `it.skip` (`ChatPanel.test.tsx:776` y `:809`).
+  **Chico**. CHANGELOG, 2026-07.
+- [ ] **T-04** Frontend: RESIL-104 (sin chequeo de tamaño en el cliente), RESIL-107 (cancelación de
+  subida, parcial), FIX-1 **(sin verificar)**. `estado-actual.md` §9.
+- [ ] **T-05** Observabilidad: dashboards y alertas (B7.5) y OTel en el frontend (B7.4) diferidos;
+  SigNoz local cuelga el `helm upgrade`. `estado-actual.md` §9.
+- [ ] **T-06** El build corre siempre en CI y ADR-010 está desactualizado. **Chico**.
+  `estado-actual.md` §9.
+
+## Proceso
+
+- [ ] **X-01** No hay release desde `v0.12.0` (2026-08-19): ~1350 commits en `dev` sin taggear, y
+  `docs/architecture/estado-actual.md` quedó desactualizado (revisado por última vez el 2026-09-02).
+- [ ] **X-02** La nota de `CLAUDE.md` sobre "10% de citas sin resolver" quedó vieja: hoy son 27 de
+  2126 (ver T-02).
+- [ ] **X-03** Registrar los nuevos requerimientos de UAT. Engram #3293, 2026-10-22.
+- Estructural, sin arreglo de nuestro lado: no hay receipts nativos de review (los lineages nunca
+  pasan de la génesis). No se fabrican.
+
+## Cerrados
+
+<!-- Mover acá cada punto al cerrarlo: `- [x] **ID** … — cerrado AAAA-MM-DD por <change>` -->
