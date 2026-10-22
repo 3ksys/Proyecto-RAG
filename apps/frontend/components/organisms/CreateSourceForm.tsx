@@ -79,7 +79,7 @@ function resolveMaxBytesForFormat(
   return entry?.max_bytes ?? globalMaxBytes;
 }
 
-function formatMaxBytesLabel(maxBytes: number | undefined): string {
+export function formatMaxBytesLabel(maxBytes: number | undefined): string {
   if (!maxBytes) return "el límite permitido";
   const mib = maxBytes / (1024 * 1024);
   const rounded = Number.isInteger(mib) ? mib : Math.round(mib * 10) / 10;

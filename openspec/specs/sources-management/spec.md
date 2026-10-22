@@ -53,6 +53,8 @@
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 > **Modificado por `fuentes-carga-acotada`** (carril Chico, solo frontend, archivado el 2026-10-08). **Modificó 2**: `union-de-fuentes-por-coleccion-con-fallo-parcial-visible`, `orden-y-filtro-son-cliente-sobre-el-dataset-completo` (aplicados a esta spec antes del archivado, en `a1f3106c`, porque el chequeo de citas fallaba por el test renombrado; el archivado no los reaplica: verify confirmó que el canónico es idéntico al delta salvo el `---` final). **Agregó 1**: `pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada` (con sus MUSTs de FIFO y cancelación). Al archivar se quitó la marca "a crear" de 4 verificadores que ya existen en `apps/frontend`.
 > Delta de origen: `openspec/changes/archive/2026-10-08-fuentes-carga-acotada/specs/sources-management/spec.md`. Evidencia, review y trabajo abierto (verificación manual post-deploy en SigNoz y en pantalla) en `sdd/fuentes-carga-acotada/archive-report` (Engram).
+> **Modificado por `alta-de-fuente-formatos-del-backend`** (carril Chico, solo frontend, UAT-54777, archivado el 2026-10-22). **Modificó 1**: `alta-por-conector-retenida-sin-punto-de-entrada` (la única línea que cambia es el THEN del escenario del botón "+ Nueva fuente": "dropzone de `.csv`" pasa a "zona de carga de archivo"; era el único texto normativo que nombraba el alta CSV-only). **Agregó 1**: `alta-por-area-valida-contra-los-formatos-del-backend` (8 escenarios: formatos, `content_type` y tope por formato desde `GET /collections/{collection_id}/sources/formats`, sin lista por defecto, 413 sin invitar a reintentar).
+> Delta de origen: `openspec/changes/archive/2026-10-22-alta-de-fuente-formatos-del-backend/specs/sources-management/spec.md`. Evidencia, review (espejo `reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/alta-de-fuente-formatos-del-backend/archive-report` (Engram).
 
 ---
 
@@ -1428,7 +1430,7 @@ no un barrido de código muerto oportunista.
 - **GIVEN** la página `/sources` renderizada para el sujeto Admin, el único que tiene el control de alta
   (`alta-de-fuente-gateada-por-permiso-nombrado`)
 - **WHEN** el usuario hace click en "Nueva fuente"
-- **THEN** se abre `NewAreaSourceModal` (selects de Área y Tipo de carpeta, dropzone de `.csv`)
+- **THEN** se abre `NewAreaSourceModal` (selects de Área y Tipo de carpeta, zona de carga de archivo)
 - **AND** NO se abre `CreateSourceModal` ni se renderiza `SourceTypeSelector`
 - _Verificación vitest:_ `test_sources_page_nueva_fuente_button_opens_the_new_area_source_modal`
 
@@ -2079,3 +2081,91 @@ los demás usuarios. El efecto real se mide después del deploy (tarea 4.1).
 - **THEN** el siguiente pedido que sale es el de la colección nueva, no uno de los abandonados
 - _Verificación vitest:_ `test_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones`
   (`useSources.test.ts`)
+
+---
+
+### Requirement: alta-por-area-valida-contra-los-formatos-del-backend
+
+`NewAreaSourceModal` MUST obtener los formatos aceptados de
+`GET /collections/{collection_id}/sources/formats` mediante `useSupportedFormats`, con el
+`collection_id` que resuelven "Área + Tipo de carpeta" (el mismo de la ruta de upload). La lista de
+formatos, sus extensiones, sus `content_type` y sus topes de tamaño MUST salir de esa respuesta; el
+componente MUST NOT hardcodear ninguna extensión, `content_type` ni tope.
+
+- Un archivo es válido si su extensión (sin distinguir mayúsculas) figura en las `extensions` de
+  algún formato y su tamaño es menor o igual al `max_bytes` **de ese formato** (no el `max_bytes`
+  global, que es mayor o igual).
+- El upload MUST enviar el `content_type` del formato que matcheó la extensión.
+- La validación MUST recalcularse cuando llegan los formatos o cambia la colección: un archivo
+  elegido antes de que los formatos estén disponibles se valida en cuanto llegan.
+- El botón "Crear fuente" MUST permanecer deshabilitado mientras los formatos no estén cargados o el
+  archivo no sea válido.
+- El rechazo por extensión MUST nombrar las extensiones aceptadas. El texto de ayuda de la zona de
+  carga MUST listar las extensiones y el tope global, y nombrar el tope propio de cada formato cuyo
+  tope difiera del global.
+- Si la consulta de formatos falla, el modal MUST mostrar un error que no afirme qué formatos se
+  aceptan y MUST mantener el submit deshabilitado. MUST NOT caer en silencio a una lista por defecto.
+
+Los formatos que el backend no registra (`.doc`, `.xls`, `.pptx`) quedan fuera por construcción:
+no figuran en la respuesta y por lo tanto no figuran en el texto ni pasan la validación.
+
+#### Scenario: PDF, DOCX y XLSX se aceptan y se suben con su content_type
+
+- **GIVEN** Área y Tipo de carpeta elegidos y los formatos del backend cargados
+- **WHEN** el usuario adjunta un `.pdf`, un `.docx` o un `.xlsx` dentro de su tope y envía
+- **THEN** la mutación de upload recibe el `content_type` del formato correspondiente
+  (`application/pdf`, el de Word, el de Excel), nunca `text/csv`
+- _Verificación vitest:_ `test_new_area_source_modal_uploads_pdf_docx_and_xlsx_with_their_own_content_type`
+
+#### Scenario: una extensión no registrada se rechaza nombrando las aceptadas
+
+- **GIVEN** los formatos del backend cargados
+- **WHEN** el usuario adjunta un `.doc` o un `.pptx`
+- **THEN** aparece un error que lista las extensiones aceptadas y el submit queda deshabilitado
+- _Verificación vitest:_ `test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones`
+
+#### Scenario: el tope es el del formato, no el global
+
+- **GIVEN** formatos con tope global 25 MiB y tope propio de `.xlsx` 12 MiB
+- **WHEN** el usuario adjunta un `.xlsx` de 12 MiB + 1 byte, y por separado un `.pdf` de 20 MiB
+- **THEN** el `.xlsx` se rechaza nombrando 12 MiB y el `.pdf` se acepta
+- _Verificación vitest:_ `test_new_area_source_modal_enforces_the_cap_of_the_matched_format`
+
+#### Scenario: el texto de ayuda sale de los formatos
+
+- **GIVEN** los formatos del backend cargados
+- **WHEN** se renderiza la zona de carga
+- **THEN** lista las extensiones recibidas, el tope global y los topes propios que difieren, y no
+  contiene el texto fijo "Solo archivos .csv"
+- _Verificación vitest:_ `test_new_area_source_modal_derives_the_dropzone_copy_from_the_formats`
+
+#### Scenario: un archivo elegido antes de los formatos se valida cuando llegan
+
+- **GIVEN** un archivo `.doc` adjuntado antes de elegir Área y Tipo de carpeta
+- **WHEN** se eligen Área y Tipo de carpeta y llegan los formatos
+- **THEN** aparece el rechazo y el submit queda deshabilitado
+- _Verificación vitest:_ `test_new_area_source_modal_revalidates_a_file_chosen_before_the_formats_arrived`
+
+#### Scenario: submit deshabilitado hasta que cargan los formatos
+
+- **GIVEN** Área y Tipo de carpeta elegidos y un `.csv` adjuntado, con la consulta de formatos en curso
+- **WHEN** se renderiza el modal
+- **THEN** el submit está deshabilitado
+- _Verificación vitest:_ `test_new_area_source_modal_keeps_submit_disabled_until_the_formats_load`
+
+#### Scenario: si la consulta de formatos falla, no se adivina
+
+- **GIVEN** Área y Tipo de carpeta elegidos y la consulta de formatos en error
+- **WHEN** el usuario adjunta un `.csv`
+- **THEN** se muestra un error de formatos no disponibles, el submit queda deshabilitado y no se
+  ofrece ninguna lista de extensiones
+- _Verificación vitest:_ `test_new_area_source_modal_keeps_submit_disabled_when_the_formats_fail`
+
+#### Scenario: un 413 del servidor nombra el tamaño y no invita a reintentar
+
+- **GIVEN** un archivo que pasa la validación del modal (el tope global del backend acota el cuerpo
+  multipart completo, así que un archivo a pocos bytes del tope puede superarlo igual)
+- **WHEN** el upload falla con HTTP 413
+- **THEN** el error dice que el archivo supera el tamaño máximo que acepta el servidor y NO invita a
+  "Intentá de nuevo"; el resto de los errores conserva su texto
+- _Verificación vitest:_ `test_new_area_source_modal_shows_a_size_message_without_retry_on_413`
