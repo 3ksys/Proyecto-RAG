@@ -155,3 +155,54 @@ distingue el reset explícito de la red de seguridad.
 | `task ci:validate` | rc 0 |
 | e2e | ningún spec de `tests/e2e` toca `/users` ni el modal de alta: no aplica |
 | allowlist por línea de `native-control-themed-background` | ninguna entrada apunta a los archivos tocados: sin cambios |
+
+## Corrección (review de un lente, reliability) — una transacción
+
+Ledger congelado con dos WARNING determinísticos. Start sha `875d230a`.
+
+- **RELIABILITY-001** — la guarda de intento de la rama de **rechazo** de `NewUserModal.handleSubmit`
+  no tenía test: solo la de resolución. Solo test, sin cambio de código. Commit `4acd1cd2`.
+- **RELIABILITY-002** — buscar "activo" trae también "Inactivo" (subcadena sobre la etiqueta) y
+  `/users` no tenía filtro de Estado. Se agrega el filtro **Estado** junto a Acceso (conjunto cerrado,
+  etiquetas de `getUserStatusConfig`, comparación por valor exacto, AND con Acceso y buscador, vuelve
+  a la página 1). El buscador **no** cambia de semántica: queda fijado por
+  `test_filter_users_by_search_activo_also_matches_inactivo_by_design`. Commit `329d102c`.
+- Spec delta: el requirement de búsqueda gana el filtro Estado y tres scenarios; el del alta extiende
+  la regla del intento tardío al rechazo, con un scenario. Las 35 citas del delta resuelven (grep
+  directo) y `check-spec-citations` da OK.
+
+### RED / GREEN de la corrección
+
+| Unidad | RED | GREEN |
+|---|---|---|
+| 001 (test sobre código ya correcto) | el mutante "sin guarda en el `catch`" **sobrevivía** a la suite previa (35/35 passed); con el test nuevo, exit 1, **1 failed / 35 passed** por aserción (`not.toBeInTheDocument`) | código restaurado: 36/36 |
+| 002 (stubs con firma final) | exit 1, **12 failed / 77 passed**, 4 archivos; todos por aserción o por query (`combobox "Estado"` inexistente), ningún error de colección | 89/89 |
+
+No arrancaron en rojo, a propósito: `test_filter_users_by_status_todos_returns_every_user` (el stub
+devolvía la lista entera, que es justo el caso "Todos") y
+`test_filter_users_by_search_activo_also_matches_inactivo_by_design` (fija un comportamiento que ya
+existía). Los dos quedan cubiertos por los mutantes de abajo o describen semántica preexistente.
+
+### Mutación de la corrección (backup inmediatamente antes, revert con copia, sha256 verificado)
+
+| # | Mutante | Archivo (sha antes = después) | Aplicado | Resultado | Lo mataron |
+|---|---|---|---|---|---|
+| C1 | sin la guarda de intento en el `catch` | `NewUserModal.tsx` (`0143a4c5…`) | OK (1/1) | antes del test: **sobrevive** (35/35); después: exit 1, 1 failed / 35 passed | `test_new_user_modal_late_rejection_after_close_and_reopen_shows_no_error` |
+| C2 | el filtro Estado se ignora | `usersFilter.ts` (`37b67032…`) | OK (1/1) | exit 1, 6 failed / 83 passed | los 3 de `filterUsersByStatus` que filtran, `..._filters_by_status_then_paginates_...`, `test_users_page_estado_activo_isolates_the_active_users`, `test_users_page_estado_combines_with_acceso_and_search` |
+| C3 | Estado por subcadena (`status.includes(filter)`: `"active"` está dentro de `"inactive"`) | `usersFilter.ts` (`37b67032…`) | OK (1/1) | exit 1, 4 failed / 85 passed | `..._activo_isolates_active_users_only`, `..._combines_with_subject_and_search`, `..._filters_by_status_then_paginates_...`, `test_users_page_estado_activo_isolates_the_active_users` |
+| C4 | cambiar Estado no vuelve a la página 1 | `users/page.tsx` (`f1813434…`) | OK (1/1) | exit 1, 1 failed / 88 passed | `test_users_page_estado_change_resets_to_page_1` |
+
+C3 se aplicó sobre el **valor** y no sobre la etiqueta: la función no recibe etiquetas, y la
+subcadena sobre el valor es el mismo defecto ("active" ⊂ "inactive", como "Activo" ⊂ "Inactivo").
+
+### Gates de la corrección
+
+| Gate | Resultado |
+|---|---|
+| `npm run lint` | rc 0, "No ESLint warnings or errors" |
+| `npm run typecheck` / `typecheck:e2e` | rc 0 / rc 0 |
+| vitest dirigido (15 archivos de usuarios) + 8 guards transversales | rc 0, **23/23 archivos, 314 passed** |
+| suite completa de frontend | **no se re-corrió**: los archivos tocados son solo la pantalla de usuarios, su modal y sus tests (ya corrió una vez en este cambio) |
+| `python scripts/check-spec-citations.py` | rc 0 |
+| `task ci:validate` | rc 0 |
+| allowlist por línea de `native-control-themed-background` | ninguna entrada apunta a los archivos tocados; el `<select>` nuevo lleva `bg-background` |
