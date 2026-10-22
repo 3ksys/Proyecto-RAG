@@ -51,7 +51,7 @@ test.describe("analyst flow", () => {
     page,
   }) => {
     // Mock the backend /query endpoint
-    await mockQueryEndpoint(page, {
+    const queryMock = await mockQueryEndpoint(page, {
       answer: "Un acorde es la combinacion de tres o mas notas",
       sources: [
         {
@@ -94,7 +94,10 @@ test.describe("analyst flow", () => {
     // Streaming is on by default: the request emitted is the STREAM, and its `final`
     // carries the same QueryResponse the JSON endpoint would.
     expect(new URL(queryResponse1.url()).pathname).toMatch(/\/query\/stream$/);
-    const queryBody1 = finalEventData(await queryResponse1.text());
+    // The body the browser received is the one the mock served (see mockQueryEndpoint:
+    // `response.text()` on a consumed SSE stream is unreliable in Chromium).
+    expect(queryMock.streamBodies).toHaveLength(1);
+    const queryBody1 = finalEventData(queryMock.streamBodies[0]);
     expect(queryBody1.conversation_id).toBeTruthy();
     expect(queryBody1.message_id).toBeTruthy();
     await expect(

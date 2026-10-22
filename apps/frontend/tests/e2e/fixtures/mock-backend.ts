@@ -60,7 +60,7 @@ export interface SourceMockOptions {
 export async function mockQueryEndpoint(
   page: Page,
   options: QueryMockOptions = {}
-): Promise<void> {
+): Promise<{ streamBodies: string[] }> {
   const {
     answer = "Un acorde es la combinacion de tres o mas notas",
     sources = [
@@ -105,17 +105,26 @@ export async function mockQueryEndpoint(
   // complete SSE body (chat-query §e2e-mock-backend-stubs-conversation-routes). The
   // body is delivered WHOLE, so no E2E proves incremental rendering — declared limit,
   // covered by vitest (ChatPanel.streaming.test.tsx).
+  //
+  // `streamBodies` records every body served, in order. Specs read the stream from here,
+  // NOT from `response.text()`: the client consumes the SSE body through a
+  // ReadableStream and Chromium may already have released it ("Network.getResponseBody:
+  // No data found for resource"), which failed analyst-flow in CI on every retry.
+  const streamBodies: string[] = [];
   await page.route("**/query/stream", async (route, request) => {
     if (request.method() === "POST") {
+      const body = queryStreamBody(response);
+      streamBodies.push(body);
       await route.fulfill({
         status: 200,
         contentType: "text/event-stream; charset=utf-8",
-        body: queryStreamBody(response),
+        body,
       });
     } else {
       await route.continue();
     }
   });
+  return { streamBodies };
 }
 
 /**
