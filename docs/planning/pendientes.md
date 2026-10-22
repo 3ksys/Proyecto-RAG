@@ -49,8 +49,9 @@ verificó que siguiera abierto.
   estar cubierto por el alcance por área/colección **(sin verificar)**. `estado-actual.md` §9, 2026-07.
 - [ ] **P-09** Textos de los estados vacíos del home (cero módulos visibles), pendientes de diseño.
   **Chico** **(sin verificar)**. Archive de `figma-shell-home-migration`, 2026-08-20.
-- [ ] **P-11** No se pueden borrar usuarios: no existe `DELETE /users/{id}`, solo `PATCH` (desactivar)
-  y el cambio de admin. Un usuario cargado por error o de prueba queda para siempre. Hay que definir
+- [ ] **P-11** No se pueden borrar ni desactivar usuarios: no existe `DELETE /users/{id}`, y `PATCH`
+  solo cambia nivel y subárea (`users.py:230-232`); `inactive` solo se alcanza por SQL a mano.
+  Un usuario cargado por error o de prueba queda para siempre. Hay que definir
   qué pasa con sus conversaciones, feedback y proyectos personales. **Grande** (agrupado con U-02b en
   `usuarios-invitacion-y-borrado`). Surgió del smoke test de UAT-54779, 2026-10-22.
 ## Calidad de respuestas
