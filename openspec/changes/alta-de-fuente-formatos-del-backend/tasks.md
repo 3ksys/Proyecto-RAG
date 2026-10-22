@@ -91,3 +91,46 @@ sha256 original de `NewAreaSourceModal.tsx`: `0e18b6198c8c86490d212e9d88cf1bb22c
 | barrido manual de citas del delta | 7/7 nombres `test_new_area_source_modal_*` resuelven a un `it("…")` |
 | `task ci:validate` | rc 0 |
 | E2E | ningún spec abre el modal (`analyst-flow.spec.ts` solo afirma el botón "Nueva fuente"): no afectado |
+
+## Corrección (review de un lente, `review-reliability`)
+
+Una transacción de corrección, dos hallazgos WARNING deterministas del ledger congelado. Inicio en
+`d758f2dd`.
+
+- [x] C.1 **RELIABILITY-002** — ningún test usaba un tamaño EXACTAMENTE igual al tope, así que el
+  mutante `>=` sobrevivía (verificado: con el test nuevo excluido, el mutante da 13 passed / 1 skipped,
+  rc 0). Test nuevo `accepts_a_file_of_exactly_the_format_cap`: `.xlsx` a 12 MiB exactos y `.pdf` a
+  25 MiB exactos se aceptan; `.pdf` a 25 MiB + 1 se rechaza. Commit `8fbd25a2`.
+- [x] C.2 **RELIABILITY-001** — el tope global del backend acota el cuerpo multipart COMPLETO
+  (`sources.py`: pre-rechazo por `Content-Length` + `assert_within_limit(len(buf), limit)`), así que
+  un archivo a pocos bytes del tope pasa el modal y recibe 413, y el texto genérico invitaba a
+  reintentar algo que falla siempre igual. No se inventa margen en el cliente: un 413 (leído por cast
+  estructural de `.status`, sin importar `lib/api/client.ts`) muestra "El archivo supera el tamaño
+  máximo que acepta el servidor. Elegí un archivo más chico." Timeout y genérico intactos. Scenario
+  nuevo en el delta. El allowlist de `native-control-themed-background` pasó de la línea 330 a 344.
+  Commit `50bddee5`.
+
+### RED / GREEN de la corrección
+
+| Test | RED | GREEN |
+|---|---|---|
+| `shows_a_size_message_without_retry_on_413` | exit 1, 1 failed / 14 passed: `expect(element).toHaveTextContent()` (el alerta decía el texto genérico) | pasa |
+| `accepts_a_file_of_exactly_the_format_cap` | el código ya era correcto (`>`): el RED se observó contra el mutante `>=`, exit 1, `expect(element).not.toBeInTheDocument()` | pasa contra el código real |
+
+GREEN: modal + 7 guards transversales, **8/8 archivos reportando, 69 passed**, rc 0.
+
+### Mutación de la corrección (backup con `cp` justo antes, revert con `cp`, sha256 igual)
+
+sha256 de `NewAreaSourceModal.tsx` corregido: `8c7f348223433918e569fd8dbbc2423db7583e9db8b28a5a21d5d1f4b4afa498`.
+
+| # | Mutante | Aplicado | Resultado | Lo mata | Restaurado |
+|---|---|---|---|---|---|
+| C-1 | `file.size > format.max_bytes` → `>=` | OK (1/1) | exit 1, 1 failed / 14 passed | `accepts_a_file_of_exactly_the_format_cap` | sha igual |
+| C-2 | rama 413 → texto genérico | OK (1/1) | exit 1, 1 failed / 14 passed | `shows_a_size_message_without_retry_on_413` | sha igual |
+
+### Gates de la corrección
+
+`npm run lint` rc 0; `npm run typecheck` rc 0; `check-spec-citations.py` rc 0 (2126/27, ninguna
+nueva); 8/8 citas del delta resuelven a un `it("…")`; `task ci:validate` rc 0. Suite completa de
+frontend NO re-corrida: solo se tocaron el modal, su test y el allowlist del guard (que corrió en el
+dirigido).
