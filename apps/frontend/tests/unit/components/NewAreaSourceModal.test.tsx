@@ -30,6 +30,7 @@
  *   test_new_area_source_modal_uploads_pdf_docx_and_xlsx_with_their_own_content_type
  *   test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones
  *   test_new_area_source_modal_enforces_the_cap_of_the_matched_format
+ *   test_new_area_source_modal_accepts_a_file_of_exactly_the_format_cap
  *   test_new_area_source_modal_derives_the_dropzone_copy_from_the_formats
  *   test_new_area_source_modal_revalidates_a_file_chosen_before_the_formats_arrived
  *   test_new_area_source_modal_keeps_submit_disabled_until_the_formats_load
@@ -317,6 +318,30 @@ describe("NewAreaSourceModal", () => {
     await user.upload(fileInput(), buildFile("manual.pdf", 20 * MIB));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(submitButton()).toBeEnabled();
+  });
+
+  // RELIABILITY-002 (review correction): the cap is inclusive — the spec says
+  // "menor o igual" and the backend's per-format check is a strict `>`
+  // (sources.py `len(raw_bytes) > format_cap`). Without a file of EXACTLY the
+  // cap, a `>=` comparison passes every other test in this file.
+  it("test_new_area_source_modal_accepts_a_file_of_exactly_the_format_cap", async () => {
+    withAreaDetail();
+    const user = userEvent.setup();
+    renderModal();
+    await chooseFolder(user);
+
+    // A format with its own cap (.xlsx, 12 MiB) and a format that only has the
+    // global one (.pdf, 25 MiB): both are accepted at exactly their cap.
+    for (const file of [buildFile("ventas.xlsx", 12 * MIB), buildFile("manual.pdf", 25 * MIB)]) {
+      await user.upload(fileInput(), file);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(submitButton()).toBeEnabled();
+    }
+
+    // One byte over is the first rejected size.
+    await user.upload(fileInput(), buildFile("manual.pdf", 25 * MIB + 1));
+    expect(screen.getByRole("alert")).toHaveTextContent(/25 MiB/);
+    expect(submitButton()).toBeDisabled();
   });
 
   it("test_new_area_source_modal_derives_the_dropzone_copy_from_the_formats", async () => {
