@@ -433,6 +433,49 @@ describe("NewUserModal — U-02a (UAT-54779): el alta no promete un mail", () =>
     expect(onOpenChange).not.toHaveBeenCalledWith(true);
   });
 
+  it("test_new_user_modal_late_rejection_after_close_and_reopen_shows_no_error", async () => {
+    // RELIABILITY-001: la rama de RECHAZO tiene su propia guarda de intento.
+    // Un alta abandonada (cerrar durante el envío) que falla con el modal ya
+    // reabierto no puede pintar su error sobre el formulario en blanco: el
+    // usuario leería "Ya existe un usuario con ese email." sobre un alta que
+    // todavía no envió.
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const { promise, reject } = deferred<void>();
+    const onCreateUser = vi.fn().mockReturnValue(promise);
+    const { rerender } = render(
+      <NewUserModal open onOpenChange={onOpenChange} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+
+    await fillIdentity(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    rerender(
+      <NewUserModal
+        open={false}
+        onOpenChange={onOpenChange}
+        areas={AREAS}
+        onCreateUser={onCreateUser}
+      />
+    );
+    rerender(
+      <NewUserModal open onOpenChange={onOpenChange} areas={AREAS} onCreateUser={onCreateUser} />
+    );
+    reject(new Error("Ya existe un usuario con ese email."));
+    await promise.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ya existe un usuario con ese email.")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toHaveValue("");
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toHaveTextContent("Crear usuario");
+
+    // Y el formulario reabierto sigue usable: el alta nueva sale con lo que se
+    // tipeó ahora, no queda trabada por el intento viejo.
+    await fillIdentity(user);
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeEnabled();
+  });
+
   it("test_new_user_modal_reopen_after_success_shows_a_pristine_form", async () => {
     const user = userEvent.setup();
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
