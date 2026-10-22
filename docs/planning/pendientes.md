@@ -24,7 +24,9 @@ verificó que siguiera abierto.
   `usuarios-buscador-orden-y-alta-honesta`** (el botón dice "Crear usuario" y el éxito muestra el
   link de la app para pasárselo a la persona); **U-02b** (Grande, agrupar con P-01/P-02, **sigue
   abierto**) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
-  de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. 2026-10-22.
+  de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. Se toma en el ciclo
+  Grande `usuarios-invitacion-y-borrado` junto con P-11 (decisión del usuario, 2026-10-22; P-01/P-02
+  quedan para el Grande siguiente). 2026-10-22.
 
 ## Producto y funcionalidad
 
@@ -47,6 +49,10 @@ verificó que siguiera abierto.
   estar cubierto por el alcance por área/colección **(sin verificar)**. `estado-actual.md` §9, 2026-07.
 - [ ] **P-09** Textos de los estados vacíos del home (cero módulos visibles), pendientes de diseño.
   **Chico** **(sin verificar)**. Archive de `figma-shell-home-migration`, 2026-08-20.
+- [ ] **P-11** No se pueden borrar usuarios: no existe `DELETE /users/{id}`, solo `PATCH` (desactivar)
+  y el cambio de admin. Un usuario cargado por error o de prueba queda para siempre. Hay que definir
+  qué pasa con sus conversaciones, feedback y proyectos personales. **Grande** (agrupado con U-02b en
+  `usuarios-invitacion-y-borrado`). Surgió del smoke test de UAT-54779, 2026-10-22.
 ## Calidad de respuestas
 
 - [ ] **Q-01** Primera corrida real de `evaluate_answers` con un golden dataset del operador, fuera de
