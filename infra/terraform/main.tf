@@ -188,4 +188,10 @@ module "iam" {
     # Es el tercer caso del mismo sintoma en este archivo.
     data.aws_secretsmanager_secret.drive_sync.arn,
   ]
+
+  # usuarios-invitacion-y-borrado: permiso SES del backend. Vacías → sin statement.
+  # Se completan con docs/setup/invitaciones-ses-runbook.md.
+  ses_identity_arn          = var.ses_identity_arn
+  ses_configuration_set_arn = var.ses_configuration_set_arn
+  ses_from_address          = var.ses_from_address
 }

@@ -122,3 +122,24 @@ def test_iam_ses_statement_is_conditioned_on_the_from_address() -> None:
         in precondition
     )
     assert "error_message" in precondition
+
+
+def test_dev_tfvars_ships_the_ses_variables_empty() -> None:
+    """Dev embarca las tres vacias, y el root las lleva hasta el modulo.
+
+    Que el root las PASE importa tanto como que dev las deje vacias: un
+    `ses_identity_arn` completado en `dev.tfvars` que el root no reenvia al
+    modulo se ve configurado y no concede nada -- el envio falla con
+    AccessDenied y el sintoma apunta a SES, no al cableado.
+    """
+    tfvars = _read(_TERRAFORM / "envs" / "dev.tfvars")
+    for name in _SES_VARIABLES:
+        assigned = re.findall(rf"^\s*{name}\s*=\s*(.+?)\s*$", tfvars, flags=re.MULTILINE)
+        assert assigned == ['""'], f"{name} MUST embarcarse vacia en dev.tfvars: {assigned}"
+
+    root_variables = _read(_TERRAFORM / "variables.tf")
+    module_call = _squash(_block(_read(_TERRAFORM / "main.tf"), 'module "iam" {'))
+    for name in _SES_VARIABLES:
+        declared = _squash(_block(root_variables, f'variable "{name}" {{'))
+        assert 'default = ""' in declared, name
+        assert f"{name} = var.{name}" in module_call, f"el root no pasa {name} al modulo iam"
