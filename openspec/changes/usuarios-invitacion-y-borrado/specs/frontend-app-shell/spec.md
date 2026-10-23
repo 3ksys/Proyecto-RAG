@@ -147,6 +147,13 @@ no cambia.
 - **THEN** el modal reabierto no muestra resultado, error ni confirmación de la acción vieja
 - _Verificación vitest:_ `test_edit_user_modal_late_action_result_after_close_does_not_touch_the_reopened_modal` — a crear (mutante obligatorio: quitar el chequeo del intento)
 
+#### Scenario: una asignación de acceso tardía no toca el modal reabierto
+
+- **GIVEN** una asignación de área y nivel ("Guardar") en curso sobre un `pending`
+- **WHEN** el modal se cierra, se reabre sobre otro usuario, y recién entonces el guardado resuelve o falla
+- **THEN** el modal reabierto no se cierra ni muestra la alerta del guardado viejo, y sigue usable
+- _Verificación vitest:_ `test_edit_user_modal_late_subject_assignment_after_close_does_not_touch_the_reopened_modal` (`EditUserModal.test.tsx`) — agregado por la mutación final (7.4): el test del escenario anterior no recorría `handleSubmit`
+
 #### Scenario: los hooks nuevos solo invalidan la lista
 
 - **GIVEN** cada uno de los tres hooks nuevos, con el componente ya desmontado

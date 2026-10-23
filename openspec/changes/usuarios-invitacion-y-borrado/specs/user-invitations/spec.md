@@ -355,6 +355,13 @@ un `caplog`, que instala su propio handler y deja pasar un cambio de nivel.
 - **THEN** ningún registro contiene el email ni su parte local
 - _Verificación pytest (unit):_ `test_invitation_logs_never_contain_the_email_on_the_real_root_logger` — a crear (mutante obligatorio: `str(exc)` en el log del adapter)
 
+#### Scenario: un fallo que no se pudo registrar tampoco filtra el email
+
+- **GIVEN** la configuración real de logging leída en el logger raíz, un fallo de SES y una base que rechaza el registro de ese fallo
+- **WHEN** se da de alta un usuario y se reenvía su invitación
+- **THEN** las respuestas no cambian (201 con `failed`; 200 con `failed`/`rejected`), cada intento emite una línea `invitation_failure_not_recorded` que nombra solo la clase de la excepción, y ningún registro contiene el email ni su parte local
+- _Verificación pytest (unit):_ `test_unrecorded_invitation_failure_logs_never_contain_the_email` (`test_invitation_logging_pii.py`) — agregado por la mutación final (7.4)
+
 #### Scenario: la línea de auditoría lleva solo ids y el resultado
 
 - **GIVEN** la configuración real de logging leída en el logger raíz
