@@ -619,3 +619,152 @@ describe("EditUserModal — default onAssignSubject (runtime harness, no injecte
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 });
+
+// ---------------------------------------------------------------------------
+// usuarios-invitacion-y-borrado (5.4) — acciones de acceso por estado
+// frontend-app-shell §el-modal-de-usuario-ofrece-invitacion-y-acceso-segun-el-estado
+// ---------------------------------------------------------------------------
+
+const DELETE_WARNING = "Si esta persona tiene cuenta de Google de Tekiio, igual va a poder ingresar.";
+const DEACTIVATE_LINE_1 = (email: string) =>
+  `Al desactivar al usuario ${email} éste perderá el acceso a la plataforma de forma inmediata.`;
+const DEACTIVATE_LINE_2 = "Sus datos se conservan. Podés reactivarlo cuando quieras.";
+
+/** Las acciones de ciclo de vida presentes, en orden de aparición esperado. */
+function lifecycleButtons() {
+  const names = ["Reenviar invitación", "Eliminar usuario", "Desactivar usuario", "Reactivar usuario"];
+  return names.filter((name) => screen.queryByRole("button", { name }) !== null);
+}
+
+describe("EditUserModal — acciones de acceso por estado", () => {
+  it("test_edit_user_modal_offers_lifecycle_actions_by_status", () => {
+    const pending = renderModal({
+      user: target({ status: "pending", subject: EMPTY_SUBJECT }),
+      invitationsEnabled: true,
+    });
+    expect(lifecycleButtons()).toEqual(["Reenviar invitación", "Eliminar usuario", "Desactivar usuario"]);
+    pending.unmount();
+
+    const active = renderModal({ user: target({ status: "active" }), invitationsEnabled: true });
+    expect(lifecycleButtons()).toEqual(["Desactivar usuario"]);
+    active.unmount();
+
+    renderModal({ user: target({ status: "inactive" }), invitationsEnabled: true });
+    expect(lifecycleButtons()).toEqual(["Reactivar usuario"]);
+  });
+
+  it("test_edit_user_modal_hides_deactivate_for_self_with_a_note", () => {
+    renderModal({ user: target({ status: "active" }), isSelf: true });
+
+    expect(screen.queryByRole("button", { name: "Desactivar usuario" })).not.toBeInTheDocument();
+    expect(screen.getByText("No podés desactivar tu propio usuario.")).toBeInTheDocument();
+    // Ocultar el botón no oculta el resto del modal: el tipo de usuario sigue ahí.
+    expect(screen.getByTestId("edit-user-modal-role-btn")).toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_delete_confirmation_warns_and_cancel_does_not_call", async () => {
+    const user = userEvent.setup();
+    const onDeleteUser = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+    renderModal({
+      user: target({ status: "pending", subject: EMPTY_SUBJECT }),
+      onDeleteUser,
+      onOpenChange,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Eliminar usuario" }));
+
+    // Elegir la acción NO llama: confirma dentro del mismo modal.
+    expect(onDeleteUser).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("sofia.ramirez@tekiio.com");
+    expect(dialog).toHaveTextContent(DELETE_WARNING);
+    // El formulario no convive con la confirmación.
+    expect(screen.queryByTestId("edit-user-modal-role-btn")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    expect(onDeleteUser).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByText(DELETE_WARNING)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Eliminar usuario" })).toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_delete_confirm_calls_once_and_closes", async () => {
+    const user = userEvent.setup();
+    const onDeleteUser = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+    renderModal({
+      user: target({ status: "pending", subject: EMPTY_SUBJECT }),
+      onDeleteUser,
+      onOpenChange,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Eliminar usuario" }));
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onDeleteUser).toHaveBeenCalledTimes(1);
+    expect(onDeleteUser).toHaveBeenCalledWith("user-1");
+  });
+
+  it("test_edit_user_modal_deactivate_confirmation_calls_once_with_deactivated_true", async () => {
+    const user = userEvent.setup();
+    const onSetDeactivation = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+    renderModal({ user: target({ status: "active" }), onSetDeactivation, onOpenChange });
+
+    await user.click(screen.getByRole("button", { name: "Desactivar usuario" }));
+
+    expect(onSetDeactivation).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(DEACTIVATE_LINE_1("sofia.ramirez@tekiio.com"));
+    expect(dialog).toHaveTextContent(DEACTIVATE_LINE_2);
+
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onSetDeactivation).toHaveBeenCalledTimes(1);
+    expect(onSetDeactivation).toHaveBeenCalledWith("user-1", true);
+  });
+
+  it("test_edit_user_modal_reactivate_calls_once_with_deactivated_false", async () => {
+    const user = userEvent.setup();
+    const onSetDeactivation = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+    renderModal({ user: target({ status: "inactive" }), onSetDeactivation, onOpenChange });
+
+    await user.click(screen.getByRole("button", { name: "Reactivar usuario" }));
+
+    expect(onSetDeactivation).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toHaveTextContent("sofia.ramirez@tekiio.com");
+
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onSetDeactivation).toHaveBeenCalledTimes(1);
+    expect(onSetDeactivation).toHaveBeenCalledWith("user-1", false);
+  });
+
+  it("test_edit_user_modal_rejected_deactivation_shows_the_copy_of_its_code_and_stays_open", async () => {
+    // Se decide por `problem.code`, no por el `detail` en inglés ni por el status.
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const onSetDeactivation = vi.fn().mockRejectedValue({
+      name: "ApiError",
+      status: 409,
+      detail: "Conflict.",
+      problem: { status: 409, code: "last_active_admin" },
+    });
+    renderModal({ user: target({ status: "active" }), onSetDeactivation, onOpenChange });
+
+    await user.click(screen.getByRole("button", { name: "Desactivar usuario" }));
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "No se puede desactivar: es el último administrador activo de la organización."
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
