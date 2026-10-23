@@ -57,6 +57,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
 
+from mobeats_kb.api.schemas.problem import ProblemDetail
+
 
 class UserSubjectOut(BaseModel):
     """El SUJETO de un usuario: Admin, o Area+Sub-area+Nivel, o nada todavia.
@@ -310,6 +312,20 @@ class SetAdminRoleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     is_admin: StrictBool
+
+
+class UserManagementProblem(ProblemDetail):
+    """The problem body of a ``UserManagementError`` (usuarios-invitacion-y-borrado D3).
+
+    ``allowed_domains`` and ``retry_after_seconds`` are RFC 7807 §3.2 EXTENSION
+    members, like those of ``DriveFolderAlreadyLinkedProblem``. Each belongs to
+    its own rows of the ``code`` table and is ABSENT, not null, everywhere else:
+    the handler excludes them by name.
+    """
+
+    type: str = "https://mobeats.io/problems/user-management"
+    allowed_domains: list[str] | None = None
+    retry_after_seconds: int | None = None
 
 
 class CreateUserResponse(BaseModel):

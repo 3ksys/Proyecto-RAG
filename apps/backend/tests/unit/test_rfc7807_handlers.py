@@ -184,6 +184,37 @@ def app(mock_auth: AsyncMock) -> FastAPI:
             raise DriveFolderAlreadyLinkedError(area_name="Ventas", sensitivity="confidencial")
         raise DriveFolderAlreadyLinkedError(area_name=None, sensitivity=None)
 
+    # A user-management rejection (usuarios-invitacion-y-borrado, D3). Raised
+    # uncaught, as the real /users routes leave it. EVERY extension value is
+    # passed for EVERY code, so a handler that decided the members by presence
+    # instead of by `code` would leak them onto the wrong rows of the table.
+    @test_app.get("/user-management-error/{code}")
+    async def user_management_error(code: str) -> None:  # type: ignore[return]
+        from mobeats_kb.application.services.user_management_errors import (
+            UserManagementError,
+            UserManagementErrorCode,
+        )
+
+        raise UserManagementError(
+            UserManagementErrorCode(code),
+            allowed_domains=("tekiio.com", "tekiio.com.ar"),
+            retry_after_seconds=50,
+        )
+
+    # The same rejection on a path that carries a user id, for an email the
+    # caller sent: neither may come back in any member.
+    @test_app.post("/users-fixture/{user_id}/invitation")
+    async def user_management_error_with_id(user_id: str) -> None:  # type: ignore[return]
+        from mobeats_kb.application.services.user_management_errors import (
+            UserManagementError,
+            UserManagementErrorCode,
+        )
+
+        del user_id
+        raise UserManagementError(
+            UserManagementErrorCode.EMAIL_DOMAIN_NOT_ALLOWED, allowed_domains=("tekiio.com",)
+        )
+
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
     test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     return test_app
@@ -680,6 +711,98 @@ def test_drive_folder_already_linked_error_without_a_place_omits_the_extension_m
     assert body["type"] == _DRIVE_FOLDER_ALREADY_LINKED_TYPE, body
     assert body["detail"] == _DRIVE_FOLDER_ALREADY_LINKED_DETAIL, body
     assert set(body) == {"type", "title", "status", "detail", "instance"}, body
+
+
+# ---------------------------------------------------------------------------
+# usuarios-invitacion-y-borrado, D3 — user-management rejections with a closed code
+# ---------------------------------------------------------------------------
+
+_USER_MANAGEMENT_TYPE = "https://mobeats.io/problems/user-management"
+_PROBLEM_CORE = {"type", "title", "status", "detail", "instance", "code"}
+
+#: The table of the spec, written out literally: a renamed wire value or a moved
+#: status MUST fail here instead of moving with the test. Third column: the
+#: extension members that row carries; every other one MUST be ABSENT.
+_USER_MANAGEMENT_CODES: list[tuple[str, int, set[str]]] = [
+    ("email_domain_not_allowed", 422, {"allowed_domains"}),
+    ("self_action_forbidden", 422, set()),
+    ("user_not_pending", 409, set()),
+    ("user_referenced", 409, set()),
+    ("last_active_admin", 409, set()),
+    ("invitations_disabled", 409, set()),
+    ("invitation_cooldown", 429, {"retry_after_seconds"}),
+    ("invitation_daily_limit", 429, {"retry_after_seconds"}),
+]
+
+
+@pytest.mark.parametrize(("code", "expected_status", "extensions"), _USER_MANAGEMENT_CODES)
+def test_user_management_error_maps_each_code_to_its_status_and_extensions(
+    client: TestClient, code: str, expected_status: int, extensions: set[str]
+) -> None:
+    """spec api-endpoints §los-errores-de-gestion-de-usuarios-llevan-un-code-cerrado,
+    Scenario: cada code tiene su status, su detail fijo y solo sus extensiones.
+
+    The route passes EVERY extension value for EVERY code: the members that
+    appear MUST be decided by ``code``, and the absent ones MUST be absent, not
+    ``null`` (an inapplicable member rendered as null still changes the shape).
+    Like its siblings, the registration carries ``# type: ignore[arg-type]``, so
+    this test is what pins it.
+    """
+    response = client.get(f"/user-management-error/{code}")
+    body = _assert_problem_json(response, expected_status)
+
+    assert body["type"] == _USER_MANAGEMENT_TYPE, body
+    assert body["status"] == expected_status, body
+    assert body["code"] == code, body
+    assert set(body) == _PROBLEM_CORE | extensions, body
+    assert isinstance(body["detail"], str) and body["detail"], body
+    assert body["detail"] not in {
+        "HTTP Error",
+        "Conflict.",
+        "Too many requests. Please retry later.",
+    }
+
+    if "allowed_domains" in extensions:
+        assert body["allowed_domains"] == ["tekiio.com", "tekiio.com.ar"], body
+    if "retry_after_seconds" in extensions:
+        assert body["retry_after_seconds"] == 50, body
+        assert response.headers.get("retry-after") == "50", response.headers
+    else:
+        assert "retry-after" not in response.headers, response.headers
+
+
+def test_user_management_error_details_are_fixed_and_distinct_per_code(
+    client: TestClient,
+) -> None:
+    """One fixed English ``detail`` per ``code``: the same code always answers the
+    same text, and no two codes share one (the frontend reads ``code``; the
+    ``detail`` is for API clients that do not)."""
+    details = {
+        code: client.get(f"/user-management-error/{code}").json()["detail"]
+        for code, _status, _ext in _USER_MANAGEMENT_CODES
+    }
+    assert len(set(details.values())) == len(details), details
+    again = client.get("/user-management-error/user_not_pending").json()["detail"]
+    assert again == details["user_not_pending"]
+
+
+def test_user_management_error_detail_never_contains_ids_or_emails(client: TestClient) -> None:
+    """spec api-endpoints §Scenario: el detail no filtra ids ni emails.
+
+    The rejection answers a request whose path carries a user id and whose body
+    carries ``x@gmail.com``. Neither may come back in ANY member — ``instance``
+    included, which is why the handler reports the route TEMPLATE there and not
+    the concrete path.
+    """
+    user_id = "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+    response = client.post(f"/users-fixture/{user_id}/invitation", json={"email": "x@gmail.com"})
+    body = _assert_problem_json(response, 422)
+
+    assert body["code"] == "email_domain_not_allowed", body
+    assert "x@gmail.com" not in response.text, body
+    assert "gmail" not in response.text, body
+    assert user_id not in response.text, body
+    assert body["instance"] == "/users-fixture/{user_id}/invitation", body
 
 
 # ---------------------------------------------------------------------------
