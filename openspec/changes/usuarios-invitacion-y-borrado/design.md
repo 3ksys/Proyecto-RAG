@@ -362,7 +362,8 @@ nuevas se cubren con el inventario destructivo, RBAC y 4R.
   dos rutas exigen `crear_editar_desactivar_usuarios`, o sea, un Admin; (2) queda auditado por id: el
   borrado en `user_lifecycle_changed` (`action=deleted`) y cada envío —también el del alta— en
   `invitation_sent` (`via=post_users` o `resend`), con `actor_id` y `target_id`, así que el abuso
-  es atribuible (el alta en sí no tiene línea propia, pero sin envío no hay abuso que atribuir); (3) mitigarlo exigiría un historial de envíos **por dirección** que sobreviva al
+  es atribuible (el alta de un Miembro no tiene línea propia —la de un Admin sí, `admin_role_changed`
+  con `via=post_users`—, pero sin envío no hay abuso que atribuir); (3) mitigarlo exigiría un historial de envíos **por dirección** que sobreviva al
   borrado de la fila, y eso es guardar emails fuera de `users`, justo lo que D4 y la regla de logs
   sin emails evitan.
 
