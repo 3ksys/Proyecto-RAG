@@ -868,6 +868,62 @@ async def test_resend_with_four_recent_sends_drops_the_one_outside_the_window(
     assert row is not None and row.recent_sends == (*recent, _NOW), row
 
 
+async def test_resend_at_exactly_60_seconds_after_the_last_send_is_allowed(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: el segundo reenvío en menos de un minuto es 429
+    (su borde: a los 60 s exactos ya se permite)."""
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    sixty_seconds_ago = _NOW - timedelta(seconds=60)
+    pending = await _add_user(
+        owner_url,
+        org,
+        status="pending",
+        last_sent_at=sixty_seconds_ago,
+        recent_sends=(sixty_seconds_ago,),
+    )
+    client = make_client(org, admin, mailer=FakeInvitationMailer())
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    row = await _read_invitation(owner_url, pending)
+    assert row is not None and row.recent_sends == (sixty_seconds_ago, _NOW), row
+
+
+async def test_resend_at_59_seconds_after_the_last_send_returns_429_cooldown(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: el segundo reenvío en menos de un minuto es 429
+    (su borde: a los 59 s todavía se rechaza, esperando 1 s)."""
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    fifty_nine_seconds_ago = _NOW - timedelta(seconds=59)
+    pending = await _add_user(
+        owner_url,
+        org,
+        status="pending",
+        last_sent_at=fifty_nine_seconds_ago,
+        recent_sends=(fifty_nine_seconds_ago,),
+    )
+    before = await _read_invitation(owner_url, pending)
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 429, f"Expected 429, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("code") == "invitation_cooldown", resp.json()
+    assert resp.json().get("retry_after_seconds") == 1, resp.json()
+    assert mailer.sent_messages == []
+    assert await _read_invitation(owner_url, pending) == before, "a refused claim writes nothing"
+
+
 async def _wait_until_another_app_backend_waits_on_a_lock(
     owner_url: str, *, not_pid: int, timeout_s: float = 15.0
 ) -> str | None:

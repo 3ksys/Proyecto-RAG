@@ -318,6 +318,7 @@ flag prendido cuenta como 1 de 5. Un reclamo rechazado MUST responder **429** co
 - **WHEN** se reenvía otra vez
 - **THEN** 429 `invitation_cooldown`, `retry_after_seconds` = 50 y header `Retry-After: 50`, sin envío
 - _Verificación pytest (integración):_ `test_second_resend_within_60_seconds_returns_429_cooldown` — a crear
+- _Verificación pytest (integración, bordes del SQL del reclamo):_ `test_resend_at_exactly_60_seconds_after_the_last_send_is_allowed`, `test_resend_at_59_seconds_after_the_last_send_returns_429_cooldown` (mutantes: `<=`→`<`, `60`→`59`/`61`)
 
 #### Scenario: el sexto envío en 24 h es 429, contando el alta y los fallidos
 
