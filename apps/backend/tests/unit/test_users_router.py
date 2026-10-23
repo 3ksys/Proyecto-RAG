@@ -807,6 +807,102 @@ def test_post_users_duplicate_email_returns_409_not_500() -> None:
 
 
 # ---------------------------------------------------------------------------
+# POST /users — the email must belong to a Workspace domain (usuarios-invitacion-y-borrado D6)
+# ---------------------------------------------------------------------------
+
+
+def _with_workspace_domains(raw: str) -> None:
+    """Override ``get_settings`` with ``google_workspace_hd=raw`` (the comma list the
+    operator writes); every consumer reads the FILTERED ``google_workspace_hds``."""
+    from mobeats_kb.api.settings import get_settings
+
+    settings = get_settings().model_copy(update={"google_workspace_hd": raw})
+    app.dependency_overrides[get_settings] = lambda: settings
+
+
+def test_post_users_rejects_an_email_outside_the_workspace_domains_with_sorted_domains() -> None:
+    """spec api-endpoints §Scenario: un email fuera de los dominios del Workspace es 422
+    con los dominios ordenados.
+
+    The check runs BEFORE the database: the sessionmaker fails if opened, so a
+    rejection that wrote (or even read) anything would be a 500 here.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        _with_workspace_domains("tekiio.com.ar, tekiio.com")
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_member_body(email="persona@gmail.com"), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        body = resp.json()
+        assert body["code"] == "email_domain_not_allowed", body
+        assert body["allowed_domains"] == ["tekiio.com", "tekiio.com.ar"], body
+        assert "persona@gmail.com" not in resp.text
+        must_not_open.assert_not_called()
+    finally:
+        _cleanup()
+
+
+def test_post_users_accepts_any_domain_when_the_workspace_domains_are_empty() -> None:
+    """spec api-endpoints §Scenario: sin dominios configurados no hay restricción.
+
+    ``google_workspace_hd`` of only separators filters to an EMPTY tuple — the
+    Keycloak-local state — and MUST restrict nothing, exactly like the login.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        _with_workspace_domains(" , ")
+        # Sin sujeto: solo el pre-check de email (vacio) y el INSERT.
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(
+                email="persona@cualquiera.org", area_id=None, subarea_id=None, level_id=None
+            ),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+        assert any("INSERT INTO users" in sql for sql in spy.statements)
+    finally:
+        _cleanup()
+
+
+def test_post_users_accepts_an_email_of_a_workspace_domain_in_any_case() -> None:
+    """Control for the rejection above: the SAME override, an allowed domain written
+    in another case, reaches the INSERT. Without it the 422 test would also pass
+    against a handler that rejected every email."""
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        _with_workspace_domains("tekiio.com.ar,tekiio.com")
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(
+                email="Persona@TEKIIO.com.AR", area_id=None, subarea_id=None, level_id=None
+            ),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
 # PATCH /users/{user_id} — asignar sujeto a una fila que YA existe
 #
 # POR QUE ESTE ENDPOINT ES LO QUE DESBLOQUEA LA PANTALLA DE USUARIOS

@@ -90,9 +90,15 @@ from mobeats_kb.api.schemas.users import (
     UserManagementItem,
     UserSubjectOut,
 )
+from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.application.services.admin_role_audit import (
     log_admin_role_change,
     revocation_floor,
+)
+from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
+from mobeats_kb.application.services.user_management_errors import (
+    UserManagementError,
+    UserManagementErrorCode,
 )
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
@@ -521,8 +527,9 @@ async def list_users(
             "description": (
                 "Invalid body: blank name/email, an administrator carrying an "
                 "area/subarea/level, an incomplete (area, level) pair, a subarea "
-                "without that pair, or a level/subarea that does not belong to "
-                "the declared area"
+                "without that pair, a level/subarea that does not belong to "
+                "the declared area, or an email outside the Workspace domains "
+                "(code email_domain_not_allowed, with allowed_domains)"
             ),
         },
     },
@@ -531,6 +538,7 @@ async def create_user(
     body: CreateUserRequest,
     claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    settings: Settings = Depends(get_settings),
 ) -> CreateUserResponse:
     """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin.
 
@@ -561,7 +569,21 @@ async def create_user(
     del email porque era el unico dato que el cuerpo traia; ahora que el alta
     pide los dos nombres, seguir usando el email seria saludar a la gente con su
     usuario de correo teniendo el nombre a la vista.
+
+    EL DOMINIO VA ANTES DE ABRIR LA SESION (usuarios-invitacion-y-borrado D6)
+    -------------------------------------------------------------------------
+    Un email fuera de ``google_workspace_hds`` es una fila con la que esa
+    persona nunca va a poder entrar. Y va ANTES del chequeo de duplicado: si
+    corriera despues, un email fuera de dominio que ya tiene fila responderia
+    409 y uno que no la tiene 422 -- un oraculo de existencia. Antes, los dos
+    reciben el mismo 422. La regla no toca filas existentes.
     """
+    if not allowed_email_domain(body.email, settings.google_workspace_hds):
+        raise UserManagementError(
+            UserManagementErrorCode.EMAIL_DOMAIN_NOT_ALLOWED,
+            allowed_domains=sorted_domains(settings.google_workspace_hds),
+        )
+
     display_name = f"{body.first_name.strip()} {body.last_name.strip()}"
     user_id = str(uuid.uuid4())
     subject = UserSubjectOut(is_admin=True)
