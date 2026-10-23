@@ -174,6 +174,13 @@ al buscador ni al orden de la columna Estado, que siguen usando solo la etiqueta
 - **THEN** se ven "Invitación no enviada", "Invitación enviada el 05/10", nada, y nada para el `active`
 - _Verificación vitest:_ `test_user_table_row_shows_the_invitation_state_under_the_status_pill_only_for_pending` (`UserTableRow.test.tsx`) — a crear
 
+#### Scenario: la fecha de envío es la local de quien mira
+
+- **GIVEN** un `pending` con `last_sent_at` en `2026-10-06T01:00:00Z`, otro en `2026-10-05T20:00:00Z` y otro en `2026-11-01T01:00:00Z`
+- **WHEN** se arma la línea en las zonas `UTC`, `America/Argentina/Buenos_Aires` y `Asia/Tokyo`
+- **THEN** la fecha es la del calendario LOCAL: en Buenos Aires "05/10", "05/10" y "31/10"; en Tokio "06/10", "06/10" y "01/11"; en UTC "06/10", "05/10" y "01/11" (review RELIABILITY-003)
+- _Verificación vitest:_ `test_invitation_line_uses_the_viewer_local_date` (`tests/unit/lib/users/invitationLine.test.ts`; cada caso fija `process.env.TZ` y afirma su offset antes de aseverar; mutantes: `getDate`→`getUTCDate`, `getMonth`→`getUTCMonth`)
+
 #### Scenario: buscar el texto de la invitación no filtra filas
 
 - **GIVEN** un `pending` con "Invitación no enviada"
