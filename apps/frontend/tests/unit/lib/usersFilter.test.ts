@@ -21,6 +21,7 @@ import {
   userStatusFilterOptions,
 } from "@/lib/users/usersFilter";
 import type { UserStatusFilterValue } from "@/lib/users/usersFilter";
+import { invitationLineText } from "@/lib/users/invitationLine";
 import { getUserStatusConfig } from "@/components/molecules/UserStatusPill";
 import type { UserLabelResolvers } from "@/lib/users/usersSort";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
@@ -57,6 +58,7 @@ function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
     email: "sofia.ramirez@tekiio.com",
     status: "active",
     subject: EMPTY_SUBJECT,
+    invitation: null,
     ...overrides,
   };
 }
@@ -237,5 +239,41 @@ describe("userStatusFilterOptions", () => {
       { value: "pending", label: "Pendiente" },
       { value: "inactive", label: "Inactivo" },
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// usuarios-invitacion-y-borrado (5.6) — la línea de invitación es informativa
+// frontend-app-shell §la-fila-de-un-pending-muestra-el-estado-de-su-invitacion
+// ---------------------------------------------------------------------------
+
+describe("filterUsersBySearch — la línea de invitación no se busca", () => {
+  it("test_filter_users_by_search_ignores_the_invitation_line", () => {
+    const failed = buildUser({
+      id: "pedro",
+      display_name: "Pedro Paz",
+      email: "pedro.paz@tekiio.com",
+      status: "pending",
+      invitation: { last_sent_at: "2026-10-05T12:00:00Z", sends_last_24h: 1, last_error: "rejected" },
+    });
+    const sent = buildUser({
+      id: "rosa",
+      display_name: "Rosa Ruiz",
+      email: "rosa.ruiz@tekiio.com",
+      status: "pending",
+      invitation: { last_sent_at: "2026-10-05T12:00:00Z", sends_last_24h: 1, last_error: null },
+    });
+    const users = [failed, sent];
+
+    // Control anti-vacuidad: esas filas SÍ muestran la línea que se busca.
+    expect(invitationLineText(failed)).toBe("Invitación no enviada");
+    expect(invitationLineText(sent)).toBe("Invitación enviada el 05/10");
+
+    expect(filterUsersBySearch(users, "no enviada", LABELS)).toEqual([]);
+    expect(filterUsersBySearch(users, "Invitación", LABELS)).toEqual([]);
+    expect(filterUsersBySearch(users, "05/10", LABELS)).toEqual([]);
+    // Y las filas siguen encontrándose por lo que el buscador sí lee.
+    expect(filterUsersBySearch(users, "Pendiente", LABELS)).toEqual(users);
+    expect(filterUsersBySearch(users, "pedro.paz", LABELS)).toEqual([failed]);
   });
 });

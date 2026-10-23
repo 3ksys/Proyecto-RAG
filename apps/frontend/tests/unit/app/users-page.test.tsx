@@ -26,21 +26,34 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn() }));
+vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn(), useInvitationsEnabled: vi.fn() }));
 vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
 vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
 vi.mock("@/lib/api/useAssignUserSubject", () => ({ useAssignUserSubject: vi.fn() }));
 vi.mock("@/lib/api/useSetAdminRole", () => ({ useSetAdminRole: vi.fn() }));
+vi.mock("@/lib/api/useDeleteUser", () => ({ useDeleteUser: vi.fn() }));
+vi.mock("@/lib/api/useSetUserDeactivation", () => ({ useSetUserDeactivation: vi.fn() }));
+vi.mock("@/lib/api/useResendInvitation", () => ({ useResendInvitation: vi.fn() }));
+// Sólo `apiClient`: el test de eliminación corre el hook REAL contra él.
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/client")>()),
+  apiClient: vi.fn(),
+}));
 
 import UsersPage from "@/app/(app)/users/page";
-import { useUsers } from "@/lib/api/useUsers";
+import { useUsers, useInvitationsEnabled } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
 import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
+import { useDeleteUser } from "@/lib/api/useDeleteUser";
+import { useSetUserDeactivation } from "@/lib/api/useSetUserDeactivation";
+import { useResendInvitation } from "@/lib/api/useResendInvitation";
+import { apiClient } from "@/lib/api/client";
 import { authStore } from "@/stores/authStore";
 import type { Area, Claims, UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
@@ -73,6 +86,10 @@ const mockUseCreateUser = vi.mocked(useCreateUser);
 const mockUseAreas = vi.mocked(useAreas);
 const mockUseAssignUserSubject = vi.mocked(useAssignUserSubject);
 const mockUseSetAdminRole = vi.mocked(useSetAdminRole);
+const mockUseInvitationsEnabled = vi.mocked(useInvitationsEnabled);
+const mockUseDeleteUser = vi.mocked(useDeleteUser);
+const mockUseSetUserDeactivation = vi.mocked(useSetUserDeactivation);
+const mockUseResendInvitation = vi.mocked(useResendInvitation);
 
 /** El catalogo REAL de `GET /areas` — nunca derivado de la lista de usuarios. */
 const AREAS: Area[] = [
@@ -96,6 +113,7 @@ function buildUsers(): UserRecord[] {
       email: "sofia.ramirez@tekiio.com",
       subject: ADMIN_SUBJECT,
       status: "active",
+      invitation: null,
     },
     {
       id: "user-2",
@@ -103,6 +121,7 @@ function buildUsers(): UserRecord[] {
       email: "martin.gomez@tekiio.com",
       subject: memberSubject("a-tech", "Tecnología"),
       status: "active",
+      invitation: null,
     },
     {
       id: "user-3",
@@ -110,6 +129,7 @@ function buildUsers(): UserRecord[] {
       email: "lucia.fernandez@tekiio.com",
       subject: memberSubject("a-mkt", "Marketing"),
       status: "inactive",
+      invitation: null,
     },
     {
       // Sin sujeto: el estado NORMAL de un alta self-service, y el que la
@@ -119,6 +139,7 @@ function buildUsers(): UserRecord[] {
       email: "camila.sosa@tekiio.com",
       subject: EMPTY_SUBJECT,
       status: "pending",
+      invitation: { last_sent_at: null, sends_last_24h: 0, last_error: null },
     },
   ];
 }
@@ -133,6 +154,10 @@ function setupMocks(overrides?: {
   areasErrorStatus?: number;
   assignSubjectMutate?: ReturnType<typeof vi.fn>;
   setAdminRoleMutate?: ReturnType<typeof vi.fn>;
+  invitationsEnabled?: boolean;
+  deleteUserMutate?: ReturnType<typeof vi.fn>;
+  deactivationMutate?: ReturnType<typeof vi.fn>;
+  resendMutate?: ReturnType<typeof vi.fn>;
 }) {
   mockUseUsers.mockReturnValue({
     data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
@@ -163,6 +188,23 @@ function setupMocks(overrides?: {
     mutateAsync: overrides?.setAdminRoleMutate ?? vi.fn().mockResolvedValue(undefined),
     isPending: false,
   } as unknown as ReturnType<typeof useSetAdminRole>);
+
+  mockUseInvitationsEnabled.mockReturnValue(overrides?.invitationsEnabled ?? false);
+
+  mockUseDeleteUser.mockReturnValue({
+    mutateAsync: overrides?.deleteUserMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useDeleteUser>);
+
+  mockUseSetUserDeactivation.mockReturnValue({
+    mutateAsync: overrides?.deactivationMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useSetUserDeactivation>);
+
+  mockUseResendInvitation.mockReturnValue({
+    mutateAsync: overrides?.resendMutate ?? vi.fn().mockResolvedValue({ status: "sent", error: null }),
+    isPending: false,
+  } as unknown as ReturnType<typeof useResendInvitation>);
 }
 
 const BASE_CLAIMS: Claims = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
@@ -443,6 +485,68 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
   });
+
+  it("test_users_page_new_user_modal_shows_the_invitation_status_the_creation_reports", async () => {
+    // usuarios-invitacion-y-borrado (5.3): la página pasa al modal el
+    // `invitation.status` de la respuesta de `POST /users`.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue({
+      id: "u-new",
+      email: "nuevo@tekiio.com",
+      display_name: "Nuevo Usuario",
+      status: "pending",
+      subject: EMPTY_SUBJECT,
+      invitation: { status: "sent" },
+    });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByTestId("new-user-modal-success")).toHaveTextContent(
+      "Usuario creado. Le enviamos una invitación a nuevo@tekiio.com."
+    );
+  });
+
+  it("test_users_page_new_user_modal_relays_the_domain_rejection_by_its_code", async () => {
+    // Un 422 con `code` conocido NO se aplana a la copia genérica por status:
+    // la página lo relaya y el modal lo explica con los dominios del backend.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({
+      status: 422,
+      problem: { status: 422, code: "email_domain_not_allowed", allowed_domains: ["tekiio.com"] },
+    });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Solo se pueden dar de alta mails de tekiio.com."
+    );
+  });
+
+  it("test_users_page_new_user_modal_timeout_says_the_user_may_exist_and_never_invites_a_retry", async () => {
+    // Review RESILIENCE-001: un corte por tiempo NO dice que el usuario no se
+    // creó. "Intentá de nuevo" invitaría a un segundo alta del mismo email.
+    const user = userEvent.setup();
+    const mutateAsync = vi
+      .fn()
+      .mockRejectedValue({ name: "ApiTimeoutError", timeout: true, timeoutMs: 20_000 });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "La creación tardó demasiado. Puede que el usuario se haya creado igual: revisá la lista antes de volver a intentarlo."
+    );
+    expect(alert).not.toHaveTextContent(/intentá de nuevo/i);
+  });
 });
 
 describe("UsersPage — el catálogo de Áreas puede no estar disponible", () => {
@@ -558,6 +662,103 @@ describe("UsersPage — Asignar acceso wired to PATCH /users/{id} (PR3b unidad 5
   });
 });
 
+describe("UsersPage — ciclo de vida e invitación (usuarios-invitacion-y-borrado)", () => {
+  it("test_users_page_delete_closes_the_modal_without_refetching_the_deleted_id", async () => {
+    // El hook REAL contra `apiClient`: lo que se verifica es el cable, no un mock
+    // del hook. Tras el 204 el modal se cierra, `["users"]` se invalida (refetch
+    // de la LISTA) y ninguna petición nombra el id borrado.
+    const actual = await vi.importActual<typeof import("@/lib/api/useDeleteUser")>(
+      "@/lib/api/useDeleteUser"
+    );
+    mockUseDeleteUser.mockImplementation(actual.useDeleteUser);
+    vi.mocked(apiClient).mockResolvedValue(undefined);
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <UsersPage />
+      </QueryClientProvider>
+    );
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Camila Sosa" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Eliminar usuario" })
+    );
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(apiClient).toHaveBeenCalledTimes(1);
+    expect(apiClient).toHaveBeenCalledWith("/users/user-4", { method: "DELETE" });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["users"] });
+    // Ninguna otra acción tocó el id borrado.
+    expect(mockUseAssignUserSubject.mock.results[0]?.value.mutateAsync).not.toHaveBeenCalled();
+    expect(mockUseSetAdminRole.mock.results[0]?.value.mutateAsync).not.toHaveBeenCalled();
+    expect(mockUseSetUserDeactivation.mock.results[0]?.value.mutateAsync).not.toHaveBeenCalled();
+    expect(mockUseResendInvitation.mock.results[0]?.value.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("test_users_page_wires_deactivation_through_use_set_user_deactivation", async () => {
+    const user = userEvent.setup();
+    const deactivationMutate = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ deactivationMutate });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Desactivar usuario" })
+    );
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(deactivationMutate).toHaveBeenCalledTimes(1);
+    expect(deactivationMutate).toHaveBeenCalledWith({ userId: "user-2", deactivated: true });
+  });
+
+  it("test_users_page_offers_resend_only_with_invitations_enabled_and_shows_its_result", async () => {
+    // Apagado (el estado embarcado): el modal del `pending` no ofrece reenviar.
+    const user = userEvent.setup();
+    const first = render(<UsersPage />);
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Camila Sosa" }));
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("button", { name: "Reenviar invitación" })
+    ).not.toBeInTheDocument();
+    first.unmount();
+
+    // Encendido: reenviar llama al hook y muestra el `status` de la respuesta.
+    const resendMutate = vi.fn().mockResolvedValue({ status: "failed", error: "throttled" });
+    setupMocks({ invitationsEnabled: true, resendMutate });
+    render(<UsersPage />);
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Camila Sosa" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Reenviar invitación" })
+    );
+
+    expect(await screen.findByText("No pudimos enviar la invitación.")).toBeInTheDocument();
+    expect(resendMutate).toHaveBeenCalledWith({ userId: "user-4" });
+  });
+
+  it("test_users_page_resend_timeout_says_the_invitation_may_have_left_and_never_invites_a_retry", async () => {
+    // Review RESILIENCE-001: el mail pudo haber salido aunque la respuesta no llegó.
+    const user = userEvent.setup();
+    const resendMutate = vi
+      .fn()
+      .mockRejectedValue({ name: "ApiTimeoutError", timeout: true, timeoutMs: 20_000 });
+    setupMocks({ invitationsEnabled: true, resendMutate });
+    render(<UsersPage />);
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Camila Sosa" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Reenviar invitación" })
+    );
+
+    const copy = await screen.findByText(
+      "El reenvío tardó demasiado. Puede que la invitación se haya enviado igual: revisá el detalle del usuario antes de reintentar."
+    );
+    expect(copy).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).queryByText(/intentá de nuevo/i)).toBeNull();
+  });
+});
+
 describe("UsersPage — Tipo de usuario wired to PUT /users/{id}/admin", () => {
   async function openAndConfirmRemoveAdminOnSofia(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole("button", { name: "Asignar acceso a Sofía Ramírez" }));
@@ -655,6 +856,7 @@ describe("UsersPage — buscador general y orden por columna (P-10)", () => {
       email: `persona${i + 1}@tekiio.com`,
       subject: EMPTY_SUBJECT,
       status: "active" as const,
+      invitation: null,
     }));
   }
 

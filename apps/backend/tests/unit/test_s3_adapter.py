@@ -130,6 +130,11 @@ def test_boto_not_imported_outside_adapter() -> None:
         # las tres de arriba --hablar con AWS desde un adapter-- y no una
         # excepcion al principio: boto3 sigue sin poder entrar al nucleo.
         _SRC_ROOT / "infrastructure" / "adapters" / "drive",
+        # email (usuarios-invitacion-y-borrado, D7): `SesInvitationMailer` envia
+        # la invitacion por `sesv2` con aioboto3 y traduce las excepciones de
+        # botocore a un codigo cerrado del puerto. Misma clase de uso: hablar con
+        # AWS desde un adapter.
+        _SRC_ROOT / "infrastructure" / "adapters" / "email",
     )
 
     violations: list[str] = []

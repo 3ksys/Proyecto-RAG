@@ -75,6 +75,28 @@ variable "bedrock_model_arns" {
   default     = []
 }
 
+# --- SES: envío de invitaciones (usuarios-invitacion-y-borrado, D8) -------------
+# Las tres nacen VACÍAS y así se embarcan: sin identidad no existe ningún permiso de
+# SES en el rol del backend. Se completan siguiendo
+# docs/setup/invitaciones-ses-runbook.md, ANTES de prender el flag del chart.
+variable "ses_identity_arn" {
+  description = "ARN de la identidad SES verificada (dominio o casilla) desde la que se envían las invitaciones. Vacío → la política del backend no tiene ningún statement de SES."
+  type        = string
+  default     = ""
+}
+
+variable "ses_configuration_set_arn" {
+  description = "ARN del configuration set de SES que usa el envío. Vacío → el statement cubre solo la identidad (el backend no manda ConfigurationSetName)."
+  type        = string
+  default     = ""
+}
+
+variable "ses_from_address" {
+  description = "Remitente exacto de las invitaciones (debe coincidir con INVITATION_SENDER del chart). Condiciona el permiso con ses:FromAddress; obligatorio si ses_identity_arn no está vacío."
+  type        = string
+  default     = ""
+}
+
 variable "tags" {
   type    = map(string)
   default = {}

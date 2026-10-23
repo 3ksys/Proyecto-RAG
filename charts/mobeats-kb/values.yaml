@@ -379,6 +379,18 @@ appConfig:
   storageBucketRaw: "mobeats-kb-raw"
   storageRegion: "us-east-1"
   frontendOrigin: "http://localhost:3000"
+  # --- Invitaciones por mail (usuarios-invitacion-y-borrado, D8) -------------
+  # Se embarcan APAGADAS: con `invitationEmailEnabled: false` el backend usa el
+  # mailer deshabilitado y ningún camino envía. El template NO lleva `default` en el
+  # flag (SCOPED-001), así que ESTE es el default real. Prenderlo exige además el
+  # permiso SES del rol (variables ses_* de Terraform) y `frontendOrigin` https; el
+  # backend no arranca con el flag prendido y el remitente o la región vacíos.
+  # Runbook: docs/setup/invitaciones-ses-runbook.md.
+  invitationEmailEnabled: false
+  invitationSender: ""
+  invitationSenderName: ""
+  sesRegion: ""
+  sesConfigurationSet: ""
   bedrockRegion: "us-east-1"
   bedrockModelId: "anthropic.claude-3-5-sonnet-20241022-v2:0"
   bedrockEmbeddingModel: "cohere.embed-multilingual-v3"

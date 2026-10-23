@@ -997,11 +997,49 @@ export interface UserManagementRow {
   display_name: string;
   status: string;
   subject: UserSubject;
+  /** Estado de la invitación por mail: `null` salvo para un usuario `pending`. */
+  invitation: InvitationState | null;
+}
+
+/**
+ * El código CERRADO de un envío de invitación fallido. Mirrors
+ * `InvitationErrorCode` (`ports/invitation_mailer_port.py`).
+ */
+export type InvitationErrorCode = "timeout" | "rejected" | "throttled" | "unavailable" | "unexpected";
+
+/**
+ * Estado de la invitación de un `pending`. Mirrors `InvitationState`
+ * (`api/schemas/users.py`). `last_sent_at` es ISO-8601; `last_error` es el
+ * código del ÚLTIMO envío si falló (`null` si salió o si nunca se envió).
+ */
+export interface InvitationState {
+  last_sent_at: string | null;
+  sends_last_24h: number;
+  last_error: InvitationErrorCode | null;
 }
 
 export interface ListUsersResponse {
   users: UserManagementRow[];
+  /** El flag EFECTIVO de envío: con `false`, "Reenviar invitación" no existe. */
+  invitations_enabled: boolean;
 }
+
+/**
+ * Los `code` cerrados de los rechazos de gestión de usuarios (problem+json).
+ * Mirrors `UserManagementErrorCode`
+ * (`application/services/user_management_errors.py`). La UI decide la copia
+ * por este valor, nunca por el `status` ni por el `detail`
+ * (`lib/users/userActionErrors.ts`).
+ */
+export type UserActionErrorCode =
+  | "email_domain_not_allowed"
+  | "self_action_forbidden"
+  | "user_not_pending"
+  | "user_referenced"
+  | "last_active_admin"
+  | "invitations_disabled"
+  | "invitation_cooldown"
+  | "invitation_daily_limit";
 
 /**
  * Body for `POST /users`. Mirrors `CreateUserRequest` + `SubjectAssignmentMixin`.
@@ -1047,6 +1085,33 @@ export interface CreateUserResponse {
   display_name: string;
   status: string;
   subject: UserSubject;
+  invitation: CreateUserInvitation;
+}
+
+/** Qué pasó con la invitación del alta. `disabled` = el envío está apagado. */
+export type InvitationSendStatus = "sent" | "failed" | "disabled";
+
+/** Mirrors `CreateUserInvitation` (`api/schemas/users.py`). */
+export interface CreateUserInvitation {
+  status: InvitationSendStatus;
+}
+
+/**
+ * Response for `POST /users/{user_id}/invitation` (sin cuerpo). Mirrors
+ * `ResendInvitationResponse`: `error` está siempre presente, `null` si `sent`.
+ */
+export interface ResendInvitationResponse {
+  status: "sent" | "failed";
+  error: InvitationErrorCode | null;
+}
+
+/**
+ * Body for `PUT /users/{user_id}/deactivation`. Mirrors `DeactivationRequest`:
+ * booleano estricto y obligatorio, `extra="forbid"`. La respuesta 200 es una
+ * `UserManagementRow`.
+ */
+export interface DeactivationRequest {
+  deactivated: boolean;
 }
 
 /**

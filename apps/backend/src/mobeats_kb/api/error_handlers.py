@@ -31,6 +31,9 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 | ``DriveFolderAlreadyLinkedError`` on ``PUT  | 409  | n/a             | RFC 7807 problem |
 |   .../folders/{sensitivity}/link``           |      |                 | +`type` +ext.    |
 |   (vincular-carpeta-mensaje-de-duplicado)    |      |                 |  members         |
+| ``UserManagementError`` on the ``/users``    | 409/ | n/a             | RFC 7807 problem |
+|   routes (usuarios-invitacion-y-borrado, D3) | 422/ |                 | +`type` +`code`  |
+|                                              | 429  |                 | +ext. members    |
 | ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
@@ -62,6 +65,7 @@ from mobeats_kb.api.schemas.sources import (
     DuplicateSourceNameProblem,
     StaleOverwriteConflictProblem,
 )
+from mobeats_kb.api.schemas.users import UserManagementProblem
 from mobeats_kb.api.sse import StreamingDisabledError
 from mobeats_kb.application.services.area_deletion import AreaInUseError
 from mobeats_kb.application.services.drive_folder_link import DriveFolderAlreadyLinkedError
@@ -74,6 +78,10 @@ from mobeats_kb.application.services.rbac import ScopeRevokedError
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
     StaleOverwriteConflictError,
+)
+from mobeats_kb.application.services.user_management_errors import (
+    UserManagementError,
+    UserManagementErrorCode,
 )
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
@@ -680,6 +688,116 @@ async def _drive_folder_already_linked_error_handler(
 
 
 # ---------------------------------------------------------------------------
+# 409/422/429 — user-management rejections (usuarios-invitacion-y-borrado, D3)
+# ---------------------------------------------------------------------------
+
+#: Status, title and FIXED English detail per closed ``code``. The detail never
+#: carries an id or an email: the user-facing copy is built by the frontend from
+#: ``code`` (and ``allowed_domains``), so this text is for API clients only.
+_USER_MANAGEMENT_RESPONSES: dict[UserManagementErrorCode, tuple[int, str, str]] = {
+    UserManagementErrorCode.EMAIL_DOMAIN_NOT_ALLOWED: (
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        "Unprocessable Entity",
+        "The email domain is not one of the workspace domains.",
+    ),
+    UserManagementErrorCode.SELF_ACTION_FORBIDDEN: (
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        "Unprocessable Entity",
+        "This action cannot target the caller's own user.",
+    ),
+    UserManagementErrorCode.USER_NOT_PENDING: (
+        status.HTTP_409_CONFLICT,
+        "Conflict",
+        "The user is not pending.",
+    ),
+    UserManagementErrorCode.USER_REFERENCED: (
+        status.HTTP_409_CONFLICT,
+        "Conflict",
+        "The user is referenced by other data and cannot be deleted.",
+    ),
+    UserManagementErrorCode.LAST_ACTIVE_ADMIN: (
+        status.HTTP_409_CONFLICT,
+        "Conflict",
+        "The organization would be left without an active administrator.",
+    ),
+    UserManagementErrorCode.INVITATIONS_DISABLED: (
+        status.HTTP_409_CONFLICT,
+        "Conflict",
+        "Invitation emails are disabled.",
+    ),
+    UserManagementErrorCode.INVITATION_COOLDOWN: (
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too Many Requests",
+        "An invitation was sent less than a minute ago.",
+    ),
+    UserManagementErrorCode.INVITATION_DAILY_LIMIT: (
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "Too Many Requests",
+        "The invitation limit for the last 24 hours was reached.",
+    ),
+}
+
+#: Which extension member each code carries; every other one is ABSENT.
+_USER_MANAGEMENT_EXTENSIONS: dict[UserManagementErrorCode, frozenset[str]] = {
+    UserManagementErrorCode.EMAIL_DOMAIN_NOT_ALLOWED: frozenset({"allowed_domains"}),
+    UserManagementErrorCode.INVITATION_COOLDOWN: frozenset({"retry_after_seconds"}),
+    UserManagementErrorCode.INVITATION_DAILY_LIMIT: frozenset({"retry_after_seconds"}),
+}
+_USER_MANAGEMENT_EXTENSION_NAMES = frozenset({"allowed_domains", "retry_after_seconds"})
+
+
+async def _user_management_error_handler(
+    request: Request, exc: UserManagementError
+) -> JSONResponse:
+    """409/422/429 for a ``UserManagementError`` on the ``/users`` routes.
+
+    A DEDICATED handler, not ``HTTPException``: ``_http_exception_handler`` masks
+    every 4xx ``detail`` and forces ``type="about:blank"``, so the client could
+    not tell a duplicate from a last-Admin refusal (design C3). Same reasoning
+    as ``_area_in_use_error_handler``.
+
+    The extension members are decided BY ``code`` and excluded by name when they
+    do not apply: absent, never null. A 429 also carries ``Retry-After`` with
+    the same value as ``retry_after_seconds``.
+
+    ``instance`` is the ROUTE TEMPLATE (``/users/{user_id}``), not the concrete
+    path: the spec forbids the id in ANY member, and the concrete path of these
+    routes is exactly where the id lives. The log carries the template and the
+    code, never an id or an email.
+    """
+    status_code, title, detail = _USER_MANAGEMENT_RESPONSES[exc.code]
+    route = request.scope.get("route")
+    instance = str(getattr(route, "path", "")) or None
+    logger.info("user management rejected on %s: code=%s", instance, exc.code.value)
+
+    extensions = _USER_MANAGEMENT_EXTENSIONS.get(exc.code, frozenset())
+    problem = UserManagementProblem(
+        title=title,
+        status=status_code,
+        detail=detail,
+        instance=instance,
+        code=exc.code.value,
+        allowed_domains=list(exc.allowed_domains) if "allowed_domains" in extensions else None,
+        retry_after_seconds=(
+            exc.retry_after_seconds if "retry_after_seconds" in extensions else None
+        ),
+    )
+    headers = (
+        {"Retry-After": str(exc.retry_after_seconds)}
+        if "retry_after_seconds" in extensions and exc.retry_after_seconds is not None
+        else None
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content=problem.model_dump(
+            mode="json", exclude=set(_USER_MANAGEMENT_EXTENSION_NAMES - extensions)
+        ),
+        media_type=_PROBLEM_MEDIA_TYPE,
+        headers=headers,
+    )
+
+
+# ---------------------------------------------------------------------------
 # 503 — upstream AI service failures (LLM generation / embedding)
 # ---------------------------------------------------------------------------
 
@@ -759,7 +877,9 @@ def register_exception_handlers(app: FastAPI) -> None:
        registered BEFORE the catch-all for the same MRO reason.
     10. ``DriveFolderAlreadyLinkedError`` → 409 with its own ``type`` and the place
        where the folder is already linked (vincular-carpeta-mensaje-de-duplicado).
-    11. ``Exception`` catch-all → 500 (generic, no stack trace to client)
+    11. ``UserManagementError`` → 409/422/429 with the user-management ``type``,
+       the closed ``code`` and its extension members (usuarios-invitacion-y-borrado).
+    12. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(IdentityResolutionError, _identity_resolution_error_handler)  # type: ignore[arg-type]
@@ -805,6 +925,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(
         DriveFolderAlreadyLinkedError,
         _drive_folder_already_linked_error_handler,  # type: ignore[arg-type]
+    )
+    # 409/422/429 for a user-management rejection with a closed `code`
+    # (usuarios-invitacion-y-borrado, D3). Unverified by mypy; pinned by
+    # `test_user_management_error_maps_each_code_to_its_status_and_extensions`
+    # (tests/unit/test_rfc7807_handlers.py).
+    app.add_exception_handler(
+        UserManagementError,
+        _user_management_error_handler,  # type: ignore[arg-type]
     )
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.

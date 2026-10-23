@@ -18,14 +18,13 @@
  * exactly what "Asignar acceso" (`EditUserModal`, `AssignSubjectTarget` below)
  * needs — `UsersPage` now mounts it, backed by `useAssignUserSubject`.
  *
- * `DeactivateUserTarget` (the "Desactivar usuario" modal) stays mock-only:
- * re-verified by re-reading `api/routers/users.py` — of its four routes (GET
- * /users, POST /users, PATCH /users/{user_id}, GET /users/directory), none
- * deactivates a user. `DeactivateUserModal` therefore stays UNWIRED (same
- * mock `onDeactivateUser` no-op default it always had) — wiring it would mean
- * fabricating a backend endpoint that does not exist, which is out of scope
- * for a frontend task and exactly the "mock next to real, indistinguishable"
- * failure mode this file's own history already warns about.
+ * usuarios-invitacion-y-borrado (D9/D10): "Desactivar usuario" ya tiene endpoint
+ * (`PUT /users/{user_id}/deactivation`), y con él "Eliminar usuario" (`DELETE
+ * /users/{user_id}`) y "Reenviar invitación" (`POST /users/{user_id}/invitation`).
+ * Los tres viven DENTRO de "Asignar acceso" (`EditUserModal`), en su vista de
+ * confirmación: el modal separado de desactivación (ledger D.6), que nunca se
+ * montó porque no había endpoint, se retiró en vez de montarse anidado, y con él
+ * su tipo de objetivo. Su frase de Figma sobrevive en `EditUserModal`.
  *
  * `UserStatus` stays here (not `types/api.ts`): es vocabulario de UI —el literal
  * display-only—, no la forma de un body.
@@ -38,7 +37,7 @@
  */
 
 import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
-import type { UserSubject } from "@/types/api";
+import type { InvitationState, UserSubject } from "@/types/api";
 
 /**
  * "status usuario backoffice" (ledger D.2, frame 943:23536) — three variants
@@ -87,6 +86,13 @@ export interface UserRecord {
   email: string;
   subject: UserSubject;
   status: UserStatus;
+  /**
+   * El estado de la invitación TAL CUAL viene del cable (`null` salvo para un
+   * `pending`). La línea que lo resume bajo el `UserStatusPill` la compone
+   * `invitationLineText` (`lib/users/invitationLine.ts`) en un solo lugar, y NO
+   * entra al buscador ni al orden: es informativa.
+   */
+  invitation: InvitationState | null;
 }
 
 /**
@@ -146,10 +152,3 @@ export interface AssignSubjectTarget {
   status: UserStatus;
   subject: UserSubject;
 }
-
-/**
- * Target user for the "Desactivar usuario" modal (ledger D.6, frame 943:23591). Only
- * `id` (the mock deactivate call's argument) and `email` (interpolated into the
- * confirmation copy, "Al desactivar al usuario {email} ...") are needed.
- */
-export type DeactivateUserTarget = Pick<UserRecord, "id" | "email">;

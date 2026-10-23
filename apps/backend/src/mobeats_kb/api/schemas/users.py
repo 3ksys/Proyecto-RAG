@@ -55,7 +55,12 @@ la fila sin un segundo request.
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
+
+from mobeats_kb.api.schemas.problem import ProblemDetail
 
 
 class UserSubjectOut(BaseModel):
@@ -83,12 +88,31 @@ class UserSubjectOut(BaseModel):
     level_alias: str | None = None
 
 
+class InvitationState(BaseModel):
+    """The invitation state of a ``pending`` user (usuarios-invitacion-y-borrado D4/D9).
+
+    ``sends_last_24h`` is COUNTED when answering, with the app clock, over the
+    stored send list: the list keeps sends older than 24 h until the next claim
+    prunes it, so its length is not the count. ``last_error`` is a code of the
+    closed set, never SES text.
+    """
+
+    last_sent_at: datetime | None
+    sends_last_24h: int
+    last_error: str | None
+
+
 class UserManagementItem(BaseModel):
     """One row of the ``GET /users`` admin listing.
 
     Deliberately NO ``idp_subject`` field: privacy-barred on this model even
     though the caller is an administrator. And deliberately NO ``role``: el enum
     se retiro y el sujeto lo reemplaza (ver el docstring del modulo).
+
+    ``invitation`` is an object for a ``pending`` user and ``null`` for any other
+    status (spec api-endpoints §get-users-gestion-de-org-admin). Every route that
+    answers this model fills it from the same columns, so "the same shape as
+    ``GET /users``" holds for the mutation responses too.
     """
 
     id: str
@@ -96,10 +120,15 @@ class UserManagementItem(BaseModel):
     display_name: str
     status: str
     subject: UserSubjectOut
+    invitation: InvitationState | None
 
 
 class ListUsersResponse(BaseModel):
+    """``invitations_enabled`` is the EFFECTIVE flag (the composed mailer's
+    ``enabled``): the UI offers "Reenviar invitación" only when the backend sends."""
+
     users: list[UserManagementItem]
+    invitations_enabled: bool
 
 
 class SubjectAssignmentMixin(BaseModel):
@@ -312,6 +341,48 @@ class SetAdminRoleRequest(BaseModel):
     is_admin: StrictBool
 
 
+class DeactivationRequest(BaseModel):
+    """Body for ``PUT /users/{user_id}/deactivation`` (usuarios-invitacion-y-borrado D5).
+
+    Same mould as ``SetAdminRoleRequest``, and for the same three reasons:
+
+    - REQUIRED, no default: with a default, ``{}`` would silently pick a state
+      — for this route, cutting somebody's access or giving it back.
+    - ``StrictBool``: plain ``bool`` coerces ``"true"`` and ``1``.
+    - ``extra="forbid"``: a ``status`` sent along is a 422, never dropped while
+      the client believes it chose the resulting state. The resulting state is
+      NOT the client's to choose: a never-logged-in user returns to ``pending``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    deactivated: StrictBool
+
+
+class UserManagementProblem(ProblemDetail):
+    """The problem body of a ``UserManagementError`` (usuarios-invitacion-y-borrado D3).
+
+    ``allowed_domains`` and ``retry_after_seconds`` are RFC 7807 §3.2 EXTENSION
+    members, like those of ``DriveFolderAlreadyLinkedProblem``. Each belongs to
+    its own rows of the ``code`` table and is ABSENT, not null, everywhere else:
+    the handler excludes them by name.
+    """
+
+    type: str = "https://mobeats.io/problems/user-management"
+    allowed_domains: list[str] | None = None
+    retry_after_seconds: int | None = None
+
+
+class CreateUserInvitation(BaseModel):
+    """What happened to the signup's invitation (spec user-invitations D7).
+
+    ``disabled``: sending is off, nothing was attempted. ``sent``/``failed``: the
+    send was attempted after the commit. It never changes the 201.
+    """
+
+    status: Literal["sent", "failed", "disabled"]
+
+
 class CreateUserResponse(BaseModel):
     """Response for ``POST /users`` — the freshly created ``pending`` row.
 
@@ -328,6 +399,18 @@ class CreateUserResponse(BaseModel):
     display_name: str
     status: str
     subject: UserSubjectOut
+    invitation: CreateUserInvitation
+
+
+class ResendInvitationResponse(BaseModel):
+    """Response for ``POST /users/{user_id}/invitation`` (spec user-invitations).
+
+    Only the outcome and, when it failed, a code of the CLOSED set: never the SES
+    message or raw response, which can contain the address.
+    """
+
+    status: Literal["sent", "failed"]
+    error: Literal["timeout", "rejected", "throttled", "unavailable", "unexpected"] | None
 
 
 class UserDirectoryItem(BaseModel):

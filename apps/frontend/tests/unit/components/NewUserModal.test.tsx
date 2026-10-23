@@ -496,6 +496,75 @@ describe("NewUserModal — U-02a (UAT-54779): el alta no promete un mail", () =>
     expect(screen.queryByTestId("new-user-modal-success")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toHaveValue("");
   });
+
+  it("test_new_user_modal_success_text_follows_the_invitation_status", async () => {
+    // usuarios-invitacion-y-borrado (5.3): el texto de éxito depende de lo que
+    // la creación informa. Sólo `sent` afirma que se envió una invitación; los
+    // tres muestran la URL seleccionable, "Copiar link" y "Listo".
+    const origin = window.location.origin;
+    const expected = {
+      disabled: `Usuario creado. Todavía no enviamos invitaciones por mail: avisale que ingrese con su cuenta de Google en ${origin}.`,
+      sent: "Usuario creado. Le enviamos una invitación a ana.perez@tekiio.com.",
+      failed: `Usuario creado, pero no pudimos enviar la invitación. Podés reenviarla desde el detalle del usuario o pasarle este link: ${origin}`,
+    } as const;
+
+    for (const status of ["disabled", "sent", "failed"] as const) {
+      const user = userEvent.setup();
+      const onOpenChange = vi.fn();
+      const { unmount } = renderModal({
+        onOpenChange,
+        onCreateUser: vi.fn().mockResolvedValue(status),
+      });
+
+      await fillIdentity(user);
+      await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+      const notice = await screen.findByTestId("new-user-modal-success");
+      expect(notice.textContent, status).toBe(expected[status]);
+      if (status === "sent") {
+        expect(notice).toHaveTextContent(/Le enviamos una invitación/);
+      } else {
+        expect(notice, status).not.toHaveTextContent(/Le enviamos|enviamos una invitación a/i);
+      }
+      expect(screen.getByTestId("new-user-modal-app-link"), status).toHaveTextContent(origin);
+      expect(screen.getByRole("button", { name: "Copiar link" }), status).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Listo" }), status).toBeInTheDocument();
+      expect(onOpenChange, status).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+
+  it("test_new_user_modal_shows_the_domain_rejection_built_from_allowed_domains", async () => {
+    // El 422 `email_domain_not_allowed` se muestra EN EL FORMULARIO, con los
+    // dominios armados desde `allowed_domains` (dos → "a o b"). Se decide por
+    // `problem.code`, leído estructuralmente: el rechazo no es un `Error`.
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const onCreateUser = vi.fn().mockRejectedValue({
+      name: "ApiError",
+      status: 422,
+      detail: "Email domain not allowed.",
+      problem: {
+        status: 422,
+        code: "email_domain_not_allowed",
+        allowed_domains: ["tekiio.com", "tekiio.com.ar"],
+      },
+    });
+    renderModal({ onOpenChange, onCreateUser });
+
+    await user.type(screen.getByLabelText("Nombre"), "Persona");
+    await user.type(screen.getByLabelText("Apellido"), "Externa");
+    await user.type(screen.getByLabelText("Email"), "persona@gmail.com");
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Solo se pueden dar de alta mails de tekiio.com o tekiio.com.ar."
+    );
+    // Sigue en el formulario, con lo tipeado, y sin estado de éxito.
+    expect(screen.getByLabelText("Email")).toHaveValue("persona@gmail.com");
+    expect(screen.queryByTestId("new-user-modal-success")).not.toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
 });
 
 describe("NewUserModal — error state", () => {

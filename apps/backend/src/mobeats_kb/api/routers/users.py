@@ -1,10 +1,13 @@
-"""Router for the five ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
+"""Router for the ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
 
-    GET   /users                  — admin management listing (require_org)
-    POST  /users                  — create a pending user with its subject (require_org)
-    PATCH /users/{user_id}        — assign/clear the subject of an existing row (require_org)
-    PUT   /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
-    GET   /users/directory        — recipient picker (authenticated only, R10)
+    GET    /users                  — admin management listing (require_org)
+    POST   /users                  — create a pending user with its subject (require_org)
+    PATCH  /users/{user_id}        — assign/clear the subject of an existing row (require_org)
+    PUT    /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
+    DELETE /users/{user_id}        — delete a PENDING user only (require_org)
+    PUT    /users/{user_id}/deactivation — deactivate / reactivate (require_org)
+    POST   /users/{user_id}/invitation — resend a pending user's invitation (require_org)
+    GET    /users/directory        — recipient picker (authenticated only, R10)
 
 ``PUT /users/{user_id}/admin`` NO USA ``require_org``, Y TAMPOCO ES UN DESCUIDO
 ------------------------------------------------------------------------------
@@ -57,48 +60,71 @@ authorizes them; nesting under a project would be a category error (design
 HEXAGONAL BOUNDARY: this module is in ``api/`` — the composition root — so it
 MAY talk directly to the database via the shared sessionmaker + set_tenant_guc,
 same pattern as ``api/routers/projects.py`` and ``api/routers/conversations.py``.
-There is no dedicated port/adapter for ``users`` yet — the handlers below are
-the first and only writers/readers of that table outside ``identity_adapter.py``
-and the CLI scripts, and the queries are simple enough (no scope-resolution
-logic) that a bespoke repository would be one extra layer with a single caller
-each. (This used to say ``users``/``role_grants``: PR2b dropped that table, and
-this module no longer touches it at all.)
+There is no dedicated port/adapter for ``users`` yet — the handlers below, and
+``api/user_invitations.py`` (the invitation claim and its error record, shared by
+``POST /users`` and the resend), are the only writers/readers of that table
+outside ``identity_adapter.py`` and the CLI scripts, and the queries are simple
+enough (no scope-resolution logic) that a bespoke repository would be one extra
+layer with a single caller each. (This used to say ``users``/``role_grants``: PR2b
+dropped that table, and this module no longer touches it at all.)
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
+from mobeats_kb.api.dependencies import get_invitation_mailer
 from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.middleware.auth import get_current_access_profile, get_current_claims
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.users import (
     AssignUserSubjectRequest,
+    CreateUserInvitation,
     CreateUserRequest,
     CreateUserResponse,
+    DeactivationRequest,
+    InvitationState,
     ListUsersDirectoryResponse,
     ListUsersResponse,
+    ResendInvitationResponse,
     SetAdminRoleRequest,
     UserDirectoryItem,
     UserManagementItem,
+    UserManagementProblem,
     UserSubjectOut,
+)
+from mobeats_kb.api.settings import Settings, get_settings
+from mobeats_kb.api.user_invitations import (
+    ClaimedInvitation,
+    actor_display_name,
+    claim_resend,
+    send_claimed_invitation,
 )
 from mobeats_kb.application.services.admin_role_audit import (
     log_admin_role_change,
     revocation_floor,
+)
+from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
+from mobeats_kb.application.services.invitation_throttle import invitation_now, sends_in_window
+from mobeats_kb.application.services.user_lifecycle_audit import log_user_lifecycle_change
+from mobeats_kb.application.services.user_management_errors import (
+    UserManagementError,
+    UserManagementErrorCode,
 )
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.identity_port import AccessProfile
+from mobeats_kb.ports.invitation_mailer_port import InvitationMailerPort
 
 router = APIRouter()
 
@@ -130,7 +156,8 @@ _LIST_USERS_SQL = text(
            u.level_id, lv.level_number, lv.alias AS level_alias,
            u.subarea_id, sa.name AS subarea_name,
            COALESCE(lv.area_id, sa.area_id) AS area_id,
-           ar.name                          AS area_name
+           ar.name                          AS area_name,
+           u.invitation_last_sent_at, u.invitation_recent_sends, u.invitation_last_error
       FROM users u
       LEFT JOIN area_levels lv ON lv.id = u.level_id
       LEFT JOIN subareas    sa ON sa.id = u.subarea_id
@@ -177,11 +204,16 @@ _SUBJECT_COHERENCE_SQL = text(
      WHERE lv.id = :level_id
     """
 )
+# The signup CLAIMS its invitation in the same INSERT when sending is on (D4):
+# `:claimed_at` and `:recent_sends = [claimed_at]`, so the first send counts as 1 of
+# 5 and starts the 60 s cooldown whatever its result. With sending off both are
+# empty: NULL and `{}`, the column defaults.
 _INSERT_USER_SQL = text(
     "INSERT INTO users (id, org_id, email, display_name, status, "
-    "is_admin, level_id, subarea_id) "
+    "is_admin, level_id, subarea_id, invitation_last_sent_at, invitation_recent_sends) "
     "VALUES (:id, :org_id, :email, :display_name, 'pending', "
-    ":is_admin, :level_id, :subarea_id)"
+    ":is_admin, :level_id, :subarea_id, CAST(:claimed_at AS timestamptz), "
+    "CAST(:recent_sends AS timestamptz[]))"
 )
 # PR2b: SALIO `_INSERT_ORG_GRANT_SQL`.
 #
@@ -217,7 +249,8 @@ _INSERT_USER_SQL = text(
 # que use una variante sin lock. Sin riesgo de deadlock: el PATCH bloquea UNA
 # sola fila de `users` y no espera ninguna otra.
 _SELECT_USER_SQL = text(
-    "SELECT id, email, display_name, status, is_admin FROM users WHERE id = :id FOR UPDATE"
+    "SELECT id, email, display_name, status, is_admin, invitation_last_sent_at, "
+    "invitation_recent_sends, invitation_last_error FROM users WHERE id = :id FOR UPDATE"
 )
 # La escritura nombra EXACTAMENTE las dos columnas del sujeto de Miembro.
 #
@@ -267,7 +300,8 @@ _SELECT_USER_FOR_UPDATE_SQL = text(
            u.level_id, lv.level_number, lv.alias AS level_alias,
            u.subarea_id, sa.name AS subarea_name,
            COALESCE(lv.area_id, sa.area_id) AS area_id,
-           ar.name                          AS area_name
+           ar.name                          AS area_name,
+           u.invitation_last_sent_at, u.invitation_recent_sends, u.invitation_last_error
       FROM users u
       LEFT JOIN area_levels lv ON lv.id = u.level_id
       LEFT JOIN subareas    sa ON sa.id = u.subarea_id
@@ -335,6 +369,7 @@ async def apply_admin_role_change(
         display_name=str(target.display_name),
         status=str(target.status),
         subject=_subject_of(target),
+        invitation=_invitation_state_of(target, status=str(target.status), now=invitation_now()),
     )
     if before_is_admin == make_admin:
         # No-op idempotente: ni escritura, ni piso, ni log.
@@ -361,6 +396,194 @@ async def apply_admin_role_change(
         before_is_admin=before_is_admin,
         before_level_id=before_level_id,
         before_subarea_id=before_subarea_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# DELETE /users/{user_id} — cancelar la invitacion de un `pending`
+# (usuarios-invitacion-y-borrado D2/D5)
+# ---------------------------------------------------------------------------
+#
+# DOS GUARDAS SOBRE EL MISMO HECHO, Y NINGUNA SOBRA. El `SELECT ... FOR UPDATE`
+# bloquea la fila ANTES de decidir: si el primer login la retiene, el DELETE
+# espera, re-lee un `active` y da 409. El `DELETE ... WHERE status = 'pending'`
+# es la segunda: aunque alguien quitara el lock, un `active` no se borra nunca.
+# Quitar una sola puede ser indistinguible desde afuera; quitar las dos borra
+# usuarios activos (mutantes M5-M7).
+#
+# Solo `status`: el chequeo de estado no necesita mas, y la respuesta es 204.
+_SELECT_USER_STATUS_FOR_UPDATE_SQL = text("SELECT status FROM users WHERE id = :id FOR UPDATE")
+_DELETE_PENDING_USER_SQL = text("DELETE FROM users WHERE id = :id AND status = 'pending'")
+#: SQLSTATE de una FK que impide el borrado (`foreign_key_violation`).
+_FOREIGN_KEY_VIOLATION = "23503"
+
+
+@dataclass(frozen=True)
+class LifecycleOutcome:
+    """What a lifecycle core returns: the statuses for the audit line, and the row.
+
+    ``after_status`` is ``"absent"`` after a delete, which answers 204.
+    """
+
+    target_id: str
+    before_status: str
+    after_status: str
+    changed: bool
+
+
+@dataclass(frozen=True)
+class DeactivationOutcome(LifecycleOutcome):
+    """A ``LifecycleOutcome`` plus the row, in the listing shape the route answers."""
+
+    row: UserManagementItem
+
+
+def _forbid_self_action(*, target_id: str, actor_id: str) -> None:
+    """422 ``self_action_forbidden`` if the target is the caller. FIRST check, before SQL.
+
+    Nobody deletes, deactivates or reactivates themselves: the first two would
+    lock the caller out mid-request, and reactivating oneself is meaningless.
+    """
+    if target_id.lower() == actor_id.lower():
+        raise UserManagementError(UserManagementErrorCode.SELF_ACTION_FORBIDDEN)
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    orig = exc.orig
+    state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return None if state is None else str(state)
+
+
+async def delete_pending_user(
+    conn: AsyncConnection, *, target_id: str, actor_id: str
+) -> LifecycleOutcome:
+    """El nucleo transaccional del borrado de un ``pending``. NO hace commit.
+
+    Mismo molde que ``apply_admin_role_change``: el llamador abre la transaccion
+    y pone el GUC; esta funcion verifica, bloquea y borra. Sin commit adentro
+    para que el handler audite DESPUES de confirmar, y para que el test de la
+    carrera pueda dejar la transaccion abierta con el lock tomado.
+
+    Orden: self (422) -> existe (404) -> estado (409). Un ``pending`` nunca
+    inicio sesion, asi que no tiene datos propios; si igual una FK lo
+    referencia, es 409 ``user_referenced`` -- nunca 500 ni cascada.
+    """
+    _forbid_self_action(target_id=target_id, actor_id=actor_id)
+    target = (await conn.execute(_SELECT_USER_STATUS_FOR_UPDATE_SQL, {"id": target_id})).first()
+    if target is None:
+        # Inexistente o de otra organizacion (RLS): el mismo 404, sin `code`.
+        raise HTTPException(404, detail="No such user.")
+    if str(target.status) != "pending":
+        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+    try:
+        deleted = await conn.execute(_DELETE_PENDING_USER_SQL, {"id": target_id})
+    except IntegrityError as exc:
+        if _sqlstate(exc) == _FOREIGN_KEY_VIOLATION:
+            raise UserManagementError(UserManagementErrorCode.USER_REFERENCED) from exc
+        raise
+    if deleted.rowcount != 1:
+        # Inalcanzable mientras el lock de arriba exista: es la segunda guarda.
+        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+    return LifecycleOutcome(
+        target_id=target_id, before_status="pending", after_status="absent", changed=True
+    )
+
+
+# ---------------------------------------------------------------------------
+# PUT /users/{user_id}/deactivation — desactivar y reactivar (D2/D5)
+# ---------------------------------------------------------------------------
+#
+# DESACTIVAR sube el piso con `revocation_floor()` (reloj de la app, segundo
+# siguiente) y NUNCA con `now()` de la base: el `iat` lo pone el proceso, y el
+# piso de `PUT /users/{id}/admin` es el mismo (design C1). `status = 'inactive'`
+# ya corta el proximo request por si solo; el piso es lo que mantiene muerto un
+# token viejo DESPUES de reactivar. `GREATEST`, igual que el logout
+# (`api/routers/auth.py`): un pod con el reloj atrasado NO puede BAJAR un piso que
+# otro escritor ya subio (`GREATEST` ignora NULL, asi que un piso nulo queda en
+# `:floor`).
+_DEACTIVATE_USER_SQL = text(
+    "UPDATE users SET status = 'inactive', "
+    "tokens_valid_from = GREATEST(tokens_valid_from, :floor) WHERE id = :id "
+    "RETURNING status"
+)
+# REACTIVAR vuelve a `pending` a quien nunca inicio sesion: `active` sin
+# `idp_subject` viola `users_active_requires_idp_subject` (un 500), y ademas es
+# la verdad -- nunca entro. Su primer login lo activa por el camino de siempre.
+# `tokens_valid_from` NO se nombra: el piso nunca baja.
+_REACTIVATE_USER_SQL = text(
+    "UPDATE users SET status = CASE WHEN idp_subject IS NULL THEN 'pending' ELSE 'active' END "
+    "WHERE id = :id RETURNING status"
+)
+
+
+async def apply_deactivation_change(
+    conn: AsyncConnection, *, target_id: str, actor_id: str, deactivate: bool
+) -> DeactivationOutcome:
+    """El nucleo transaccional de desactivar/reactivar. NO hace commit.
+
+    ORDEN DE LOCKS: el conjunto de Admins activos PRIMERO y el objetivo DESPUES,
+    el mismo orden que ``apply_admin_role_change``. Con el orden inverso, una
+    desactivacion y un cambio de rol sobre el mismo usuario se bloquean en
+    cruz (deadlock): uno tendria el objetivo esperando el conjunto, el otro el
+    conjunto esperando el objetivo.
+
+    Orden de verificaciones: self (422) -> existe (404) -> no-op (200 sin
+    escritura, sin piso, sin auditoria) -> ultimo Admin activo (409). La guarda
+    solo aplica a desactivar a un Admin ``active``: un ``pending`` no cuenta
+    como Admin activo (igual que en el cambio de rol).
+    """
+    _forbid_self_action(target_id=target_id, actor_id=actor_id)
+    active_admin_ids = [str(row.id) for row in (await conn.execute(_LOCK_ACTIVE_ADMINS_SQL)).all()]
+    target = (await conn.execute(_SELECT_USER_FOR_UPDATE_SQL, {"id": target_id})).first()
+    if target is None:
+        raise HTTPException(404, detail="No such user.")
+
+    now = invitation_now()
+    current = UserManagementItem(
+        id=str(target.id),
+        email=str(target.email),
+        display_name=str(target.display_name),
+        status=str(target.status),
+        subject=_subject_of(target),
+        invitation=_invitation_state_of(target, status=str(target.status), now=now),
+    )
+    before_status = current.status
+    if (before_status == "inactive") == deactivate:
+        # Ya en el estado pedido: ni escritura, ni piso, ni log.
+        return DeactivationOutcome(
+            target_id=current.id,
+            before_status=before_status,
+            after_status=before_status,
+            changed=False,
+            row=current,
+        )
+
+    if deactivate:
+        if bool(target.is_admin) and before_status == "active":
+            others = [admin_id for admin_id in active_admin_ids if admin_id != current.id]
+            if not others:
+                raise UserManagementError(UserManagementErrorCode.LAST_ACTIVE_ADMIN)
+        after_status = (
+            await conn.execute(
+                _DEACTIVATE_USER_SQL, {"id": current.id, "floor": revocation_floor()}
+            )
+        ).scalar_one()
+    else:
+        after_status = (await conn.execute(_REACTIVATE_USER_SQL, {"id": current.id})).scalar_one()
+
+    return DeactivationOutcome(
+        target_id=current.id,
+        before_status=before_status,
+        after_status=str(after_status),
+        changed=True,
+        row=current.model_copy(
+            update={
+                "status": str(after_status),
+                # A reactivated never-logged-in user is `pending` again: its stored
+                # invitation state is back in force. Any other result has none.
+                "invitation": _invitation_state_of(target, status=str(after_status), now=now),
+            }
+        ),
     )
 
 
@@ -451,6 +674,23 @@ def _subject_of(row: Row[Any]) -> UserSubjectOut:
     )
 
 
+def _invitation_state_of(row: Row[Any], *, status: str, now: datetime) -> InvitationState | None:
+    """The ``invitation`` of a listing row: an object for ``pending``, else ``None``.
+
+    ``status`` is passed and not read from ``row`` because a lifecycle change
+    answers the status AFTER its write, which the locked row does not show yet.
+    ``sends_last_24h`` counts at ``now`` (app clock): the stored list keeps sends
+    older than 24 h until the next claim prunes it.
+    """
+    if status != "pending":
+        return None
+    return InvitationState(
+        last_sent_at=row.invitation_last_sent_at,
+        sends_last_24h=sends_in_window(now, row.invitation_recent_sends or ()),
+        last_error=_as_str(row.invitation_last_error),
+    )
+
+
 def _as_str(value: object) -> str | None:
     """``str(uuid)`` sin convertir ``None`` en el literal ``"None"``.
 
@@ -472,6 +712,7 @@ def _as_str(value: object) -> str | None:
 async def list_users(
     claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    mailer: InvitationMailerPort = Depends(get_invitation_mailer),
 ) -> ListUsersResponse:
     """spec api-endpoints §get-users-gestion-de-org-admin.
 
@@ -494,6 +735,9 @@ async def list_users(
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         user_rows = (await conn.execute(_LIST_USERS_SQL)).all()
 
+    # ONE instant for the whole listing: two rows counted at different instants
+    # could disagree about the same boundary.
+    now = invitation_now()
     items = [
         UserManagementItem(
             id=str(row.id),
@@ -501,10 +745,11 @@ async def list_users(
             display_name=str(row.display_name),
             status=str(row.status),
             subject=_subject_of(row),
+            invitation=_invitation_state_of(row, status=str(row.status), now=now),
         )
         for row in user_rows
     ]
-    return ListUsersResponse(users=items)
+    return ListUsersResponse(users=items, invitations_enabled=mailer.enabled)
 
 
 @router.post(
@@ -521,8 +766,9 @@ async def list_users(
             "description": (
                 "Invalid body: blank name/email, an administrator carrying an "
                 "area/subarea/level, an incomplete (area, level) pair, a subarea "
-                "without that pair, or a level/subarea that does not belong to "
-                "the declared area"
+                "without that pair, a level/subarea that does not belong to "
+                "the declared area, or an email outside the Workspace domains "
+                "(code email_domain_not_allowed, with allowed_domains)"
             ),
         },
     },
@@ -531,6 +777,8 @@ async def create_user(
     body: CreateUserRequest,
     claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    settings: Settings = Depends(get_settings),
+    mailer: InvitationMailerPort = Depends(get_invitation_mailer),
 ) -> CreateUserResponse:
     """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin.
 
@@ -561,10 +809,34 @@ async def create_user(
     del email porque era el unico dato que el cuerpo traia; ahora que el alta
     pide los dos nombres, seguir usando el email seria saludar a la gente con su
     usuario de correo teniendo el nombre a la vista.
+
+    EL DOMINIO VA ANTES DE ABRIR LA SESION (usuarios-invitacion-y-borrado D6)
+    -------------------------------------------------------------------------
+    Un email fuera de ``google_workspace_hds`` es una fila con la que esa
+    persona nunca va a poder entrar. Y va ANTES del chequeo de duplicado: si
+    corriera despues, un email fuera de dominio que ya tiene fila responderia
+    409 y uno que no la tiene 422 -- un oraculo de existencia. Antes, los dos
+    reciben el mismo 422. La regla no toca filas existentes.
+
+    LA INVITACION SALE DESPUES DEL COMMIT Y NUNCA CAMBIA EL 201 (D7)
+    -----------------------------------------------------------------
+    Con el envio prendido, el ``INSERT`` reclama (cuenta como 1 de 5); despues
+    del commit se envia y un fallo se registra en una transaccion corta
+    (``api/user_invitations.py``). La respuesta lleva
+    ``invitation.status`` en ``sent``/``failed``/``disabled``: el usuario ya
+    existe, asi que ningun resultado del envio lo convierte en error.
     """
+    if not allowed_email_domain(body.email, settings.google_workspace_hds):
+        raise UserManagementError(
+            UserManagementErrorCode.EMAIL_DOMAIN_NOT_ALLOWED,
+            allowed_domains=sorted_domains(settings.google_workspace_hds),
+        )
+
     display_name = f"{body.first_name.strip()} {body.last_name.strip()}"
     user_id = str(uuid.uuid4())
     subject = UserSubjectOut(is_admin=True)
+    claimed_at = invitation_now() if mailer.enabled else None
+    inviter_name = ""
     try:
         async with sm() as session, session.begin():
             conn = await session.connection()
@@ -592,6 +864,9 @@ async def create_user(
             if existing is not None:
                 raise HTTPException(409, detail=_DUPLICATE_EMAIL_DETAIL)
 
+            if claimed_at is not None:
+                inviter_name = await actor_display_name(conn, claims.sub)
+
             await conn.execute(
                 _INSERT_USER_SQL,
                 {
@@ -602,6 +877,8 @@ async def create_user(
                     "is_admin": body.is_admin,
                     "level_id": body.level_id,
                     "subarea_id": body.subarea_id,
+                    "claimed_at": claimed_at,
+                    "recent_sends": [] if claimed_at is None else [claimed_at],
                 },
             )
     except IntegrityError as exc:
@@ -625,12 +902,32 @@ async def create_user(
             via="post_users",
         )
 
+    invitation_status: Literal["sent", "failed", "disabled"] = "disabled"
+    if claimed_at is not None:
+        # The transaction committed: the row exists for anyone who looks.
+        outcome = await send_claimed_invitation(
+            mailer=mailer,
+            sm=sm,
+            claims=claims,
+            claim=ClaimedInvitation(
+                user_id=user_id,
+                email=body.email,
+                recipient_name=display_name,
+                claimed_at=claimed_at,
+            ),
+            inviter_name=inviter_name,
+            app_url=settings.frontend_origin,
+            via="post_users",
+        )
+        invitation_status = outcome.status
+
     return CreateUserResponse(
         id=user_id,
         email=body.email,
         display_name=display_name,
         status="pending",
         subject=subject,
+        invitation=CreateUserInvitation(status=invitation_status),
     )
 
 
@@ -797,6 +1094,7 @@ async def assign_user_subject(
         display_name=str(target.display_name),
         status=str(target.status),
         subject=subject,
+        invitation=_invitation_state_of(target, status=str(target.status), now=invitation_now()),
     )
 
 
@@ -869,6 +1167,183 @@ async def set_admin_role(
             via="put_admin_role",
         )
     return outcome.row
+
+
+_LIFECYCLE_RESPONSES: dict[int | str, dict[str, object]] = {
+    **_AUTH_RESPONSES,
+    404: {"model": ProblemDetail, "description": "No such user for this organization"},
+}
+
+
+@router.delete(
+    "/users/{user_id}",
+    status_code=204,
+    summary="Delete a pending user (cancel the invitation); any other status is 409 "
+    "user_not_pending",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        409: {
+            "model": UserManagementProblem,
+            "description": "The user is not pending (user_not_pending), or a foreign key "
+            "references it (user_referenced)",
+        },
+        422: {
+            "model": UserManagementProblem,
+            "description": "The target is the caller (self_action_forbidden), or a user_id "
+            "that is not a UUID",
+        },
+    },
+)
+async def delete_user(
+    user_id: uuid.UUID,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> Response:
+    """spec api-endpoints §delete-users-elimina-solo-un-usuario-pending.
+
+    Borra FISICAMENTE la fila, y solo si esta ``pending``: es cancelar una
+    invitacion. Un ``active`` o ``inactive`` no se borra por API, se desactiva
+    (``PUT /users/{user_id}/deactivation``). Borrar un ``pending`` NO bloquea su
+    ingreso si el self-service esta activo: es declarado, no un defecto
+    (``identity-provisioning §borrar-un-pending-no-bloquea-su-login-con-self-service``).
+
+    Figura en ``DESTRUCTIVE_ROUTE_INVENTORY`` con contencion por CAPACIDAD.
+    ``user_id`` es ``uuid.UUID`` para que un id mal formado sea 422 en el borde.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        outcome = await delete_pending_user(conn, target_id=str(user_id), actor_id=claims.sub)
+    # Ya fuera de `session.begin()`: la transaccion confirmo.
+    log_user_lifecycle_change(
+        org_id=claims.org_id,
+        actor_id=claims.sub,
+        target_id=outcome.target_id,
+        action="deleted",
+        before_status=outcome.before_status,
+        after_status=outcome.after_status,
+    )
+    return Response(status_code=204)
+
+
+@router.put(
+    "/users/{user_id}/deactivation",
+    response_model=UserManagementItem,
+    summary="Deactivate a user (cutting its sessions) or reactivate it",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        409: {
+            "model": UserManagementProblem,
+            "description": "Deactivating would leave no active Admin (last_active_admin)",
+        },
+        422: {
+            "model": UserManagementProblem,
+            "description": "The target is the caller (self_action_forbidden), an invalid body, "
+            "or a user_id that is not a UUID",
+        },
+    },
+)
+async def set_user_deactivation(
+    user_id: uuid.UUID,
+    body: DeactivationRequest,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> UserManagementItem:
+    """spec api-endpoints §put-users-deactivation-desactiva-y-reactiva.
+
+    Una ruta propia y no ``PATCH /users/{id}`` con ``status``: el ``PATCH``
+    garantiza por construccion que no nombra ``status`` (design D5). Responde la
+    fila con la MISMA forma que ``GET /users``. Pedir el estado actual es un
+    no-op idempotente: 200 sin escritura.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        outcome = await apply_deactivation_change(
+            conn, target_id=str(user_id), actor_id=claims.sub, deactivate=body.deactivated
+        )
+    if outcome.changed:
+        # Ya fuera de `session.begin()`: la transaccion confirmo. Un no-op no se audita.
+        log_user_lifecycle_change(
+            org_id=claims.org_id,
+            actor_id=claims.sub,
+            target_id=outcome.target_id,
+            action="deactivated" if body.deactivated else "reactivated",
+            before_status=outcome.before_status,
+            after_status=outcome.after_status,
+        )
+    return outcome.row
+
+
+@router.post(
+    "/users/{user_id}/invitation",
+    response_model=ResendInvitationResponse,
+    summary="Resend the invitation of a pending user, to the email of its row",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        409: {
+            "model": UserManagementProblem,
+            "description": "Sending is off (invitations_disabled), or the user is not "
+            "pending (user_not_pending)",
+        },
+        422: {
+            "model": UserManagementProblem,
+            "description": "The row's email is outside the Workspace domains "
+            "(email_domain_not_allowed), or a user_id that is not a UUID",
+        },
+        429: {
+            "model": UserManagementProblem,
+            "description": "Less than 60 s since the last send (invitation_cooldown) or 5 "
+            "sends in the last 24 h (invitation_daily_limit); with Retry-After",
+        },
+    },
+)
+async def resend_invitation(
+    user_id: uuid.UUID,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    settings: Settings = Depends(get_settings),
+    mailer: InvitationMailerPort = Depends(get_invitation_mailer),
+) -> ResendInvitationResponse:
+    """spec api-endpoints §post-users-invitation-reenvia-la-invitacion-de-un-pending.
+
+    NO BODY, ON PURPOSE: the recipient is ALWAYS the email stored in the row, so
+    the request has nothing to say about it; any JSON sent is ignored.
+
+    Order: sending off (409, before touching the database, nothing claimed) ->
+    in ONE transaction: lock + exists (404) + ``pending`` (409) + domain of the
+    row's email (422) + claim (429) -> COMMIT -> send -> record -> 200. Not
+    idempotent (every success sends), hence ``POST``.
+    """
+    if not mailer.enabled:
+        raise UserManagementError(UserManagementErrorCode.INVITATIONS_DISABLED)
+
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        claim = await claim_resend(
+            conn,
+            target_id=str(user_id),
+            now=invitation_now(),
+            allowed_domains=settings.google_workspace_hds,
+        )
+        inviter_name = await actor_display_name(conn, claims.sub)
+    # Ya fuera de `session.begin()`: el reclamo confirmo.
+    outcome = await send_claimed_invitation(
+        mailer=mailer,
+        sm=sm,
+        claims=claims,
+        claim=claim,
+        inviter_name=inviter_name,
+        app_url=settings.frontend_origin,
+        via="resend",
+    )
+    return ResendInvitationResponse(
+        status=outcome.status, error=None if outcome.error is None else outcome.error.value
+    )
 
 
 @router.get(

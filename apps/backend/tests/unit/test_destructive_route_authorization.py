@@ -208,6 +208,19 @@ DESTRUCTIVE_ROUTE_INVENTORY: dict[tuple[str, str], Containment] = {
             "Demands the named permission crear_editar_subareas"
         ),
     ),
+    ("DELETE", "/users/{user_id}"): Containment(
+        mechanism=CAPABILITY,
+        destroys_rows=True,
+        why=(
+            "hard delete of ONE users row, and ONLY while it is pending (it never logged in, so "
+            "it owns no content): the handler locks the row (SELECT ... FOR UPDATE) and deletes "
+            "WHERE status = 'pending', so an active or inactive user answers 409 and is never "
+            "deleted (they are deactivated through PUT /users/{user_id}/deactivation, which is "
+            "not a DELETE). A foreign key that references the row answers 409 user_referenced and "
+            "NEVER cascades. The caller cannot delete themselves (422). The radius is one pending "
+            "invitation. Demands the named permission crear_editar_desactivar_usuarios"
+        ),
+    ),
     ("DELETE", "/auth/session"): Containment(
         mechanism=SELF_ROW,
         destroys_rows=False,

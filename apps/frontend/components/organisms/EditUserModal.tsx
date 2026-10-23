@@ -51,8 +51,9 @@
  *
  * Si el modal se desmonta antes de que la llamada resuelva —la autodegradación
  * limpia la sesión y `AuthGuard` se lleva la página—, lo que sigue al `await`
- * no corre (`mountedRef`). El efecto de sesión (`authStore.clear()`) NO vive
- * acá sino en el `onSuccess` de `useSetAdminRole`, que sobrevive al desmontaje.
+ * no corre (`attemptRef`, abajo). El efecto de sesión (`authStore.clear()`) NO
+ * vive acá sino en el `onSuccess` de `useSetAdminRole`, que sobrevive al
+ * desmontaje.
  *
  * EL PAR INCOMPLETO NO SE PUEDE MANDAR
  * --------------------------------------
@@ -67,6 +68,41 @@
  * (`UsersPage`) inyecta el suyo respaldado por `useAssignUserSubject` (`PATCH
  * /users/{id}`), igual que `NewUserModal.onCreateUser` se respalda con
  * `useCreateUser`.
+ *
+ * "ACCESO" E "INVITACIÓN": EL CICLO DE VIDA (usuarios-invitacion-y-borrado, D9/D10)
+ * --------------------------------------------------------------------------------
+ * `frontend-app-shell §el-modal-de-usuario-ofrece-invitacion-y-acceso-segun-el-estado`.
+ * Según el estado del usuario abierto:
+ *
+ * - `pending` → "Eliminar usuario" y "Desactivar usuario".
+ * - `active`  → "Desactivar usuario"; si es uno mismo, oculto y en su lugar la
+ *   nota "No podés desactivar tu propio usuario." (el backend respondería 422).
+ * - `inactive` → "Reactivar usuario".
+ *
+ * Las tres pasan por la MISMA vista interna de confirmación que el cambio de
+ * tipo (`view: {confirm: ...}`, en el mismo `FormModalShell`): un diálogo
+ * anidado es justamente por qué se retiró el modal separado de desactivación
+ * (D10), y su frase de Figma D.6 vive acá. "Cancelar" vuelve al formulario sin llamar a
+ * nada; "Confirmar" llama una vez, y el éxito cierra el modal.
+ *
+ * Un rechazo se explica por su `problem.code` (`userActionErrorCopy`, contexto
+ * "action"); sin `code` conocido, el criterio de la asignación de Área y Nivel:
+ * el mensaje del `Error` o un genérico.
+ *
+ * "Reenviar invitación" (sección "Invitación") existe sólo para un `pending` y
+ * con `invitationsEnabled`; con el envío apagado NO se dibuja, ni deshabilitado:
+ * el backend lo rechazaría con 409 `invitations_disabled`. Llama sin
+ * confirmación y muestra el resultado dentro del modal, que sigue abierto.
+ *
+ * UN RESULTADO VIEJO NO TOCA UN MODAL QUE YA NO ES EL SUYO (`attemptRef`)
+ * -----------------------------------------------------------------------
+ * Antes había un `mountedRef`, que sólo cubría el desmontaje. No alcanzaba: el
+ * modal se puede cerrar y reabrir sobre OTRO usuario sin desmontarse, y un
+ * "Eliminar" lento que resolviera recién entonces cerraba el modal reabierto.
+ * Ahora cada acción —asignar, cambiar el tipo, eliminar, desactivar, reactivar,
+ * reenviar— toma el número de intento vigente; abrir, cerrar, cambiar de usuario
+ * o desmontar lo avanza, y el resultado (o el error) de un intento viejo se
+ * descarta. Mismo idioma que `NewUserModal` (RELIABILITY-001).
  */
 
 "use client";
@@ -79,6 +115,7 @@ import { MemberSubjectFields } from "@/components/molecules/MemberSubjectFields"
 import { cn } from "@/lib/utils";
 import { hasUnsavedChanges } from "@/lib/users/userEditDirtyCheck";
 import { adminRoleChangeText } from "@/lib/users/adminRoleChange";
+import { userActionErrorCopy } from "@/lib/users/userActionErrors";
 import {
   draftFromSubject,
   isMemberSubjectDraftComplete,
@@ -100,6 +137,60 @@ async function defaultAssignSubject(): Promise<void> {
 // Same idiom as `defaultAssignSubject`: `UsersPage` injects a real handler
 // backed by `useSetAdminRole` (`PUT /users/{id}/admin`).
 async function defaultSetAdminRole(): Promise<void> {}
+
+// Mismo idioma: `UsersPage` inyecta handlers respaldados por `useDeleteUser`
+// (`DELETE /users/{id}`) y `useSetUserDeactivation` (`PUT /users/{id}/deactivation`).
+async function defaultDeleteUser(): Promise<void> {}
+async function defaultSetDeactivation(): Promise<void> {}
+// Un mock que no envía nada no puede afirmar que envió: el default es `failed`.
+// `UsersPage` inyecta el real, respaldado por `useResendInvitation`.
+async function defaultResendInvitation(): Promise<ResendOutcome> {
+  return "failed";
+}
+
+/** Lo que el reenvío informa (`POST /users/{id}/invitation` → `status`). */
+export type ResendOutcome = "sent" | "failed";
+
+/** Las acciones de ciclo de vida que pasan por confirmación. */
+type LifecycleAction = "delete" | "deactivate" | "reactivate";
+
+/** El formulario, o la confirmación de una acción — en el mismo `FormModalShell`. */
+type ModalView = "form" | { confirm: "role" | LifecycleAction };
+
+const LIFECYCLE_TITLE: Record<LifecycleAction, string> = {
+  delete: "Eliminar usuario",
+  deactivate: "Desactivar usuario",
+  reactivate: "Reactivar usuario",
+};
+
+const LIFECYCLE_FALLBACK_ERROR: Record<LifecycleAction, string> = {
+  delete: "No se pudo eliminar el usuario. Intentá de nuevo.",
+  deactivate: "No se pudo desactivar al usuario. Intentá de nuevo.",
+  reactivate: "No se pudo reactivar al usuario. Intentá de nuevo.",
+};
+
+/** Las líneas de cada confirmación de ciclo de vida (spec: copia literal). */
+function lifecycleConfirmLines(action: LifecycleAction, email: string): string[] {
+  if (action === "delete") {
+    return ["Si esta persona tiene cuenta de Google de Tekiio, igual va a poder ingresar."];
+  }
+  if (action === "deactivate") {
+    return [
+      `Al desactivar al usuario ${email} éste perderá el acceso a la plataforma de forma inmediata.`,
+      "Sus datos se conservan. Podés reactivarlo cuando quieras.",
+    ];
+  }
+  return [];
+}
+
+/** Copia por `problem.code`; sin `code` conocido, el mensaje del `Error` o el genérico. */
+function actionErrorMessage(err: unknown, fallback: string): string {
+  return userActionErrorCopy(err, "action") ?? (err instanceof Error ? err.message : fallback);
+}
+
+/** Botón secundario de las secciones "Tipo de usuario", "Invitación" y "Acceso". */
+const SECONDARY_ACTION_CLASS =
+  "self-start rounded-xl border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60";
 
 export interface EditUserModalProps {
   open: boolean;
@@ -126,6 +217,20 @@ export interface EditUserModalProps {
   onSetAdminRole?: (userId: string, isAdmin: boolean) => Promise<void>;
   /** El usuario abierto es quien está usando la aplicación (`claims.sub`). */
   isSelf?: boolean;
+  /** Elimina un `pending` (`DELETE /users/{id}`). Injectable; mock por defecto. */
+  onDeleteUser?: (userId: string) => Promise<void>;
+  /**
+   * Desactiva (`true`) o reactiva (`false`) (`PUT /users/{id}/deactivation`).
+   * Injectable; mock por defecto.
+   */
+  onSetDeactivation?: (userId: string, deactivated: boolean) => Promise<void>;
+  /**
+   * Reenvía la invitación (`POST /users/{id}/invitation`) y resuelve con su
+   * resultado. Injectable; el default resuelve `failed` sin llamar a la API.
+   */
+  onResendInvitation?: (userId: string) => Promise<ResendOutcome>;
+  /** El flag efectivo de envío (`GET /users` → `invitations_enabled`). */
+  invitationsEnabled?: boolean;
 }
 
 export function EditUserModal({
@@ -137,37 +242,48 @@ export function EditUserModal({
   onAssignSubject = defaultAssignSubject,
   onSetAdminRole = defaultSetAdminRole,
   isSelf = false,
+  onDeleteUser = defaultDeleteUser,
+  onSetDeactivation = defaultSetDeactivation,
+  onResendInvitation = defaultResendInvitation,
+  invitationsEnabled = false,
 }: EditUserModalProps) {
   const original = draftFromSubject(user.subject);
   const [current, setCurrent] = useState<MemberSubjectDraft>(original);
   const [status, setStatus] = useState<"idle" | "pending" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<"form" | "confirm">("form");
+  const [view, setView] = useState<ModalView>("form");
+  const [resendOutcome, setResendOutcome] = useState<ResendOutcome | null>(null);
 
-  // Set on every mount (StrictMode re-runs effects), cleared on unmount.
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  // Número de intento vigente — ver "UN RESULTADO VIEJO" en el docstring.
+  const attemptRef = useRef(0);
+  // Desmontar también lo avanza: nada escribe estado en un modal que ya no está.
+  useEffect(
+    () => () => {
+      attemptRef.current += 1;
+    },
+    []
+  );
 
   // Re-sync al sujeto ACTUAL cada vez que el modal (re)abre — mirrors
   // NewUserModal's own re-arm-on-open rationale. Keyed on `user.id` (no en el
   // objeto entero) para que un re-render del padre ajeno a esta edición nunca
   // pise un cambio en curso para el MISMO usuario.
+  //
+  // Abrir, cerrar o cambiar de usuario invalida cualquier acción en curso.
   useEffect(() => {
+    attemptRef.current += 1;
     if (open) {
       setCurrent(draftFromSubject(user.subject));
       setStatus("idle");
       setError(null);
       setView("form");
+      setResendOutcome(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, user.id]);
 
   const isAdmin = user.subject.is_admin;
+  const isPendingUser = user.status === "pending";
   const catalogUnavailable = areasNotice !== null;
   const dirty = hasUnsavedChanges(original, current);
   const complete = isMemberSubjectDraftComplete(current);
@@ -189,13 +305,16 @@ export function EditUserModal({
     // Defense in depth: the button is already `disabled` while it cannot
     // submit, but a native form can still be submitted (e.g. Enter in a field).
     if (!canSubmit) return;
+    const attempt = attemptRef.current;
     setStatus("pending");
     setError(null);
     try {
       await onAssignSubject(user.id, toSubjectPayload(current));
+      if (attempt !== attemptRef.current) return;
       setStatus("idle");
       onOpenChange(false);
     } catch (err) {
+      if (attempt !== attemptRef.current) return;
       setStatus("error");
       setError(
         err instanceof Error ? err.message : "No se pudo asignar el acceso. Intentá de nuevo."
@@ -204,15 +323,16 @@ export function EditUserModal({
   }
 
   async function handleConfirmRoleChange() {
+    const attempt = attemptRef.current;
     setStatus("pending");
     setError(null);
     try {
       await onSetAdminRole(user.id, !isAdmin);
-      if (!mountedRef.current) return;
+      if (attempt !== attemptRef.current) return;
       setStatus("idle");
       onOpenChange(false);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (attempt !== attemptRef.current) return;
       setStatus("error");
       setError(
         err instanceof Error
@@ -222,7 +342,51 @@ export function EditUserModal({
     }
   }
 
-  function handleCancelRoleChange() {
+  async function handleConfirmLifecycle(action: LifecycleAction) {
+    const attempt = attemptRef.current;
+    setStatus("pending");
+    setError(null);
+    try {
+      if (action === "delete") {
+        await onDeleteUser(user.id);
+      } else {
+        await onSetDeactivation(user.id, action === "deactivate");
+      }
+      if (attempt !== attemptRef.current) return;
+      setStatus("idle");
+      onOpenChange(false);
+    } catch (err) {
+      if (attempt !== attemptRef.current) return;
+      setStatus("error");
+      setError(actionErrorMessage(err, LIFECYCLE_FALLBACK_ERROR[action]));
+    }
+  }
+
+  async function handleResendInvitation() {
+    const attempt = attemptRef.current;
+    setStatus("pending");
+    setError(null);
+    setResendOutcome(null);
+    try {
+      const outcome = await onResendInvitation(user.id);
+      if (attempt !== attemptRef.current) return;
+      setStatus("idle");
+      setResendOutcome(outcome);
+    } catch (err) {
+      if (attempt !== attemptRef.current) return;
+      setStatus("error");
+      setError(actionErrorMessage(err, "No se pudo reenviar la invitación. Intentá de nuevo."));
+    }
+  }
+
+  function openConfirm(confirm: "role" | LifecycleAction) {
+    setStatus("idle");
+    setError(null);
+    setResendOutcome(null);
+    setView({ confirm });
+  }
+
+  function handleCancelConfirm() {
     setView("form");
     setStatus("idle");
     setError(null);
@@ -235,21 +399,32 @@ export function EditUserModal({
       </p>
     ) : null;
 
-  if (view === "confirm") {
+  if (view !== "form") {
+    const action = view.confirm;
+    const isRole = action === "role";
+    const lines = isRole ? [] : lifecycleConfirmLines(action, user.email);
     return (
       <FormModalShell open={open} onOpenChange={onOpenChange} title="Asignar acceso">
         <div className="flex flex-col gap-3">
           <span className="text-base font-medium leading-6 text-foreground">
-            {confirmText.title}
+            {isRole ? confirmText.title : LIFECYCLE_TITLE[action]}
           </span>
           <span className="text-sm text-muted-foreground">
             {user.display_name} · {user.email}
           </span>
-          <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-foreground">
-            {confirmText.consequences.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
+          {isRole ? (
+            <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-foreground">
+              {confirmText.consequences.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : (
+            lines.map((line) => (
+              <p key={line} className="text-sm text-foreground">
+                {line}
+              </p>
+            ))
+          )}
         </div>
 
         {errorAlert}
@@ -257,7 +432,7 @@ export function EditUserModal({
         <div className="flex justify-end gap-[10px] pt-[14px]">
           <button
             type="button"
-            onClick={handleCancelRoleChange}
+            onClick={handleCancelConfirm}
             disabled={isPending}
             className="rounded-xl px-4 py-2 text-sm font-medium leading-5 text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -265,16 +440,27 @@ export function EditUserModal({
           </button>
           <button
             type="button"
-            onClick={handleConfirmRoleChange}
+            onClick={isRole ? handleConfirmRoleChange : () => handleConfirmLifecycle(action)}
             disabled={isPending}
             aria-busy={isPending}
-            data-testid="edit-user-modal-role-confirm-btn"
+            data-testid={
+              isRole ? "edit-user-modal-role-confirm-btn" : "edit-user-modal-lifecycle-confirm-btn"
+            }
             className={cn(
-              "rounded-xl bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed",
+              "rounded-xl px-4 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed",
+              action === "reactivate"
+                ? "bg-success text-success-foreground hover:bg-success/90"
+                : "bg-destructive text-destructive-foreground hover:bg-destructive/90",
               isPending && "opacity-60"
             )}
           >
-            {isPending ? "Guardando..." : confirmText.confirmLabel}
+            {isRole
+              ? isPending
+                ? "Guardando..."
+                : confirmText.confirmLabel
+              : isPending
+                ? "Confirmando..."
+                : "Confirmar"}
           </button>
         </div>
       </FormModalShell>
@@ -316,17 +502,82 @@ export function EditUserModal({
             </span>
             <button
               type="button"
-              onClick={() => {
-                setStatus("idle");
-                setError(null);
-                setView("confirm");
-              }}
+              onClick={() => openConfirm("role")}
               disabled={isPending}
               data-testid="edit-user-modal-role-btn"
-              className="self-start rounded-xl border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+              className={SECONDARY_ACTION_CLASS}
             >
               {isAdmin ? "Quitar rol de administrador" : "Convertir en administrador"}
             </button>
+          </div>
+
+          {isPendingUser && invitationsEnabled && (
+            <div className="flex flex-col gap-2 border-t border-border pt-4">
+              <span className="text-sm font-medium text-foreground">Invitación</span>
+              <button
+                type="button"
+                onClick={handleResendInvitation}
+                disabled={isPending}
+                aria-busy={isPending}
+                data-testid="edit-user-modal-resend-btn"
+                className={SECONDARY_ACTION_CLASS}
+              >
+                Reenviar invitación
+              </button>
+              {resendOutcome !== null && (
+                <p
+                  className="text-xs text-muted-foreground"
+                  role="status"
+                  data-testid="edit-user-modal-resend-result"
+                >
+                  {resendOutcome === "sent"
+                    ? `Invitación enviada a ${user.email}.`
+                    : "No pudimos enviar la invitación."}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2 border-t border-border pt-4">
+            <span className="text-sm font-medium text-foreground">Acceso</span>
+            <div className="flex flex-wrap gap-2">
+              {isPendingUser && (
+                <button
+                  type="button"
+                  onClick={() => openConfirm("delete")}
+                  disabled={isPending}
+                  data-testid="edit-user-modal-delete-btn"
+                  className={SECONDARY_ACTION_CLASS}
+                >
+                  Eliminar usuario
+                </button>
+              )}
+              {(isPendingUser || (user.status === "active" && !isSelf)) && (
+                <button
+                  type="button"
+                  onClick={() => openConfirm("deactivate")}
+                  disabled={isPending}
+                  data-testid="edit-user-modal-deactivate-btn"
+                  className={SECONDARY_ACTION_CLASS}
+                >
+                  Desactivar usuario
+                </button>
+              )}
+              {user.status === "inactive" && (
+                <button
+                  type="button"
+                  onClick={() => openConfirm("reactivate")}
+                  disabled={isPending}
+                  data-testid="edit-user-modal-reactivate-btn"
+                  className={SECONDARY_ACTION_CLASS}
+                >
+                  Reactivar usuario
+                </button>
+              )}
+            </div>
+            {user.status === "active" && isSelf && (
+              <p className="text-xs text-muted-foreground">No podés desactivar tu propio usuario.</p>
+            )}
           </div>
         </div>
 

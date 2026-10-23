@@ -100,3 +100,24 @@ variable "cognito_logout_urls" {
   type        = list(string)
   default     = ["http://localhost:3000"]
 }
+
+# --- SES: envío de invitaciones (usuarios-invitacion-y-borrado) ---------------
+# Pasan tal cual al módulo iam. Vacías = sin permiso de SES (así se embarcan).
+# Runbook: docs/setup/invitaciones-ses-runbook.md.
+variable "ses_identity_arn" {
+  description = "ARN de la identidad SES verificada para las invitaciones. Vacío → sin statement de SES en el rol del backend."
+  type        = string
+  default     = ""
+}
+
+variable "ses_configuration_set_arn" {
+  description = "ARN del configuration set de SES (opcional)."
+  type        = string
+  default     = ""
+}
+
+variable "ses_from_address" {
+  description = "Remitente exacto de las invitaciones (= INVITATION_SENDER del chart). Obligatorio si ses_identity_arn no está vacío."
+  type        = string
+  default     = ""
+}

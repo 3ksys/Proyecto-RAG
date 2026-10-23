@@ -42,6 +42,10 @@
 > Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/conversation-endpoints/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `usuarios-invitacion-y-borrado`** (carril Grande, UAT-54779 parte U-02b y P-11, archivado el 2026-10-23). **Modificó 1**: `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` (fila de `DELETE /users/{user_id}` en el inventario y su escenario).
+> Delta de origen: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/specs/conversation-endpoints/spec.md`. Evidencia, review (4R, espejo `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/usuarios-invitacion-y-borrado/archive-report` (Engram).
+> Bloques copiados enteros del delta; sin ajustes de archivado (las marcas "a crear" se conservan como en el delta: los tests existen y el verify los corrió).
 
 ---
 
@@ -1118,11 +1122,13 @@ MUST agregarse acá en el mismo cambio que la crea.
 | `DELETE /areas/{area_id}` | Sí — el Área con sus 3 carpetas fijas, sus 3 Niveles y sus subáreas **sin usuarios**, pero **sólo si nada la usa**; y con ella la **configuración de accesos** que la nombra: toda fila de `level_area_access` cuyo sujeto es uno de sus Niveles o cuyo destino es el Área —incluidos los accesos que Niveles de **otras** Áreas tenían sobre ella— y los `platform_permission_grants` de sus Niveles | **Capacidad**: `crear_editar_eliminar_areas`, y el handler es **fail-closed**: responde 409 con el motivo (`api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso`) si hay un usuario asignado a un Nivel del Área, una subárea con usuarios, una carpeta con link de Drive, documentos (activos o borrados lógicamente), estado o historial de sincronización, o conversaciones de cualquier dueño. **Nunca cascadea** a contenido ni a usuarios. Los accesos no son un motivo de rechazo: son configuración y se borran; como nadie tiene asignado un Nivel del Área, ningún usuario pierde acceso resuelto a contenido que siga existiendo, y lo que otra Área pierde es su acceso configurado a la borrada. El radio es *un Área sin uso más la configuración de accesos que la nombra* |
 | `DELETE /subareas/{subarea_id}` | Sí — sólo la fila de la sub-área | **Capacidad**: `crear_editar_subareas`. El handler pone `users.subarea_id` en NULL antes de borrar (la FK no declara `ON DELETE`), y el acceso **no está indexado por sub-área**, así que no cambia el acceso resuelto de ningún sujeto |
 | `DELETE /auth/session` | **No** — sube `tokens_valid_from` de **una** fila, la del llamante; no borra ninguna | **Fila propia (`self-row`)**: `WHERE id = claims.sub`, sin parámetros de path, query ni cuerpo. **No** es Propiedad bajo RLS: la política de `users` aísla sólo por `org_id`, así que RLS no separa al llamante de un colega de su misma organización — lo separa el `WHERE`, y lo fija `test_delete_auth_session_touches_only_the_callers_row` (`tests/integration/test_auth_session_revocation.py`) |
+| `DELETE /users/{user_id}` | Sí — **borrado duro de una sola fila** de `users`, y **sólo si está `pending`** (nunca inició sesión, así que no tiene contenido propio) | **Capacidad**: `crear_editar_desactivar_usuarios` (`require_org`). El handler bloquea la fila y borra condicionado a `status='pending'`: un `active` o `inactive` responde 409 y nunca se borra (se desactiva por `PUT /users/{user_id}/deactivation`, que no es `DELETE`). Una FK que referencie la fila responde 409, **nunca cascadea**. El llamante no puede borrarse a sí mismo (422). El radio es *una invitación pendiente* (`api-endpoints §delete-users-elimina-solo-un-usuario-pending`) |
 
 (Previously: la fila de `/areas` nombraba entre sus motivos de rechazo un grant con sujeto un Nivel
 del Área y un grant de otra Área que la apuntaba, y afirmaba que nunca cascadeaba a acceso resuelto.
 Antes de eso nombraba sólo tres ejes y no arrastraba subáreas; la de `/subareas` atribuía el NULL a
-un `ON DELETE SET NULL` que la FK no tiene.)
+un `ON DELETE SET NULL` que la FK no tiene. Luego: el inventario no tenía la fila de
+`DELETE /users/{user_id}`, ruta que agrega `usuarios-invitacion-y-borrado`.)
 
 **Qué MUST aseverar el guard** (`tests/unit/test_destructive_route_authorization.py`):
 
@@ -1156,6 +1162,14 @@ un `ON DELETE SET NULL` que la FK no tiene.)
 - **AND** `SELF_ROW_ALLOWLIST` coincide exactamente con las filas del inventario que declaran `self-row`
 - _Verificación pytest:_ `test_every_destructive_route_declares_its_containment` — **reapuntado** desde
   `test_conversation_delete_is_the_only_destructive_route_without_a_capability`
+
+#### Scenario: el borrado de usuarios está declarado como capacidad que destruye filas
+
+- **GIVEN** la app FastAPI de producción con `DELETE /users/{user_id}` registrada
+- **WHEN** se corre el guard
+- **THEN** la ruta coincide con su fila del inventario: destruye filas, contenida por la capacidad `crear_editar_desactivar_usuarios`
+- **AND** quitar la fila del inventario hace fallar el guard nombrando la ruta
+- _Verificación pytest (unit):_ `test_every_destructive_route_declares_its_containment` — test EXISTENTE, **cambia** (fila nueva en `DESTRUCTIVE_ROUTE_INVENTORY`)
 
 #### Scenario: el clasificador reconoce las cinco factories, incluida require_scope
 

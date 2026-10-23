@@ -3317,3 +3317,314 @@ async def test_bootstrap_admin_can_reach_admin_config_screen(
         "sin el mínimo no destildable, el primer administrador creado por el bootstrap "
         "queda sin ningún camino de vuelta a la pantalla que concede todo lo demás"
     )
+
+
+# ---------------------------------------------------------------------------
+# usuarios-invitacion-y-borrado (design D2) — the lifecycle routes, seen by identity
+# ---------------------------------------------------------------------------
+#
+# These tests FIX behaviour the identity adapter already had (D2 verified it in
+# the code): an ``inactive`` row is refused by id and by email, ``resolve()``
+# provisions only on an UNKNOWN email, the floor is never lowered, and a
+# ``pending`` row is activated by its first login. What is new is that the
+# deactivation, the reactivation and the delete now arrive through HTTP routes,
+# so each test drives the REAL route (real app, real sessionmaker as
+# ``mobeats_app``) and then asks the REAL adapter.
+
+
+@contextlib.contextmanager
+def _lifecycle_client(app_engine_url: str, org_id: str) -> Iterator[Any]:
+    """A TestClient on the real app, acting as an Admin of ``org_id`` with every key.
+
+    The caller is a fixed id with no row: the routes compare the target against
+    ``claims.sub`` and never read the caller's own row.
+    """
+    from unittest.mock import AsyncMock
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.main import app
+    from mobeats_kb.domain.value_objects.access import ADMIN_PERMISSION_KEYS
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from mobeats_kb.ports.auth_port import Claims
+    from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
+
+    caller_id = str(uuid.uuid4())
+
+    class _Caller:
+        async def resolve_by_user_id(self, *, user_id: str, iat: int | None) -> ResolvedIdentity:
+            del user_id, iat
+            return self._identity()
+
+        async def resolve(
+            self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
+        ) -> ResolvedIdentity:
+            del email, sub, iat, raw
+            return self._identity()
+
+        def _identity(self) -> ResolvedIdentity:
+            return ResolvedIdentity(
+                user_id=caller_id,
+                org_id=org_id,
+                status="active",
+                email="lifecycle-caller@example.com",
+                display_name="Lifecycle Caller",
+                access=AccessProfile(is_admin=True, admin_permissions=ADMIN_PERMISSION_KEYS),
+            )
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = Claims(
+        sub=caller_id,
+        org_id=org_id,
+        project_ids=(),
+        roles={},
+        jti="jti-identity-lifecycle",
+        exp=9_999_999_999,
+    )
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    app.dependency_overrides[get_identity_resolver] = _Caller
+    app.dependency_overrides[get_sessionmaker] = lambda: sm
+    try:
+        yield TestClient(app, raise_server_exceptions=False)
+    finally:
+        app.dependency_overrides.pop(get_auth_port, None)
+        app.dependency_overrides.pop(get_identity_resolver, None)
+        app.dependency_overrides.pop(get_sessionmaker, None)
+
+
+_LIFECYCLE_BEARER = {"Authorization": "Bearer irrelevant"}
+
+
+def _set_deactivated(client: Any, user_id: str, *, deactivated: bool) -> None:
+    resp = client.put(
+        f"/users/{user_id}/deactivation",
+        json={"deactivated": deactivated},
+        headers=_LIFECYCLE_BEARER,
+    )
+    assert resp.status_code == 200, f"deactivated={deactivated}: {resp.status_code}: {resp.text}"
+
+
+def _delete_pending(client: Any, user_id: str) -> None:
+    resp = client.delete(f"/users/{user_id}", headers=_LIFECYCLE_BEARER)
+    assert resp.status_code == 204, f"delete: {resp.status_code}: {resp.text}"
+
+
+async def _passes_by_id(adapter: PostgresIdentityAdapter, user_id: str, iat: int) -> bool:
+    """True if a session token of ``user_id`` with this ``iat`` survives resolution.
+
+    ``IdentityResolutionError`` is what ``get_current_claims`` maps to 401, so
+    ``False`` here is the 401 of the spec.
+    """
+    try:
+        await adapter.resolve_by_user_id(user_id=user_id, iat=iat)
+    except IdentityResolutionError:
+        return False
+    return True
+
+
+async def _rows_with_email(owner_conn: AsyncConnection, email: str) -> list[Any]:
+    rows = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT id, status, idp_subject, is_admin, level_id, subarea_id "
+                "FROM users WHERE email = :e"
+            ),
+            {"e": email},
+        )
+    ).all()
+    await owner_conn.commit()
+    return list(rows)
+
+
+_A_DAY_AGO_SQL = sa.text("SELECT now() - interval '1 day'")
+
+
+async def test_deactivation_endpoint_returns_401_on_the_next_request_by_id(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §Scenario: la desactivación por API rechaza el
+    próximo request por id."""
+    old_floor = (await owner_conn.execute(_A_DAY_AGO_SQL)).scalar_one()
+    await owner_conn.commit()
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org,
+        email="deactivated-by-api@example.com",
+        status="active",
+        idp_subject="sub-deactivated-by-api",
+        tokens_valid_from=old_floor,
+    )
+    recent_iat = int(time.time()) - 60
+    assert await _passes_by_id(adapter, user_id, recent_iat), "control: the token passes today"
+
+    with _lifecycle_client(app_engine_url, org) as client:
+        _set_deactivated(client, user_id, deactivated=True)
+
+    assert not await _passes_by_id(adapter, user_id, recent_iat)
+    assert not await _passes_by_id(adapter, user_id, _FRESH_IAT), (
+        "the 401 comes from the status, not only from the floor: a token issued "
+        "far in the future MUST be refused too"
+    )
+
+
+async def test_login_of_a_deactivated_user_with_self_service_on_returns_401_without_a_new_row(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec identity-provisioning §Scenario: un inactive no se re-aprovisiona con
+    self-service activo. The row exists, so the email is not unknown."""
+    email = "deactivated-then-login@example.com"
+    sub = "sub-deactivated-then-login"
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject=sub
+    )
+    with _lifecycle_client(app_engine_url, org) as client:
+        _set_deactivated(client, user_id, deactivated=True)
+
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve(email=email, sub=sub, iat=_FRESH_IAT)
+
+    rows = await _rows_with_email(owner_conn, email)
+    assert [(str(r.id), r.status) for r in rows] == [(user_id, "inactive")], rows
+
+
+async def test_reactivating_a_never_logged_in_user_returns_it_to_pending_and_login_activates_it(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §Scenario: reactivar a quien nunca entró lo deja
+    pending y su primer login lo activa."""
+    email = "reactivated-pending@example.com"
+    user_id = await _insert_user(owner_conn, org_id=org, email=email, status="pending")
+    with _lifecycle_client(app_engine_url, org) as client:
+        _set_deactivated(client, user_id, deactivated=True)
+        _set_deactivated(client, user_id, deactivated=False)
+
+    before = await _rows_with_email(owner_conn, email)
+    assert [(r.status, r.idp_subject) for r in before] == [("pending", None)], before
+
+    identity = await adapter.resolve(email=email, sub="sub-first-login", iat=_FRESH_IAT)
+
+    assert identity.user_id == user_id
+    after = await _rows_with_email(owner_conn, email)
+    assert [(r.status, r.idp_subject) for r in after] == [("active", "sub-first-login")], after
+
+
+async def test_a_token_issued_before_deactivation_stays_rejected_after_reactivation(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §Scenario: un token previo a la desactivación sigue
+    rechazado tras reactivar. Reactivating never lowers ``tokens_valid_from``."""
+    old_floor = (await owner_conn.execute(_A_DAY_AGO_SQL)).scalar_one()
+    await owner_conn.commit()
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org,
+        email="reactivated-active@example.com",
+        status="active",
+        idp_subject="sub-reactivated-active",
+        tokens_valid_from=old_floor,
+    )
+    old_iat = int(time.time()) - 60
+    assert await _passes_by_id(adapter, user_id, old_iat), "control: the token passes today"
+
+    with _lifecycle_client(app_engine_url, org) as client:
+        _set_deactivated(client, user_id, deactivated=True)
+        _set_deactivated(client, user_id, deactivated=False)
+
+    assert not await _passes_by_id(adapter, user_id, old_iat), (
+        "a token issued before the deactivation MUST stay refused after reactivating"
+    )
+    floor = (
+        await owner_conn.execute(
+            sa.text("SELECT tokens_valid_from FROM users WHERE id = :id"), {"id": user_id}
+        )
+    ).scalar_one()
+    await owner_conn.commit()
+    assert await _passes_by_id(adapter, user_id, int(floor.timestamp())), (
+        "a token issued after the reactivation (iat >= floor) MUST pass"
+    )
+
+
+async def _seed_area_and_level(owner_conn: AsyncConnection, org_id: str) -> str:
+    """One Area with one Level in ``org_id``; returns the Level id."""
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)"),
+        {"id": area_id, "o": org_id, "n": f"Area {area_id[:8]}"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number, alias) "
+            "VALUES (:id, :o, :a, 1, 'Base')"
+        ),
+        {"id": level_id, "o": org_id, "a": area_id},
+    )
+    await owner_conn.commit()
+    return level_id
+
+
+async def test_login_after_deleting_a_pending_user_self_provisions_without_subject(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec identity-provisioning §Scenario: con self-service, el login posterior al
+    borrado aprovisiona sin sujeto. Deliberate and declared: deleting a ``pending``
+    cancels the invitation, it does not ban the person."""
+    email = "deleted-pending-self-service@example.com"
+    level_id = await _seed_area_and_level(owner_conn, org)
+    user_id = await _insert_user(owner_conn, org_id=org, email=email, status="pending")
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :l WHERE id = :id"), {"l": level_id, "id": user_id}
+    )
+    await owner_conn.commit()
+
+    with _lifecycle_client(app_engine_url, org) as client:
+        _delete_pending(client, user_id)
+    assert await _rows_with_email(owner_conn, email) == [], "the delete MUST remove the row"
+
+    identity = await adapter.resolve(email=email, sub="sub-after-delete", iat=_FRESH_IAT)
+
+    assert identity.user_id != user_id, "a NEW row, not the deleted one"
+    rows = await _rows_with_email(owner_conn, email)
+    assert [(r.status, r.is_admin, r.level_id, r.subarea_id) for r in rows] == [
+        ("active", False, None, None)
+    ], rows
+
+
+async def test_login_after_deleting_a_pending_user_without_self_service_returns_401(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §Scenario: sin self-service, el login posterior al
+    borrado es 401 — the same as any email without a row."""
+    email = "deleted-pending-no-self-service@example.com"
+    user_id = await _insert_user(owner_conn, org_id=org, email=email, status="pending")
+
+    with _lifecycle_client(app_engine_url, org) as client:
+        _delete_pending(client, user_id)
+
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve(email=email, sub="sub-after-delete-401", iat=_FRESH_IAT)
+    assert await _rows_with_email(owner_conn, email) == [], "no row MUST be created"

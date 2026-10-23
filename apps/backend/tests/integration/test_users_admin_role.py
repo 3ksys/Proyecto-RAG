@@ -84,7 +84,9 @@ _IDENTITY_USER = "mobeats_identity"
 _IDENTITY_PASSWORD = "mobeats_identity_dev"  # noqa: S105 - throwaway test container credential
 
 _BEARER = {"Authorization": "Bearer some.valid.token"}
-_LISTING_KEYS = {"id", "email", "display_name", "status", "subject"}
+#: ``invitation`` joined the listing in usuarios-invitacion-y-borrado (B2b): every
+#: route that answers "the same shape as GET /users" carries it, null unless pending.
+_LISTING_KEYS = {"id", "email", "display_name", "status", "subject", "invitation"}
 _EMPTY_SUBJECT = {
     "is_admin": False,
     "area_id": None,

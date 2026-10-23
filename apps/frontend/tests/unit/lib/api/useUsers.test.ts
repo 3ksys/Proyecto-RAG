@@ -96,8 +96,10 @@ describe("useUsers", () => {
           display_name: "Sofía Ramírez",
           status: "active",
           subject: MEMBER_SUBJECT,
+          invitation: null,
         },
       ],
+      invitations_enabled: false,
     };
     vi.mocked(apiClient).mockResolvedValueOnce(response);
 
@@ -114,6 +116,7 @@ describe("useUsers", () => {
         display_name: "Sofía Ramírez",
         status: "active",
         subject: MEMBER_SUBJECT,
+        invitation: null,
       },
     ]);
   });
@@ -132,8 +135,10 @@ describe("useUsers", () => {
           display_name: "Sin Acceso",
           status: "pending",
           subject: EMPTY_SUBJECT,
+          invitation: null,
         },
       ],
+      invitations_enabled: false,
     };
     vi.mocked(apiClient).mockResolvedValueOnce(response);
 
@@ -160,8 +165,10 @@ describe("useUsers", () => {
           display_name: "A",
           status: "active",
           subject: EMPTY_SUBJECT,
+          invitation: null,
         },
       ],
+      invitations_enabled: false,
     };
     vi.mocked(apiClient).mockResolvedValueOnce(response);
 
@@ -174,9 +181,63 @@ describe("useUsers", () => {
       "display_name",
       "email",
       "id",
+      "invitation",
       "status",
       "subject",
     ]);
+  });
+
+  it("test_use_users_maps_the_invitation_state_verbatim", async () => {
+    // usuarios-invitacion-y-borrado (5.6): el estado de invitación se copia TAL
+    // CUAL; la línea de la tabla la compone `invitationLineText`, no el mapper.
+    const { apiClient } = await import("@/lib/api/client");
+    const invitation = {
+      last_sent_at: "2026-10-05T12:00:00Z",
+      sends_last_24h: 2,
+      last_error: "throttled" as const,
+    };
+    const response: ListUsersResponse = {
+      users: [
+        {
+          id: "u-4",
+          email: "pendiente@tekiio.com",
+          display_name: "Pendiente",
+          status: "pending",
+          subject: EMPTY_SUBJECT,
+          invitation,
+        },
+      ],
+      invitations_enabled: true,
+    };
+    vi.mocked(apiClient).mockResolvedValueOnce(response);
+
+    const { useUsers } = await import("@/lib/api/useUsers");
+    const { result } = renderHook(() => useUsers(), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.[0].invitation).toEqual(invitation);
+  });
+
+  it("test_use_invitations_enabled_reads_the_flag_from_the_same_listing", async () => {
+    // `invitations_enabled` viaja en la MISMA respuesta de `GET /users`: un
+    // segundo hook sobre la misma clave no hace un segundo request.
+    const { apiClient } = await import("@/lib/api/client");
+    for (const flag of [true, false]) {
+      vi.mocked(apiClient).mockClear();
+      const response: ListUsersResponse = { users: [], invitations_enabled: flag };
+      vi.mocked(apiClient).mockResolvedValueOnce(response);
+
+      const { useUsers, useInvitationsEnabled } = await import("@/lib/api/useUsers");
+      const { result } = renderHook(
+        () => ({ users: useUsers(), enabled: useInvitationsEnabled() }),
+        { wrapper: makeWrapper() }
+      );
+
+      await waitFor(() => expect(result.current.users.isSuccess).toBe(true));
+      expect(result.current.enabled, String(flag)).toBe(flag);
+      expect(result.current.users.data).toEqual([]);
+      expect(apiClient).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("test_use_users_relays_a_403_as_a_query_error: no client-side admin pre-check exists", async () => {

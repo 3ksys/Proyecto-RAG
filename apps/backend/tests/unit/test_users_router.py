@@ -235,9 +235,40 @@ def _management_row(**overrides: Any) -> _Row:
         "subarea_name": None,
         "area_id": None,
         "area_name": None,
+        "invitation_last_sent_at": None,
+        "invitation_recent_sends": [],
+        "invitation_last_error": None,
     }
     fields.update(overrides)
     return _Row(**fields)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_get_users_reports_invitations_enabled_from_the_flag(enabled: bool) -> None:
+    """spec api-endpoints §Scenario: la respuesta informa si el envío está habilitado.
+
+    The EFFECTIVE flag is the composed mailer's ``enabled``: it is what decides
+    whether ``POST /users`` sends, so the UI must offer "Reenviar" exactly when
+    the backend would send. The mailer is overridden like every test of B2b.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_invitation_mailer, get_sessionmaker
+
+        spy = _SpyConnection([[_management_row(status="pending")]])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+        app.dependency_overrides[get_invitation_mailer] = lambda: FakeInvitationMailer(
+            enabled=enabled
+        )
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/users", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("invitations_enabled", "<missing>") is enabled, resp.json()
+    finally:
+        _cleanup()
 
 
 def test_get_users_management_returns_subject_and_status() -> None:
@@ -807,6 +838,201 @@ def test_post_users_duplicate_email_returns_409_not_500() -> None:
 
 
 # ---------------------------------------------------------------------------
+# POST /users — the email must belong to a Workspace domain (usuarios-invitacion-y-borrado D6)
+# ---------------------------------------------------------------------------
+
+
+def _with_workspace_domains(raw: str) -> None:
+    """Override ``get_settings`` with ``google_workspace_hd=raw`` (the comma list the
+    operator writes); every consumer reads the FILTERED ``google_workspace_hds``."""
+    from mobeats_kb.api.settings import get_settings
+
+    settings = get_settings().model_copy(update={"google_workspace_hd": raw})
+    app.dependency_overrides[get_settings] = lambda: settings
+
+
+def test_post_users_rejects_an_email_outside_the_workspace_domains_with_sorted_domains() -> None:
+    """spec api-endpoints §Scenario: un email fuera de los dominios del Workspace es 422
+    con los dominios ordenados.
+
+    The check runs BEFORE the database: the sessionmaker fails if opened, so a
+    rejection that wrote (or even read) anything would be a 500 here.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        _with_workspace_domains("tekiio.com.ar, tekiio.com")
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_member_body(email="persona@gmail.com"), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        body = resp.json()
+        assert body["code"] == "email_domain_not_allowed", body
+        assert body["allowed_domains"] == ["tekiio.com", "tekiio.com.ar"], body
+        assert "persona@gmail.com" not in resp.text
+        must_not_open.assert_not_called()
+    finally:
+        _cleanup()
+
+
+def test_post_users_accepts_any_domain_when_the_workspace_domains_are_empty() -> None:
+    """spec api-endpoints §Scenario: sin dominios configurados no hay restricción.
+
+    ``google_workspace_hd`` of only separators filters to an EMPTY tuple — the
+    Keycloak-local state — and MUST restrict nothing, exactly like the login.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        _with_workspace_domains(" , ")
+        # Sin sujeto: solo el pre-check de email (vacio) y el INSERT.
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(
+                email="persona@cualquiera.org", area_id=None, subarea_id=None, level_id=None
+            ),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+        assert any("INSERT INTO users" in sql for sql in spy.statements)
+    finally:
+        _cleanup()
+
+
+def test_post_users_accepts_an_email_of_a_workspace_domain_in_any_case() -> None:
+    """Control for the rejection above: the SAME override, an allowed domain written
+    in another case, reaches the INSERT. Without it the 422 test would also pass
+    against a handler that rejected every email."""
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        _with_workspace_domains("tekiio.com.ar,tekiio.com")
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(
+                email="Persona@TEKIIO.com.AR", area_id=None, subarea_id=None, level_id=None
+            ),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# POST /users — the invitation status (usuarios-invitacion-y-borrado D7)
+# ---------------------------------------------------------------------------
+
+
+def _subjectless_body() -> dict[str, Any]:
+    return _member_body(area_id=None, subarea_id=None, level_id=None)
+
+
+def test_post_users_with_the_flag_off_reports_disabled_and_never_sends() -> None:
+    """spec user-invitations §Scenario: con el flag apagado el alta no intenta enviar.
+
+    The fake mailer RECORDS every call to ``send`` even when disabled: an empty
+    record proves the route never called it, which is the contract of a
+    disabled mailer (callers check ``enabled`` first).
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_invitation_mailer, get_sessionmaker
+
+        mailer = FakeInvitationMailer(enabled=False)
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+        app.dependency_overrides[get_invitation_mailer] = lambda: mailer
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_subjectless_body(), headers=_BEARER)
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json().get("invitation") == {"status": "disabled"}, resp.json()
+        assert mailer.sent_messages == [], "a disabled mailer MUST NOT be called"
+        insert_params = next(prm for sql, prm in spy.executions if "INSERT INTO users" in sql)
+        assert insert_params.get("claimed_at", "<missing>") is None, "flag off: no claim"
+        assert insert_params.get("recent_sends", "<missing>") == []
+    finally:
+        _cleanup()
+
+
+def test_post_users_response_carries_the_invitation_status() -> None:
+    """spec api-endpoints §Scenario: el alta informa el estado de la invitación.
+
+    No mailer override: the SHIPPED composition (flag off by default) answers
+    ``disabled``, next to every field the response always carried.
+    """
+    from mobeats_kb.api.dependencies import get_invitation_mailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    get_invitation_mailer.cache_clear()
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_subjectless_body(), headers=_BEARER)
+
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert set(body) == {"id", "email", "display_name", "status", "subject", "invitation"}
+        assert body["invitation"] == {"status": "disabled"}
+    finally:
+        get_invitation_mailer.cache_clear()
+        _cleanup()
+
+
+def test_post_users_a_database_error_recording_the_failure_still_returns_201() -> None:
+    """spec user-invitations §el-envio-es-best-effort-y-ocurre-despues-del-commit:
+    "Un error de base al registrar el fallo MUST loguearse y MUST NOT cambiar la
+    respuesta". The second session (the short one that records the failure) cannot
+    even open; the user exists, so the answer is still 201 ``failed``.
+    """
+    from mobeats_kb.ports.invitation_mailer_port import InvitationErrorCode, SendOutcome
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_invitation_mailer, get_sessionmaker
+
+        mailer = FakeInvitationMailer(outcome=SendOutcome.failed(InvitationErrorCode.TIMEOUT))
+        # 1) the email pre-check, 2) the actor's name, 3) the INSERT.
+        spy = _SpyConnection([[], [_Row(display_name="Martín Admin")], []])
+        sm = _make_sessionmaker(spy)
+        sm.side_effect = [sm.return_value, RuntimeError("database unavailable")]
+        app.dependency_overrides[get_sessionmaker] = lambda: sm
+        app.dependency_overrides[get_invitation_mailer] = lambda: mailer
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_subjectless_body(), headers=_BEARER)
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json().get("invitation") == {"status": "failed"}, resp.json()
+        assert sm.call_count == 2, "the failure MUST have been recorded in a second session"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
 # PATCH /users/{user_id} — asignar sujeto a una fila que YA existe
 #
 # POR QUE ESTE ENDPOINT ES LO QUE DESBLOQUEA LA PANTALLA DE USUARIOS
@@ -827,6 +1053,9 @@ def _target_user_row(**overrides: Any) -> _Row:
         "display_name": "Existing Person",
         "status": "active",
         "is_admin": False,
+        "invitation_last_sent_at": None,
+        "invitation_recent_sends": [],
+        "invitation_last_error": None,
     }
     fields.update(overrides)
     return _Row(**fields)
@@ -1147,6 +1376,58 @@ def test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type() -> N
 
 
 # ---------------------------------------------------------------------------
+# PUT /users/{user_id}/deactivation — the body is strict (usuarios-invitacion-y-borrado D5)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"deactivated": "true"}, id="string-not-bool"),
+        pytest.param({"deactivated": 1}, id="int-not-bool"),
+        pytest.param({}, id="missing"),
+        pytest.param({"deactivated": True, "status": "active"}, id="extra-field"),
+    ],
+)
+def test_deactivation_body_rejects_non_bool_missing_and_extra_fields(body: dict[str, Any]) -> None:
+    """spec api-endpoints §put-users-deactivation-desactiva-y-reactiva, Scenario: el
+    cuerpo es estricto.
+
+    ``StrictBool``: a plain ``bool`` coerces ``"true"`` and ``1``, so a client
+    sending the wrong JSON type would cut somebody's access by accident. No
+    default: ``{}`` MUST NOT mean either state. ``extra="forbid"``: a ``status``
+    sent along is a 422, never a field silently dropped. The sessionmaker fails
+    if opened, so "no write" is checked, not assumed.
+
+    Control first: a VALID body on the same route reaches the database, so the
+    422 below cannot come from a route that does not exist.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+        client = TestClient(app, raise_server_exceptions=False)
+
+        control = client.put(
+            f"/users/{_USER_A_ID}/deactivation", json={"deactivated": True}, headers=_BEARER
+        )
+        assert control.status_code == 500, (
+            f"control: a valid body MUST reach the (failing) session, got "
+            f"{control.status_code}: {control.text}"
+        )
+        must_not_open.reset_mock()
+
+        resp = client.put(f"/users/{_USER_A_ID}/deactivation", json=body, headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        must_not_open.assert_not_called()
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
 # GET /users/directory — recipient picker, authenticated only (R10)
 # ---------------------------------------------------------------------------
 
@@ -1198,3 +1479,17 @@ def test_get_users_directory_payload_omits_role_status_idp_subject() -> None:
             assert set(item.keys()) == {"id", "display_name", "email"}
     finally:
         _cleanup()
+
+
+def test_delete_users_openapi_summary_does_not_promise_deactivation() -> None:
+    """Review READABILITY-001: ``DELETE /users/{user_id}`` deletes ONLY a ``pending``.
+
+    Any other status answers 409 ``user_not_pending`` and writes nothing; the
+    deactivation is ``PUT /users/{user_id}/deactivation``. The published summary is
+    what a client developer reads, so it MUST NOT promise that the route deactivates.
+    """
+    operation = app.openapi()["paths"]["/users/{user_id}"]["delete"]
+    summary = operation["summary"]
+
+    assert "deactivat" not in summary.lower(), summary
+    assert "pending" in summary and "user_not_pending" in summary, summary

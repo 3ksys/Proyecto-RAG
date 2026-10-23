@@ -1,16 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { useUsers } from "@/lib/api/useUsers";
+import { useInvitationsEnabled, useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
 import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
+import { useDeleteUser } from "@/lib/api/useDeleteUser";
+import { useSetUserDeactivation } from "@/lib/api/useSetUserDeactivation";
+import { useResendInvitation } from "@/lib/api/useResendInvitation";
 import { useAuth } from "@/lib/auth/useAuth";
 import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { EditUserModal } from "@/components/organisms/EditUserModal";
+import type { ResendOutcome } from "@/components/organisms/EditUserModal";
 import { USER_LABELS, UsersTableSection } from "@/components/molecules/UsersTableSection";
 import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 import { subjectFilterOptions } from "@/lib/users/userSubject";
@@ -19,8 +23,10 @@ import type { UserStatusFilterValue } from "@/lib/users/usersFilter";
 import { DEFAULT_USERS_VIEW } from "@/lib/users/usersSort";
 import type { UsersViewState } from "@/lib/users/usersSort";
 import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
+import { userActionErrorCopy, userActionTimeoutCopy } from "@/lib/users/userActionErrors";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
 import type { SubjectPayload } from "@/lib/users/memberSubjectDraft";
+import type { InvitationSendStatus } from "@/types/api";
 import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/types/users";
 
 /**
@@ -36,17 +42,20 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  * `GET /users/directory`, is the share flow's recipient picker
  * (`ShareConversationModal.tsx`), not this page.
  *
- * `EditUserModal` MOUNTED, `DeactivateUserModal` STILL NOT (PR3b unidad 5)
- * -------------------------------------------------------------------------
- * This module used to say both modals stayed unwired because the router
- * declared "three routes, no fourth". That was true when it was written and
- * stopped being true for ONE of the two: `PATCH /users/{user_id}` landed in
- * commit `a44e764`, gated with `asignar_area_subarea_nivel`, and it is
- * exactly the endpoint `EditUserModal`'s "Asignar acceso" needs
- * (`useAssignUserSubject`). `DeactivateUserModal` stays unwired and
- * unmounted for the ORIGINAL reason, which is still current: there is no
- * deactivate endpoint anywhere in `api/routers/users.py` (verified by
- * re-reading the router file), and mounting it would mean fabricating one.
+ * `EditUserModal` MOUNTED (PR3b unidad 5)
+ * --------------------------------------
+ * `PATCH /users/{user_id}` landed in commit `a44e764`, gated with
+ * `asignar_area_subarea_nivel`, and it is exactly the endpoint
+ * `EditUserModal`'s "Asignar acceso" needs (`useAssignUserSubject`).
+ *
+ * LIFECYCLE ACTIONS LIVE IN THE SAME MODAL (usuarios-invitacion-y-borrado, D9/D10)
+ * --------------------------------------------------------------------------------
+ * "Eliminar usuario" (`useDeleteUser`), "Desactivar"/"Reactivar"
+ * (`useSetUserDeactivation`) and "Reenviar invitación" (`useResendInvitation`,
+ * offered only when `useInvitationsEnabled()` is true) are wired here as
+ * injected handlers of `EditUserModal`, confirmed inside its own view. The
+ * separate deactivation modal (ledger D.6) never got an endpoint while it
+ * existed and was retired instead of being mounted as a nested dialog.
  *
  * `UserTableRow`'s `arrow_forward` action is re-purposed rather than left
  * disabled or given a second, invented control next to it: it now opens
@@ -86,6 +95,11 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  *     message — distinct copy from the 403 case, because "you don't have
  *     access" and "something went wrong, try again" are different states a
  *     user would act on differently.
+ *   - `POST /users` and the resend timing out (`ApiTimeoutError`, read by its
+ *     structural `timeout` marker through `userActionTimeoutCopy`): a
+ *     non-committal copy that says where to look first, NEVER "Intentá de
+ *     nuevo" — the server may have created the user or sent the mail anyway
+ *     (review RESILIENCE-001). The hooks also refresh `["users"]` on it.
  *   - `POST /users` 409 (duplicate email) / 403 (a non-admin submitting
  *     anyway) are mapped to tailored copy in `handleCreateUser` below,
  *     read off the mutation's rejected error via a STRUCTURAL cast — never
@@ -124,6 +138,10 @@ function UsersPageContent() {
   const createUserMutation = useCreateUser();
   const assignSubjectMutation = useAssignUserSubject();
   const setAdminRoleMutation = useSetAdminRole();
+  const deleteUserMutation = useDeleteUser();
+  const deactivationMutation = useSetUserDeactivation();
+  const resendInvitationMutation = useResendInvitation();
+  const invitationsEnabled = useInvitationsEnabled();
   const { claims } = useAuth();
 
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
@@ -175,10 +193,15 @@ function UsersPageContent() {
    * about HTTP status codes. Reads `.status` via a structural cast on the
    * rejected error (never imports `ApiError`), same idiom
    * `ConversationDeleteFlow.tsx` already uses.
+   *
+   * Resuelve con el `invitation.status` de la creación (el modal elige su texto
+   * de éxito). Un rechazo con `code` conocido —el 422 `email_domain_not_allowed`
+   * con sus `allowed_domains`— se relaya TAL CUAL: el modal lo explica por su
+   * `code`, y aplanarlo acá a la copia por status perdería los dominios.
    */
-  async function handleCreateUser(input: CreateUserFormInput) {
+  async function handleCreateUser(input: CreateUserFormInput): Promise<InvitationSendStatus | void> {
     try {
-      await createUserMutation.mutateAsync({
+      const created = await createUserMutation.mutateAsync({
         first_name: input.first_name,
         last_name: input.last_name,
         email: input.email,
@@ -187,7 +210,13 @@ function UsersPageContent() {
         // cadenas vacias se vuelven `null` y nunca viajan como ids.
         ...toSubjectPayload(input.subject),
       });
+      return created?.invitation?.status;
     } catch (err) {
+      if (userActionErrorCopy(err, "create") !== null) throw err;
+      // Un corte por tiempo no es un rechazo: el usuario pudo crearse igual, así
+      // que NUNCA cae en "Intentá de nuevo" (review RESILIENCE-001).
+      const timeoutCopy = userActionTimeoutCopy(err, "create");
+      if (timeoutCopy !== null) throw new Error(timeoutCopy);
       const status = (err as { status?: number } | null)?.status;
       if (status === 409) {
         throw new Error("Ya existe un usuario con ese email.");
@@ -257,6 +286,59 @@ function UsersPageContent() {
         throw new Error("Este usuario ya no existe. Actualizá la lista.");
       }
       throw new Error("No se pudo cambiar el tipo de usuario. Intentá de nuevo.");
+    }
+  }
+
+  /**
+   * Las tres acciones de ciclo de vida (usuarios-invitacion-y-borrado, D9). Un
+   * rechazo con `code` conocido se relaya TAL CUAL: `EditUserModal` elige la
+   * copia por `problem.code`. Sin `code` conocido, el mismo criterio por status
+   * que `handleAssignSubject`. Tras eliminar, el modal llama
+   * `onOpenChange(false)` → `editingUser = null`: nada vuelve a pedir el id
+   * borrado, y `useDeleteUser` refresca la LISTA.
+   */
+  function relayLifecycleError(err: unknown, fallback: string): never {
+    if (userActionErrorCopy(err, "action") !== null) throw err;
+    const status = (err as { status?: number } | null)?.status;
+    if (status === 403) {
+      throw new Error("No tenés permisos para gestionar usuarios.");
+    }
+    if (status === 404) {
+      throw new Error("Este usuario ya no existe. Actualizá la lista.");
+    }
+    throw new Error(fallback);
+  }
+
+  async function handleDeleteUser(userId: string) {
+    try {
+      await deleteUserMutation.mutateAsync({ userId });
+    } catch (err) {
+      relayLifecycleError(err, "No se pudo eliminar el usuario. Intentá de nuevo.");
+    }
+  }
+
+  async function handleSetDeactivation(userId: string, deactivated: boolean) {
+    try {
+      await deactivationMutation.mutateAsync({ userId, deactivated });
+    } catch (err) {
+      relayLifecycleError(
+        err,
+        deactivated
+          ? "No se pudo desactivar al usuario. Intentá de nuevo."
+          : "No se pudo reactivar al usuario. Intentá de nuevo."
+      );
+    }
+  }
+
+  async function handleResendInvitation(userId: string): Promise<ResendOutcome> {
+    try {
+      const response = await resendInvitationMutation.mutateAsync({ userId });
+      return response.status;
+    } catch (err) {
+      // El mail pudo salir aunque la respuesta no llegó (review RESILIENCE-001).
+      const timeoutCopy = userActionTimeoutCopy(err, "resend");
+      if (timeoutCopy !== null) throw new Error(timeoutCopy);
+      relayLifecycleError(err, "No se pudo reenviar la invitación. Intentá de nuevo.");
     }
   }
 
@@ -348,6 +430,10 @@ function UsersPageContent() {
           areasNotice={areasNotice}
           onAssignSubject={handleAssignSubject}
           onSetAdminRole={handleSetAdminRole}
+          onDeleteUser={handleDeleteUser}
+          onSetDeactivation={handleSetDeactivation}
+          onResendInvitation={handleResendInvitation}
+          invitationsEnabled={invitationsEnabled}
           isSelf={claims?.sub === editingUser.id}
         />
       )}

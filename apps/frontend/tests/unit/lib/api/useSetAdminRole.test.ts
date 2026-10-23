@@ -75,6 +75,7 @@ function row(id: string, isAdmin: boolean): UserManagementRow {
     display_name: id,
     status: "active",
     subject: { ...EMPTY_SUBJECT, is_admin: isAdmin },
+    invitation: null,
   };
 }
 

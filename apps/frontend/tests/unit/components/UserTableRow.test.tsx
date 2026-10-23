@@ -55,6 +55,7 @@ function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
     email: "sofia.ramirez@tekiio.com",
     status: "active",
     subject: EMPTY_SUBJECT,
+    invitation: null,
     ...overrides,
   };
 }
@@ -199,5 +200,71 @@ describe("UserTableRow", () => {
 
     expect(onEditUser).toHaveBeenCalledTimes(1);
     expect(onEditUser).toHaveBeenCalledWith(target);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// usuarios-invitacion-y-borrado (5.6) — el estado de la invitación de un pending
+// frontend-app-shell §la-fila-de-un-pending-muestra-el-estado-de-su-invitacion
+// ---------------------------------------------------------------------------
+
+describe("UserTableRow — estado de la invitación", () => {
+  it("test_user_table_row_shows_the_invitation_state_under_the_status_pill_only_for_pending", () => {
+    // Mediodía UTC: el 05/10 es el 05/10 en cualquier zona horaria de la región.
+    const SENT_AT = "2026-10-05T12:00:00Z";
+    const cases: Array<[string, UserRecord, string | null]> = [
+      [
+        "pending con error: gana el error",
+        buildUser({
+          status: "pending",
+          invitation: { last_sent_at: SENT_AT, sends_last_24h: 1, last_error: "rejected" },
+        }),
+        "Invitación no enviada",
+      ],
+      [
+        "pending enviado",
+        buildUser({
+          status: "pending",
+          invitation: { last_sent_at: SENT_AT, sends_last_24h: 1, last_error: null },
+        }),
+        "Invitación enviada el 05/10",
+      ],
+      [
+        "pending sin envíos",
+        buildUser({
+          status: "pending",
+          invitation: { last_sent_at: null, sends_last_24h: 0, last_error: null },
+        }),
+        null,
+      ],
+      ["pending sin estado de invitación", buildUser({ status: "pending", invitation: null }), null],
+      [
+        // El backend manda `null` para un no-pending; aunque llegara un estado,
+        // la línea es SOLO de `pending`.
+        "active",
+        buildUser({
+          status: "active",
+          invitation: { last_sent_at: SENT_AT, sends_last_24h: 1, last_error: "rejected" },
+        }),
+        null,
+      ],
+    ];
+
+    for (const [label, record, expected] of cases) {
+      const { unmount } = renderRow(record);
+      const pill = screen.getByText(record.status === "pending" ? "Pendiente" : "Activo");
+      const statusCell = pill.closest("td") as HTMLElement;
+      expect(statusCell, label).not.toBeNull();
+
+      if (expected === null) {
+        expect(screen.queryByTestId("user-table-row-invitation"), label).not.toBeInTheDocument();
+        expect(screen.queryByText(/Invitación/), label).not.toBeInTheDocument();
+      } else {
+        // DEBAJO del pill: en la misma celda de Estado, no en otra columna.
+        const line = within(statusCell).getByTestId("user-table-row-invitation");
+        expect(line.textContent, label).toBe(expected);
+      }
+      unmount();
+    }
   });
 });

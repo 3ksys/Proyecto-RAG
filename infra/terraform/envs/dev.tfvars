@@ -39,3 +39,11 @@ cognito_logout_urls = [
   "http://localhost:3000",
   "https://rag-kb-dev.tekiio.mobeats.io",
 ]
+
+# SES — envío de invitaciones (usuarios-invitacion-y-borrado). Se embarcan VACÍAS: sin
+# identidad, el rol del backend no tiene ningún permiso de SES. Para encenderlo, seguir
+# docs/setup/invitaciones-ses-runbook.md (estas tres se aplican ANTES de prender
+# `invitationEmailEnabled` en values-dev.yaml).
+ses_identity_arn          = ""
+ses_configuration_set_arn = ""
+ses_from_address          = ""

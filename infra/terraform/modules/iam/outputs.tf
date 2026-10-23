@@ -14,6 +14,11 @@ output "reset_role_arn" {
   value       = aws_iam_role.reset.arn
 }
 
+output "ses_send_enabled" {
+  description = "true si el rol del backend tiene el statement SesSendInvitation (ses_identity_arn configurada). Es solo el permiso: el envío lo prende el flag del chart."
+  value       = var.ses_identity_arn != ""
+}
+
 output "external_secrets_role_arn" {
   description = "ARN del rol IRSA de External Secrets (anotar el SA del operator)."
   value       = aws_iam_role.external_secrets.arn

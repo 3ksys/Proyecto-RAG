@@ -67,6 +67,18 @@ export const QUERY_TIMEOUT_MS = 30_000;
 export const DELETE_TIMEOUT_MS = 30_000;
 /** 25 MiB cap / 180s ≈ 1.16 Mbps minimum sustained uplink (design.md D2). */
 export const UPLOAD_TIMEOUT_MS = 180_000;
+/**
+ * `POST /users` and `POST /users/{id}/invitation` (usuarios-invitacion-y-borrado,
+ * review RESILIENCE-001). Both may wait on Amazon SES AFTER committing: the
+ * server bounds that call at 8 s (`SES_TOTAL_TIMEOUT_SECONDS` in
+ * `ses_invitation_mailer.py`), and around it run two short database
+ * transactions (the create/claim and the failure record). Derivation:
+ * 8 s SES ceiling + the 10 s `DEFAULT_TIMEOUT_MS` budget for everything else
+ * + 2 s margin = 20 s. Under the default tier alone the client could report a
+ * timeout for a request the server completes — a user created, or a mail sent,
+ * behind a message that says it failed.
+ */
+export const USER_INVITATION_TIMEOUT_MS = 20_000;
 
 // ---------------------------------------------------------------------------
 // ApiError — thrown for all non-2xx HTTP responses

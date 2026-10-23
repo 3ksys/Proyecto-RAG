@@ -113,6 +113,14 @@ describe("el contrato de cable de /users y /areas está espejado en types/api.ts
     ["UserSubjectOut", "users.py", "UserSubject"],
     ["UserManagementItem", "users.py", "UserManagementRow"],
     ["CreateUserResponse", "users.py", "CreateUserResponse"],
+    // usuarios-invitacion-y-borrado (5.1): el estado de invitación y las rutas
+    // de ciclo de vida. Una forma que la UI LEE (listado, alta, reenvío) o
+    // MANDA (desactivación) y que no se compara acá caduca en silencio.
+    ["InvitationState", "users.py", "InvitationState"],
+    ["ListUsersResponse", "users.py", "ListUsersResponse"],
+    ["CreateUserInvitation", "users.py", "CreateUserInvitation"],
+    ["ResendInvitationResponse", "users.py", "ResendInvitationResponse"],
+    ["DeactivationRequest", "users.py", "DeactivationRequest"],
     ["UserDirectoryItem", "users.py", "UserDirectoryEntry"],
     ["AreaLevelOut", "areas.py", "AreaLevel"],
     ["AreaSubareaOut", "areas.py", "AreaSubarea"],

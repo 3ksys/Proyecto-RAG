@@ -1024,6 +1024,23 @@ class Settings(BaseSettings):
     heartbeat_interval_s: float = 15.0
     turn_max_duration_s: float = 120.0
 
+    # --- Invitation e-mail (usuarios-invitacion-y-borrado, design D7) -------- #
+    # Ships INERT: the flag is off, so the composition root
+    # (``get_invitation_mailer``) builds the disabled mailer and no path sends.
+    # Turning it on is an operator step (runbook docs/setup/invitaciones-ses-runbook.md)
+    # and ``_require_coherent_invitation_email`` below refuses to boot a half-configured
+    # sender. No secret here: SES is reached through the pod's IRSA role.
+    #   INVITATION_EMAIL_ENABLED  false -> NullInvitationMailer (enabled=False)
+    #   INVITATION_SENDER         From address, an SES-verified identity
+    #   INVITATION_SENDER_NAME    display name of the From header
+    #   SES_REGION                region of the SES identity
+    #   SES_CONFIGURATION_SET     optional; empty -> ConfigurationSetName omitted
+    invitation_email_enabled: bool = False
+    invitation_sender: str = ""
+    invitation_sender_name: str = ""
+    ses_region: str = ""
+    ses_configuration_set: str = ""
+
     @model_validator(mode="after")
     def _validate_query_tuning(self) -> Settings:
         """Refuse an out-of-range tunable at boot, with ``QueryTuning``'s own rule."""
@@ -1227,6 +1244,45 @@ class Settings(BaseSettings):
                 "IdP mode middleware/auth.py calls resolve() on EVERY request, "
                 "so an unguarded feature gate would make provisioning a WRITE "
                 "on the per-request path."
+            )
+
+        return self
+
+    @model_validator(mode="after")
+    def _require_coherent_invitation_email(self) -> Settings:
+        """Refuse to boot with the invitation flag on and a sender that cannot work (D7).
+
+        Off is the shipped default and returns immediately. On, each clause guards a
+        DIFFERENT failure that would otherwise surface only when an Admin creates a
+        user — as an invitation that never arrives, with no configuration error
+        anywhere:
+
+        - ``INVITATION_SENDER`` without ``@`` is not an address SES can send from.
+        - an empty ``SES_REGION`` leaves the ``sesv2`` client without an endpoint.
+        - a ``FRONTEND_ORIGIN`` that is not ``https://`` would put the default
+          ``http://localhost:3000`` link in a real person's inbox.
+        """
+        if not self.invitation_email_enabled:
+            return self
+
+        if "@" not in self.invitation_sender:
+            raise ValueError(
+                "INVITATION_SENDER must be an e-mail address (contain '@') when "
+                "INVITATION_EMAIL_ENABLED is true: it is the From address of every "
+                "invitation and must be an SES-verified identity."
+            )
+
+        if not self.ses_region.strip():
+            raise ValueError(
+                "SES_REGION must be set when INVITATION_EMAIL_ENABLED is true: the "
+                "sesv2 client has no endpoint without it."
+            )
+
+        if not self.frontend_origin.startswith("https://"):
+            raise ValueError(
+                "FRONTEND_ORIGIN must start with https:// when INVITATION_EMAIL_ENABLED "
+                "is true: the invitation links to it, and the default would send a "
+                "localhost link to a real inbox."
             )
 
         return self
