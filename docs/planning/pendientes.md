@@ -152,8 +152,7 @@ verificó que siguiera abierto.
   solo crea la fila `pending` (`api/routers/users.py:530`) y no hay integración de correo. Se parte en
   dos: **U-02a** el alta deja de prometer un mail — **cerrado 2026-10-22 por
   `usuarios-buscador-orden-y-alta-honesta`** (el botón dice "Crear usuario" y el éxito muestra el
-  link de la app para pasárselo a la persona); **U-02b** (Grande, agrupar con P-01/P-02, **sigue
-  abierto**) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
+  link de la app para pasárselo a la persona); **U-02b** (Grande) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
   de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. Se toma en el ciclo
   Grande `usuarios-invitacion-y-borrado` junto con P-11 (decisión del usuario, 2026-10-22; P-01/P-02
   quedan para el Grande siguiente). 2026-10-22.
