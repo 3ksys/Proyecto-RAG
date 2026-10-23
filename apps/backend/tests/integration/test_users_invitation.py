@@ -949,7 +949,16 @@ async def _wait_until_another_app_backend_waits_on_a_lock(
                 if int(waiting) > 0:
                     return None
                 await asyncio.sleep(0.05)
-            return f"no other {_APP_USER} backend waited on a lock within {timeout_s}s"
+            others = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT pid, state, wait_event_type, wait_event, left(query, 80) "
+                        "FROM pg_stat_activity WHERE usename = :app AND pid <> :pid"
+                    ),
+                    {"app": _APP_USER, "pid": not_pid},
+                )
+            ).all()
+            return f"other {_APP_USER} backends after {timeout_s}s: {[tuple(r) for r in others]}"
     finally:
         await engine.dispose()
 

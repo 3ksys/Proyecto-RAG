@@ -4,11 +4,13 @@ Spec: ``user-invitations`` §el-reenvio-se-limita-por-ventana-deslizante.
 
 The AUTHORITATIVE check is the claim SQL of D4 — one conditional ``UPDATE`` on the
 locked row, so two concurrent resends claim exactly once. These functions encode the
-SAME boundaries for the two things the SQL cannot answer by itself: how long the
-caller must wait when the claim was refused (``retry_after``, for the 429's
-``retry_after_seconds`` and ``Retry-After``), and which sends a claim keeps
-(``sends_after_claim``). Any change to a boundary here MUST be mirrored in the SQL,
-and the reverse.
+SAME boundaries. Only ``retry_after`` runs at request time: it answers what the SQL
+cannot, how long the caller must wait when the claim was refused (the 429's
+``retry_after_seconds`` and ``Retry-After``). Which sends a claim keeps is decided
+by the SQL itself, which prunes the list in the same ``UPDATE``;
+``sends_after_claim`` is NOT called by the request path — it is the pure reference
+of that prune, pinned by its unit test. Any change to a boundary here MUST be
+mirrored in the SQL, and the reverse.
 
 Boundaries:
 
@@ -58,7 +60,10 @@ def _whole_seconds_until(now: datetime, moment: datetime) -> int:
 
 
 def sends_after_claim(now: datetime, recent_sends: Sequence[datetime]) -> tuple[datetime, ...]:
-    """The send list a claim at ``now`` leaves: the last 24 h, oldest first, plus ``now``."""
+    """The send list a claim at ``now`` leaves: the last 24 h, oldest first, plus ``now``.
+
+    Reference only: the claim SQL (``api/user_invitations.py``) does this prune itself.
+    """
     return (*_sends_in_window(now, recent_sends), now)
 
 

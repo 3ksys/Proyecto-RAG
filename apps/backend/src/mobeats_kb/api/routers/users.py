@@ -60,12 +60,13 @@ authorizes them; nesting under a project would be a category error (design
 HEXAGONAL BOUNDARY: this module is in ``api/`` — the composition root — so it
 MAY talk directly to the database via the shared sessionmaker + set_tenant_guc,
 same pattern as ``api/routers/projects.py`` and ``api/routers/conversations.py``.
-There is no dedicated port/adapter for ``users`` yet — the handlers below are
-the first and only writers/readers of that table outside ``identity_adapter.py``
-and the CLI scripts, and the queries are simple enough (no scope-resolution
-logic) that a bespoke repository would be one extra layer with a single caller
-each. (This used to say ``users``/``role_grants``: PR2b dropped that table, and
-this module no longer touches it at all.)
+There is no dedicated port/adapter for ``users`` yet — the handlers below, and
+``api/user_invitations.py`` (the invitation claim and its error record, shared by
+``POST /users`` and the resend), are the only writers/readers of that table
+outside ``identity_adapter.py`` and the CLI scripts, and the queries are simple
+enough (no scope-resolution logic) that a bespoke repository would be one extra
+layer with a single caller each. (This used to say ``users``/``role_grants``: PR2b
+dropped that table, and this module no longer touches it at all.)
 """
 
 from __future__ import annotations
