@@ -1,0 +1,238 @@
+# Tasks — `usuarios-invitacion-y-borrado`
+
+Carril **Grande** (migración de `users`, ruta destructiva nueva, corte de sesiones, permiso IAM).
+Ciclo completo + 4R.
+
+- Fuentes autoritativas: `proposal.md`, `design.md` (D1-D11; manda sobre el proposal), `explore.md`,
+  `specs/` (6 capacidades: `user-invitations` nueva; deltas de `api-endpoints`, `identity-provisioning`,
+  `secrets-config`, `conversation-endpoints`, `frontend-app-shell`; 129 escenarios). Decisiones de
+  producto: Engram #3309. **Aprobado por el usuario el 2026-10-22**: ronda de preguntas, las dos
+  decisiones vetables del design (dominio también en el reenvío; los envíos fallidos cuentan) y toda
+  la copia de interfaz que inventó la spec.
+- **Nombres de test**: se usan EXACTAMENTE los que cita la spec. Un test que no se puede escribir con
+  ese nombre se reporta como contradicción, no se renombra en silencio.
+- **Strict TDD**: cada unidad arranca con sus tests en RED **observado** (fallo por aserción con rc=1,
+  nunca error de colección rc=2) y recién después GREEN. Un test de integración salteado NO cuenta:
+  `KB_REQUIRE_INTEGRATION=1` siempre, y `docker version` (nunca los puertos) antes de cada lote con
+  integración.
+- **Tabla RED/GREEN por unidad, obligatoria**: cada lote MUST persistir su tabla (formato al final de
+  este archivo) en `apply-progress.md` **y** en la sección "Evidencia" de su fase acá. Verify la exige
+  y falla CRITICAL sin ella.
+- Escritor único, lotes secuenciales por clúster de dependencias (techo ~250k tokens, piso ~4
+  unidades), **checkpoint del orquestador + fila `task metrics:row` entre lotes** (la escribe el
+  orquestador, nunca el agente).
+- Brief de cada lote: pedir explícitamente que el agente **reporte contradicciones con este archivo,
+  el design o la spec** en vez de resolverlas en silencio.
+- Copia de interfaz en **voseo**, literal de la spec. `openspec/` en español neutro.
+- Commits: uno por unidad, conventional en español, sin atribución de IA. **Nunca** stagear
+  `bash.exe.stackdump` ni `openspec/metrics/sdd-cycle-times.jsonl`. Respetar el EOL de cada archivo
+  (verificar con `git diff --stat` que el conteo sea proporcional). Los agentes no pushean.
+
+## Review Workload Forecast
+
+| Campo | Valor |
+|---|---|
+| Líneas cambiadas estimadas | ~5.500-7.500 (back prod ~1.400, back tests ~2.800, front prod ~900, front tests ~1.400, migración/Terraform/Helm/docs ~400; menos ~150 del retiro D10) |
+| Riesgo de presupuesto 400 líneas | High |
+| Entrega | **PR único con `size:exception`** (preferencia registrada del usuario; nunca PRs encadenados) |
+
+Decision needed before apply: No
+Chained PRs recommended: No
+Chain strategy: size-exception
+400-line budget risk: High
+
+### Unidades de trabajo (lotes)
+
+| Lote | Meta | Unidades | Tokens est. | Test dirigido | Arnés runtime | Rollback |
+|---|---|---|---|---|---|---|
+| B1 | Migración + errores + dominio + ciclo de vida (DELETE, PUT deactivation) + identidad | 8 | ~230k | pytest unit `test_users_router.py`, `test_rfc7807_handlers.py`, `test_email_domain.py`, `test_destructive_route_authorization.py` + integración `test_user_invitation_migration.py`, `test_users_lifecycle.py`, `test_identity_provisioning.py` | `alembic upgrade head` / `downgrade b7c8d9e0f1a2` en testcontainer; adapter de identidad real | `alembic downgrade b7c8d9e0f1a2` + revert de `routers/users.py` |
+| B2a | Invitación sin HTTP: settings, puerto, mensaje, throttle, SES/null/fake, composición | 6 | ~150k | pytest unit `test_settings_invitation_email.py`, `test_invitation_message.py`, `test_invitation_throttle.py`, `test_ses_invitation_mailer.py`, `test_invitation_mailer_composition.py` | N/A: sin consumidor HTTP todavía; el stub de cliente `sesv2` ejerce el adapter | revert de `ports/`, `application/services/invitation_*`, `adapters/email/` |
+| B2b | Invitación por HTTP: GET, envío en el alta, reenvío, throttle en base, auditoría y PII | 5 | ~220k | pytest unit `test_users_router.py`, `test_invitation_logging_pii.py` + integración `test_users_invitation.py` | `FakeInvitationMailer` por `dependency_overrides` sobre la app real + testcontainer | flag `invitation_email_enabled=false` → `NullInvitationMailer` |
+| B3 | Infra inerte + runbook | 4 | ~110k | pytest unit `test_iam_ses_wiring.py`, `test_invitation_chart_wiring.py` | `terraform -chdir=infra/terraform validate` (si está instalado) | variables SES vacías; revert de `infra/`, `charts/` |
+| B4 | Frontend | 7 | ~240k | vitest dirigido + guards transversales | N/A E2E: sin cambio de rutas; se cubre con vitest de página | revert de `apps/frontend/` (con el flag apagado la copia actual queda intacta) |
+
+**Refinamiento sobre el design (5 lotes, no 4), con razones:**
+
+1. El lote 2 del design (puerto · mensaje · throttle · SES/null/fake · composición · envío en `POST` ·
+   reenvío · PII) son 8 unidades de dos naturalezas: funciones puras/adapter con tests unit, y
+   orquestación HTTP con carreras e integración. Juntas superan el techo. Se parte en **B2a** (sin
+   HTTP) y **B2b** (HTTP). Ambas superan el piso.
+2. **Settings + validador** se mueven de B1 a B2a: su único consumidor en B1 era `invitations_enabled`
+   del `GET`, que también se mueve a B2b (es estado de invitación). B1 queda sin ningún símbolo de
+   invitación salvo la migración, que va en B1 porque es el único DDL del cambio y la auditoría del
+   `DELETE` necesita las columnas estables.
+3. **B3 depende de B2a**, no es independiente como dice el design: `test_every_invitation_setting_of_settings_py_is_wired_in_the_chart`
+   lee los settings de `api/settings.py`. Puede correr en worktree aislado **en paralelo con B2b**
+   (archivos disjuntos: `infra/`, `charts/`, `docs/setup/`, dos tests unit nuevos) — palanca
+   `9_parallel_writers`, con `--note` — solo si el orquestador lo decide; 4 unidades, en el piso.
+4. **`docs/planning/pendientes.md` sale de B3** (design) y va al commit que embarca la feature
+   (8.1): cerrar P-11/U-02b en un lote de infra declararía hecho algo que todavía no tiene UI.
+
+Orden por defecto: `B1 → B2a → B2b → B3 → B4 → gates`. B4 depende del contrato fijado por la spec y
+de los tipos de respuesta de B1/B2b; no se adelanta.
+
+## Fase 1 — B1: migración, errores, dominio y ciclo de vida
+
+- [ ] 1.0 `docker version`. Verificar que `b7c8d9e0f1a2` sigue siendo el head Alembic (`uv run alembic heads` desde `apps/backend`); si no, parar y reportar.
+- [ ] 1.1 Migración. RED (integración, `tests/integration/test_user_invitation_migration.py`): `test_user_invitation_migration_upgrades_and_downgrades_to_b7c8d9e0f1a2`, `test_invitation_recent_sends_check_rejects_more_than_five`, `test_invitation_last_error_check_rejects_a_code_outside_the_closed_set`, `test_mobeats_identity_has_no_privilege_on_the_invitation_columns` (`has_column_privilege` sobre las 3 columnas). GREEN: `…/postgres/versions/20261022_0001_c8d9e0f1a2b3_user_invitation_state.py` (DDL a mano de D1, `SET LOCAL lock_timeout = '5s'`, sin GRANT nuevo; `downgrade()` = 3× `DROP COLUMN`, pérdida declarada en el docstring). Downgrade verificado a `b7c8d9e0f1a2` explícito, nunca `-1`.
+- [ ] 1.2 Errores. RED (unit, `tests/unit/test_rfc7807_handlers.py`): `test_user_management_error_maps_each_code_to_its_status_and_extensions` (parametrizado por los 8 `code`; extensiones **ausentes**, no null; `Retry-After` en los dos 429), `test_user_management_error_detail_never_contains_ids_or_emails`. GREEN: `application/services/user_management_errors.py` (stdlib), handler en `api/error_handlers.py` registrado antes del catch-all, subclase de `ProblemDetail` (molde `DriveFolderAlreadyLinkedProblem`).
+- [ ] 1.3 Dominio. RED: `test_allowed_email_domain_ignores_case_and_rejects_subdomains_and_suffixes` (unit, `tests/unit/test_email_domain.py`: `Persona@TEKIIO.com` acepta; `x@sub.tekiio.com`, `x@nottekiio.com`, `x@tekiio.com.evil` y sin `@` rechazan), `test_post_users_rejects_an_email_outside_the_workspace_domains_with_sorted_domains`, `test_post_users_accepts_any_domain_when_the_workspace_domains_are_empty` (unit, `test_users_router.py`), `test_post_users_domain_check_runs_before_the_duplicate_check` (integración, `tests/integration/test_users_lifecycle.py`: email duplicado fuera de dominio → 422, nunca 409). GREEN: `application/services/email_domain.py` (`allowed_email_domain`, `sorted_domains`; último `@`, `casefold()` en ambos lados, igualdad exacta) y llamada en el handler de `POST /users` antes de abrir la transacción (`Depends(get_settings)`). Regresión verde: todos los `test_post_users_*` existentes de la spec (MODIFIED) y `test_post_users_duplicate_email_returns_409_not_500`.
+- [ ] 1.4 `DELETE /users/{user_id}`. RED (integración, `test_users_lifecycle.py`): `test_delete_users_removes_a_pending_user_with_204`, `test_delete_users_on_a_non_pending_user_returns_409_and_keeps_the_row` (active **e** inactive), `test_delete_users_on_self_returns_422`, `test_delete_users_rejects_without_permission_unknown_cross_org_and_non_uuid_ids`, `test_delete_users_referenced_by_a_foreign_key_returns_409_not_500`, `test_delete_users_racing_the_first_login_never_deletes_an_active_user` (dos sesiones, molde `test_users_admin_role.py`, los dos órdenes). Unit: `test_every_destructive_route_declares_its_containment` (fila nueva en `DESTRUCTIVE_ROUTE_INVENTORY`: `CAPABILITY` `crear_editar_desactivar_usuarios`, `destroys_rows=True`) — RED observado = la ruta registrada sin fila hace fallar el guard nombrándola. GREEN: núcleo sin commit `delete_pending_user(conn, *, target_id, actor_id)` en `api/routers/users.py` (`SELECT … FOR UPDATE` + `DELETE … WHERE id=:id AND status='pending'`; FK 23503 → `user_referenced`); orden self (422) → existe (404) → estado (409).
+- [ ] 1.5 `PUT /users/{user_id}/deactivation`. RED: `test_deactivation_body_rejects_non_bool_missing_and_extra_fields` (unit; `StrictBool`, `extra="forbid"`); integración en `test_users_lifecycle.py`: `test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next`, `test_deactivation_of_a_pending_user_leaves_it_inactive`, `test_reactivation_returns_pending_without_idp_subject_and_active_with_it`, `test_deactivation_to_the_current_state_is_a_noop_without_floor_or_audit`, `test_deactivation_on_self_returns_422`, `test_deactivation_without_permission_returns_403`, `test_concurrent_deactivation_of_the_two_last_admins_leaves_one_active` (dos sesiones; actor no-Admin con permiso), `test_deactivation_and_admin_role_change_take_locks_in_the_same_order` (dos sesiones, T1 retiene locks; sin deadlock). GREEN: `DeactivationRequest` en `api/schemas/users.py`; núcleo `apply_deactivation_change(conn, *, target_id, actor_id, deactivate)`: `_LOCK_ACTIVE_ADMINS_SQL` **antes** del objetivo `FOR UPDATE OF u`; desactivar escribe `tokens_valid_from = revocation_floor()` (nunca `now()`, C1); reactivar `status = CASE WHEN idp_subject IS NULL THEN 'pending' ELSE 'active' END` sin tocar `tokens_valid_from`; no-op sin escritura; responde `UserManagementItem`.
+- [ ] 1.6 Auditoría de ciclo de vida. RED (integración): `test_user_lifecycle_audit_lines_carry_ids_and_statuses_only`, `test_rejected_lifecycle_actions_emit_no_audit_line` — leídos con un handler en el **logger raíz real** (no `caplog`). GREEN: `application/services/user_lifecycle_audit.py` (molde `admin_role_audit.py`; `user_lifecycle_changed: org_id actor_id target_id action before_status after_status`), emitida **después** del commit.
+- [ ] 1.7 Identidad (D2, sin código nuevo de producción salvo que un test lo exija → reportar). RED/fijación (integración, `tests/integration/test_identity_provisioning.py`): `test_deactivation_endpoint_returns_401_on_the_next_request_by_id`, `test_login_of_a_deactivated_user_with_self_service_on_returns_401_without_a_new_row`, `test_reactivating_a_never_logged_in_user_returns_it_to_pending_and_login_activates_it`, `test_a_token_issued_before_deactivation_stays_rejected_after_reactivation`, `test_login_after_deleting_a_pending_user_self_provisions_without_subject`, `test_login_after_deleting_a_pending_user_without_self_service_returns_401`. Regresión verde: `test_deactivating_user_blocks_next_request_without_logout`, `test_tokens_valid_from_invalidates_older_iat_tokens`, `test_missing_iat_is_rejected_when_tokens_valid_from_is_set`. **Nota TDD**: estos tests fijan comportamiento que ya existe (D2 lo verificó); su RED se observa antes de 1.4/1.5 (ruta inexistente → 404/405) o, si se escriben después, con una mutación puntual — declararlo en la tabla.
+- [ ] 1.8 Gates del lote (desde `apps/backend`): `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy src` · `uv run lint-imports`; pytest dirigido con `KB_REQUIRE_INTEGRATION=1 … --no-cov` sobre los archivos tocados **+ grep sin `head` en `tests/` de `routers.users`/`create_user`/`ListUsersResponse`/`UserManagementItem`** (un fake o mock que arma la respuesta rompe en otro archivo). Contar tests reportados; no pipear el exit code (`${PIPESTATUS[0]}`). Persistir tabla RED/GREEN.
+
+**Checkpoint del orquestador** (fila de métricas) antes de B2a.
+
+## Fase 2 — B2a: invitación sin HTTP
+
+- [ ] 2.1 Settings. RED (unit, `tests/unit/test_settings_invitation_email.py`): `test_invitation_settings_default_to_disabled_and_empty`, `test_invitation_email_enabled_requires_a_sender_with_at_sign`, `test_invitation_email_enabled_requires_a_ses_region`, `test_invitation_email_enabled_requires_an_https_frontend_origin`. GREEN: 5 settings en `api/settings.py` + validador `_require_coherent_invitation_email` (molde `:1130`).
+- [ ] 2.2 Puerto + dobles. RED: `test_null_invitation_mailer_send_returns_failed_unexpected_without_raising` (y que loguea ERROR). GREEN: `ports/invitation_mailer_port.py` (`InvitationErrorCode`, `InvitationMessage`, `SendOutcome`, `InvitationMailerPort` con `enabled`), `infrastructure/adapters/email/{__init__,null_invitation_mailer}.py`, `tests/support/invitation_doubles.py` (`FakeInvitationMailer`, resultado programable, registro de mensajes; molde `drive_sync_doubles.py`). `uv run lint-imports` verde (puerto sin infraestructura).
+- [ ] 2.3 Mensaje. RED (unit, `tests/unit/test_invitation_message.py`): `test_invitation_message_has_the_exact_subject_and_body`, `test_invitation_message_falls_back_to_hola_and_un_administrador`, `test_invitation_message_escapes_names_and_link_in_html` (`<script>` en nombres y `"` en el `href`), `test_invitation_message_html_has_no_remote_resources`. GREEN: `application/services/invitation_message.py` (texto de #3309, `html.escape(..., quote=True)` en todo valor interpolado).
+- [ ] 2.4 Throttle puro. RED (unit, `tests/unit/test_invitation_throttle.py`): `test_retry_after_returns_cooldown_within_60_seconds`, `test_retry_after_allows_a_send_at_exactly_60_seconds`, `test_retry_after_returns_daily_limit_at_five_sends_in_24_hours`, `test_retry_after_forgets_sends_older_than_24_hours` (incluir un envío de hace 25 min y uno de hace 24 h + 1 s, para que `hours → minutes` muera). GREEN: `application/services/invitation_throttle.py` (constantes + `retry_after(now, last_sent_at, recent_sends) -> (code, seconds)`).
+- [ ] 2.5 Adapter SES. RED (unit, `tests/unit/test_ses_invitation_mailer.py`, fábrica de cliente stub async CM): `test_ses_mailer_sends_the_exact_send_email_kwargs`, `test_ses_mailer_omits_configuration_set_name_when_empty`, `test_ses_mailer_maps_each_aws_error_to_its_closed_code` (parametrizado por cada código de D7 + `EndpointConnectionError` + timeouts), `test_ses_mailer_maps_an_unexpected_exception_to_failed_unexpected`, `test_ses_mailer_total_ceiling_returns_timeout` (reloj/stub colgado; sin dormir 8 s reales). GREEN: `infrastructure/adapters/email/ses_invitation_mailer.py` (`aioboto3.Session` por proceso, `sesv2` por llamada, `Config(connect_timeout=2, read_timeout=4, retries=…)`, `asyncio.timeout(8)`, `formataddr`, log WARNING **sin** `exc_info` ni `str(exc)`). Confirmar que `aioboto3`/`botocore` ya están en `pyproject.toml` (molde `s3_adapter.py`); si no, parar y reportar (dependencia nueva = decisión).
+- [ ] 2.6 Composición. RED (unit, `tests/unit/test_invitation_mailer_composition.py`): `test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off`, `test_get_invitation_mailer_returns_the_ses_mailer_when_the_flag_is_on`. GREEN: `get_invitation_mailer()` `lru_cache` en `api/dependencies/__init__.py` (limpiar el cache entre tests).
+- [ ] 2.7 Gates del lote: los cuatro estáticos + pytest dirigido de los 5 archivos nuevos + `test_settings_*` existentes (el validador nuevo no debe romper otros settings). Persistir tabla RED/GREEN.
+
+**Checkpoint del orquestador** antes de B2b.
+
+## Fase 3 — B2b: invitación por HTTP
+
+- [ ] 3.0 `docker version`.
+- [ ] 3.1 `GET /users`. RED: `test_get_users_reports_invitations_enabled_from_the_flag` (unit, `test_users_router.py`), `test_get_users_exposes_invitation_state_only_for_pending_users` (integración, `tests/integration/test_users_invitation.py`). Regresión: `test_get_users_management_returns_subject_and_status`, `test_get_users_management_without_permission_returns_403`. GREEN: `InvitationState`, `UserManagementRow.invitation`, `ListUsersResponse.invitations_enabled` en `api/schemas/users.py`; `sends_last_24h` calculado con el mismo `:now` del reloj inyectable.
+- [ ] 3.2 Envío en el alta. RED: unit `test_post_users_with_the_flag_off_reports_disabled_and_never_sends`, `test_post_users_response_carries_the_invitation_status`; integración `test_post_users_with_a_failing_mailer_still_returns_201_with_invitation_failed`, `test_post_users_with_an_accepting_mailer_returns_201_sent_to_the_row_email`, `test_post_users_sends_only_after_the_row_is_committed` (el fake lee la fila desde **otra** conexión al recibir `send`), `test_a_stale_send_result_does_not_overwrite_a_later_claim`. GREEN: `api/user_invitations.py` (reclamo en el `INSERT` si `enabled`; envío después del commit; registro de error guardado por `invitation_last_sent_at=:claimed_at` en txn corta, cuyo fallo de base se loguea y no cambia el 201; auditoría `invitation_sent`); `CreateUserResponse.invitation.status ∈ {sent, failed, disabled}`. Los `test_post_users_*` existentes siguen verdes con el mailer por `dependency_overrides`.
+- [ ] 3.3 Reenvío. RED (integración, `test_users_invitation.py`): `test_resend_invitation_with_the_flag_off_returns_409_and_claims_nothing`, `test_resend_invitation_without_permission_or_cross_org_sends_nothing`, `test_resend_invitation_sends_to_the_email_of_the_row`, `test_resend_invitation_ignores_any_recipient_in_the_request`, `test_resend_invitation_to_a_non_pending_user_returns_409_and_sends_nothing`, `test_resend_invitation_outside_the_workspace_domains_returns_422_and_keeps_the_row`, `test_resend_invitation_failure_exposes_only_the_closed_code`. GREEN: `POST /users/{user_id}/invitation` en `api/routers/users.py` + `ResendInvitationResponse`; orden `enabled` (409) → `FOR UPDATE` (404/409) → dominio (422) → reclamo D4 → commit → envío → registro → 200.
+- [ ] 3.4 Throttle en base. RED (integración): `test_second_resend_within_60_seconds_returns_429_cooldown`, `test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429` (envíos separados por **más de 24 min** con reloj inyectado, y al menos dos `failed`), `test_two_concurrent_resends_claim_exactly_once` (dos sesiones). GREEN: `_CLAIM_INVITATION_SQL` de D4 en `api/user_invitations.py`; 0 filas → 429 con `retry_after` calculado sobre la fila bloqueada + header `Retry-After`.
+- [ ] 3.5 Auditoría y PII. RED: `test_invitation_logs_never_contain_the_email_on_the_real_root_logger` (unit, `tests/unit/test_invitation_logging_pii.py`: configuración real de logging de la app, handler en el logger raíz, alta + reenvío + fallo de SES cuyo mensaje contiene el email; ni email ni local-part), `test_invitation_sent_audit_line_carries_ids_and_outcome_only` (integración). GREEN: ajustes de log en `api/user_invitations.py` y el adapter.
+- [ ] 3.6 Gates del lote: estáticos + pytest dirigido con `KB_REQUIRE_INTEGRATION=1` de `test_users_router.py`, `test_users_lifecycle.py`, `test_users_invitation.py`, `test_users_admin_role.py`, `test_users_subject_assignment.py`, `test_invitation_logging_pii.py`, `test_destructive_route_authorization.py` + grep sin `head` de `create_user`/`CreateUserResponse` en `tests/`. Persistir tabla RED/GREEN.
+
+**Checkpoint del orquestador** antes de B3.
+
+## Fase 4 — B3: infra inerte y runbook
+
+- [ ] 4.1 Módulo IAM. RED (unit, textual, `tests/unit/test_iam_ses_wiring.py`, molde `test_drive_chart_wiring.py`): `test_iam_ses_statement_exists_only_when_the_identity_arn_is_set`, `test_iam_ses_statement_is_conditioned_on_the_from_address` (única acción `ses:SendEmail`, condición `ses:FromAddress`, precondición identidad-sin-remitente). GREEN: `infra/terraform/modules/iam/{variables,main,outputs}.tf` (3 variables `""`, `dynamic "statement"` `SesSendInvitation`, `lifecycle.precondition` en `aws_iam_role_policy.backend`, output `ses_send_enabled`).
+- [ ] 4.2 Root + dev. RED: `test_dev_tfvars_ships_the_ses_variables_empty`. GREEN: `infra/terraform/{main,variables}.tf` pasan las 3; `infra/terraform/envs/dev.tfvars` con `""` y comentario que apunta al runbook de 4.4.
+- [ ] 4.3 Chart. RED (unit, `tests/unit/test_invitation_chart_wiring.py`): `test_invitation_settings_are_wired_in_the_app_configmap`, `test_no_invitation_setting_travels_by_secret`, `test_every_invitation_setting_of_settings_py_is_wired_in_the_chart`, `test_invitation_settings_ship_disabled_in_values_and_values_dev`. GREEN: `charts/mobeats-kb/templates/configmaps.yaml` (5 claves desde `appConfig.*`), `values.yaml`, `values-dev.yaml` (`invitationEmailEnabled: false`, resto `""`). Regresión: `test_drive_chart_wiring.py`.
+- [ ] 4.4 Runbook `docs/setup/invitaciones-ses-runbook.md` (+ entrada en `docs/setup/README.md`): prerrequisitos = respuestas del checklist SES de `explore.md` (cuenta, región, identidad verificada, sandbox/producción, configuration set); qué setear en `envs/dev.tfvars` (`ses_identity_arn`, `ses_configuration_set_arn`, `ses_from_address`) y en `values-dev.yaml` (`invitationEmailEnabled`, `invitationSender`, `invitationSenderName`, `sesRegion`, `sesConfigurationSet`); orden (`terraform apply` antes del flag); verificación con un alta real a una casilla de prueba (copia `sent`, `MessageId` en el log, `invitation_sent outcome=sent`) y un reenvío dentro de 60 s → 429; rollback = flag `false` (→ `NullInvitationMailer`) y variables vacías + `terraform apply` quita el statement; `alembic downgrade` NO es parte del rollback del envío.
+- [ ] 4.5 Gates del lote: pytest dirigido de los dos archivos nuevos + `test_drive_chart_wiring.py`; si `terraform` está instalado, verbatim de `.gitlab/ci/infra.yml` con `TF_ROOT=infra/terraform`: `terraform -chdir="$TF_ROOT" fmt -recursive -check`, `terraform -chdir="$TF_ROOT" init -backend=false -input=false`, `terraform -chdir="$TF_ROOT" validate`; si no, **declararlo** (CI lo corre). CI no corre `helm lint`; correr `helm template charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml` solo si `helm` está instalado y las dependencias están, si no declararlo. Persistir tabla RED/GREEN.
+
+**Checkpoint del orquestador** antes de B4.
+
+## Fase 5 — B4: frontend
+
+Todo desde cwd con `C:/` en MAYÚSCULA; contar archivos que reportaron aserciones (vitest sale 0 sin arrancar archivos).
+
+- [ ] 5.1 Tipos + errores. RED (`tests/unit/lib/users/userActionErrors.test.ts`): `test_user_action_error_maps_each_code_to_its_copy` (los 8 `code` con la copia literal de la tabla de la spec), `test_user_action_error_joins_allowed_domains_with_o` ("a", "a o b", "a, b o c"). GREEN: `types/api.ts` (`InvitationState`, `UserManagementRow.invitation`, `ListUsersResponse.invitations_enabled`, `CreateUserResponse.invitation`), `lib/users/userActionErrors.ts` (pura; decide por `problem.code`; **dos** copias de dominio por contexto: alta "Solo se pueden dar de alta mails de {dominios}." y acciones del modal "Solo se pueden invitar mails de {dominios}.").
+- [ ] 5.2 Hooks. RED (`tests/unit/lib/api/use{DeleteUser,SetUserDeactivation,ResendInvitation}.test.ts`): `test_use_delete_user_deletes_the_user_route_and_only_invalidates_users`, `test_use_set_user_deactivation_puts_the_deactivation_route_and_only_invalidates_users`, `test_use_resend_invitation_posts_the_invitation_route_and_only_invalidates_users`. GREEN: `lib/api/useDeleteUser.ts`, `useSetUserDeactivation.ts`, `useResendInvitation.ts` (`onSuccess` de hook solo invalida `["users"]`).
+- [ ] 5.3 `NewUserModal`. RED (`tests/unit/components/NewUserModal.test.tsx`): `test_new_user_modal_success_text_follows_the_invitation_status`, `test_new_user_modal_shows_the_domain_rejection_built_from_allowed_domains`. Regresión verde sin cambios: `test_new_user_modal_submit_button_says_crear_usuario_and_never_promises_an_invitation`, `test_new_user_modal_submit_shows_pending_ui_and_disables_cancelar`, `test_new_user_modal_success_shows_the_google_login_link_instead_of_closing`, `test_new_user_modal_copiar_link_writes_the_url_and_says_copiado`, `test_new_user_modal_copy_failure_keeps_the_link_visible`, `test_new_user_modal_listo_closes_the_modal`, `test_new_user_modal_late_resolution_after_close_does_not_show_success`, `test_new_user_modal_late_rejection_after_close_and_reopen_shows_no_error`. GREEN: `onCreateUser: (input) => Promise<InvitationSendStatus | void>`; tres textos; link + "Copiar link" + "Listo" en los tres; `attemptRef` intacto; `useCreateUser` devuelve la respuesta.
+- [ ] 5.4 `EditUserModal` — acciones de acceso. RED (`tests/unit/components/EditUserModal.test.tsx`): `test_edit_user_modal_offers_lifecycle_actions_by_status`, `test_edit_user_modal_hides_deactivate_for_self_with_a_note`, `test_edit_user_modal_delete_confirmation_warns_and_cancel_does_not_call`, `test_edit_user_modal_deactivate_confirmation_calls_once_with_deactivated_true`, `test_edit_user_modal_reactivate_calls_once_with_deactivated_false`. GREEN: `view: "form" | {confirm: "role"|"delete"|"deactivate"|"reactivate"}` en el mismo `FormModalShell`; copias literales; éxito cierra el modal.
+- [ ] 5.5 `EditUserModal` — invitación y resultados tardíos. RED: `test_edit_user_modal_hides_resend_invitation_when_invitations_are_disabled` (ni deshabilitado), `test_edit_user_modal_resend_shows_the_sent_or_failed_result_inline`, `test_edit_user_modal_resend_429_shows_the_copy_of_its_code`, `test_edit_user_modal_late_action_result_after_close_does_not_touch_the_reopened_modal` (eliminar, desactivar y reenviar). GREEN: sección "Invitación"; `mountedRef` → `attemptRef` (avanza al abrir, cerrar y desmontar) en TODOS los handlers, incluido el cambio de tipo. Regresión: tests existentes del cambio de tipo y la autodegradación.
+- [ ] 5.6 Tabla y página. RED: `test_user_table_row_shows_the_invitation_state_under_the_status_pill_only_for_pending` (`UserTableRow.test.tsx`), `test_filter_users_by_search_ignores_the_invitation_line` (`tests/unit/lib/usersFilter.test.ts`), `test_users_page_delete_closes_the_modal_without_refetching_the_deleted_id` (`tests/unit/app/users-page.test.tsx`). GREEN: `components/molecules/UserTableRow.tsx` (precedencia error → envío `{dd/mm}` local → nada), `app/(app)/users/page.tsx` (cablea hooks, `invitations_enabled`, `editingUser = null` tras eliminar).
+- [ ] 5.7 Retiro D10. Borrar `components/organisms/DeactivateUserModal.tsx` y `tests/unit/components/DeactivateUserModal.test.tsx`; actualizar comentarios de `types/users.ts`, `app/(app)/users/page.tsx`, `components/organisms/ShareConversationModal.tsx`. En el mismo commit: `grep -rn DeactivateUserModal apps/ openspec/specs/` **sin `head`** debe dar 0 en código y 0 en specs vivos. Los registros históricos (`openspec/changes/archive/**`, `openspec/metrics/figma-migration-ledger.json`) NO se editan: son historia, no norma.
+- [ ] 5.8 Gates del lote: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`, vitest dirigido de los archivos tocados **+ guards transversales** (`token-ledger`, `text-field`, contraste, `no-light-mode`, `no-viewport-height-in-app-shell-pages`); contar archivos reportados. Persistir tabla RED/GREEN.
+
+**Checkpoint del orquestador** antes de gates.
+
+## Fase 6 — Gates (una vez, en orden, nunca concurrentes)
+
+- [ ] 6.1 Estáticos backend verbatim de `.gitlab/ci/lint.yml` (desde `apps/backend`): `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src`, `uv run lint-imports`. Frontend (desde `apps/frontend`): `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`. Raíz: `python scripts/check-spec-citations.py`, `task ci:validate`. Terraform verbatim de `.gitlab/ci/infra.yml` si está instalado (si no, declarado).
+- [ ] 6.2 Suite backend completa UNA vez: `docker version`, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`, partida por lista ordenada de archivos (unit sin techos · integración en 2 chunks · techos `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py` aislados en su chunk, en background). Redirigir a archivo, leer `${PIPESTATUS[0]}`, contar archivos y tests. Incluye la migración up/down de 1.1.
+- [ ] 6.3 Suite frontend completa UNA vez, **después** de la de backend, en background (~15 min con coverage), cwd `C:/` en mayúscula; contar archivos reportados vs total.
+- [ ] 6.4 Persistir evidencia de gates acá y en `apply-progress.md`.
+
+## Fase 7 — Review, corrección, mutación, verify
+
+- [ ] 7.1 Preparar `review-start`: árbol sin modificaciones ajenas (commitear o apartar `openspec/config.yaml`, métricas, etc.), política escrita y revisada antes, `--intended-untracked-manifest` con todos los archivos nuevos.
+- [ ] 7.2 **4R completo** (migración, ruta destructiva, revocación de sesiones, IAM): los cuatro lentes en un mismo mensaje; un único lote de refuter para hallazgos inferenciales.
+- [ ] 7.3 Una sola transacción de corrección (unidades atómicas, RED observado por unidad) → validador acotado.
+- [ ] 7.4 Mutación AL FINAL sobre el código que se embarca (tabla de abajo). Backup con `cp` re-tomado inmediatamente antes de cada mutante, sha256 antes de mutar y después de revertir; aplicación con **exactamente un match verificado** (assert/conteo OK-MISS, nunca imprimir "listo"); solo los tests relevantes; muerto = rc=1 por aserción, nunca rc=2; revertir con `cp`, jamás `git checkout --`. Un sobreviviente se mata con un test nuevo o se declara **equivalente con razonamiento sobre el código**.
+- [ ] 7.5 Verify contra los 129 escenarios de las 6 capacidades.
+
+### Mutantes obligatorios (guards y fronteras)
+
+Los símbolos SQL con nombre propuesto (`_DELETE_PENDING_USER_SQL`, `_CLAIM_INVITATION_SQL`, …) pueden
+cambiar de nombre en apply; si cambian, el lote actualiza esta tabla.
+
+| # | Archivo:símbolo | Mutación | Test que lo mata |
+|---|---|---|---|
+| M1 | `application/services/email_domain.py:allowed_email_domain` | quitar `casefold()` (en cualquiera de los dos lados) | `test_allowed_email_domain_ignores_case_and_rejects_subdomains_and_suffixes` |
+| M2 | ídem | `domain in allowed` → `any(domain.endswith(d) …)` (acepta subdominio/sufijo) | ídem |
+| M3 | ídem | tupla vacía → rechazo | `test_post_users_accepts_any_domain_when_the_workspace_domains_are_empty` |
+| M4 | `api/routers/users.py:create_user` | dominio movido después del chequeo de duplicado | `test_post_users_domain_check_runs_before_the_duplicate_check` |
+| M5 | `api/routers/users.py:_DELETE_PENDING_USER_SQL` | quitar `AND status='pending'` | `test_delete_users_racing_the_first_login_never_deletes_an_active_user` — **posible equivalente** mientras el `FOR UPDATE` + chequeo de estado sigan (ver nota) |
+| M6 | `api/routers/users.py:delete_pending_user` | quitar `FOR UPDATE` del `SELECT` | ídem — **posible equivalente** mientras siga M5 |
+| M7 | ídem | M5 + M6 juntos | `test_delete_users_racing_the_first_login_never_deletes_an_active_user` (MUST morir) |
+| M8 | `delete_pending_user` / `apply_deactivation_change` | quitar el chequeo self | `test_delete_users_on_self_returns_422`, `test_deactivation_on_self_returns_422` |
+| M9 | `apply_deactivation_change` | `if not others` → `if False` (guarda último Admin) | `test_concurrent_deactivation_of_the_two_last_admins_leaves_one_active` |
+| M10 | ídem | invertir el orden: objetivo `FOR UPDATE` antes de `_LOCK_ACTIVE_ADMINS_SQL` | `test_deactivation_and_admin_role_change_take_locks_in_the_same_order` |
+| M11 | ídem | quitar `tokens_valid_from = :floor` | `test_a_token_issued_before_deactivation_stays_rejected_after_reactivation` (el 401 inmediato de `test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next` lo da `status`, no el piso: ese test solo lo mata si afirma el valor del piso) |
+| M12 | ídem | `revocation_floor()` → `now()` | `test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next` (afirmar piso = segundo siguiente) |
+| M13 | ídem | `CASE` de reactivación → siempre `'active'` | `test_reactivation_returns_pending_without_idp_subject_and_active_with_it`, `test_reactivating_a_never_logged_in_user_returns_it_to_pending_and_login_activates_it` |
+| M14 | ídem | no-op escribe igual (piso + audit) | `test_deactivation_to_the_current_state_is_a_noop_without_floor_or_audit` |
+| M15 | `application/services/invitation_throttle.py` + `_CLAIM_INVITATION_SQL` | `60` → `0` / `59` / `61` | `test_retry_after_allows_a_send_at_exactly_60_seconds`, `test_retry_after_returns_cooldown_within_60_seconds`, `test_second_resend_within_60_seconds_returns_429_cooldown` |
+| M16 | ídem | `< 5` → `<= 5` | `test_retry_after_returns_daily_limit_at_five_sends_in_24_hours`, `test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429` |
+| M17 | ídem | `24 hours` → `24 minutes` | `test_retry_after_forgets_sends_older_than_24_hours`, `test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429` |
+| M18 | `api/user_invitations.py` | un envío `failed` devuelve el cupo (quita su timestamp) | `test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429` |
+| M19 | ídem | el alta no reclama en el `INSERT` | ídem |
+| M20 | `_CLAIM_INVITATION_SQL` | quitar `AND u.status = 'pending'` | **posible equivalente** (el `FOR UPDATE` + chequeo previo da 409); declarar con razonamiento |
+| M21 | reenvío en `api/routers/users.py` | quitar el chequeo de estado previo al reclamo | `test_resend_invitation_to_a_non_pending_user_returns_409_and_sends_nothing` (daría 429) |
+| M22 | `api/user_invitations.py` | destinatario = email del actor / de un cuerpo, no de la fila | `test_resend_invitation_sends_to_the_email_of_the_row`, `test_resend_invitation_ignores_any_recipient_in_the_request` |
+| M23 | `_RECORD_INVITATION_ERROR_SQL` | quitar `AND invitation_last_sent_at = :claimed_at` | `test_a_stale_send_result_does_not_overwrite_a_later_claim` |
+| M24 | `api/user_invitations.py` | `send()` antes del commit | `test_post_users_sends_only_after_the_row_is_committed` |
+| M25 | `ses_invitation_mailer.py:SesInvitationMailer.send` | quitar el `except Exception` catch-all | `test_ses_mailer_maps_an_unexpected_exception_to_failed_unexpected` (+ el alta debe dar 201 `failed`, no 500) |
+| M26 | ídem | quitar `asyncio.timeout(8)` | `test_ses_mailer_total_ceiling_returns_timeout` |
+| M27 | ídem | `str(exc)` / `exc_info=True` en el log WARNING | `test_invitation_logs_never_contain_the_email_on_the_real_root_logger` |
+| M28 | ídem | `ConfigurationSetName` siempre presente | `test_ses_mailer_omits_configuration_set_name_when_empty` |
+| M29 | `invitation_message.py:build_invitation_message` | quitar `html.escape` (nombres y `href`, uno por vez) | `test_invitation_message_escapes_names_and_link_in_html` |
+| M30 | `api/dependencies/__init__.py:get_invitation_mailer` | selección invertida | `test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off` |
+| M31 | `api/settings.py:_require_coherent_invitation_email` | quitar el requisito `https://` | `test_invitation_email_enabled_requires_an_https_frontend_origin` |
+| M32 | `infra/terraform/modules/iam/main.tf` `SesSendInvitation` | `for_each` sin condición (`[1]`) / quitar la `condition` `ses:FromAddress` | `test_iam_ses_statement_exists_only_when_the_identity_arn_is_set`, `test_iam_ses_statement_is_conditioned_on_the_from_address` |
+| M33 | `tests/unit/test_destructive_route_authorization.py:DESTRUCTIVE_ROUTE_INVENTORY` | quitar la fila de `DELETE /users/{user_id}` | `test_every_destructive_route_declares_its_containment` |
+| M34 | `api/error_handlers.py` (handler `UserManagementError`) | extensión `null` en vez de ausente | `test_user_management_error_maps_each_code_to_its_status_and_extensions` |
+| M35 | `components/organisms/EditUserModal.tsx` | quitar el chequeo de `attemptRef` (uno por handler: eliminar, desactivar, reenviar) | `test_edit_user_modal_late_action_result_after_close_does_not_touch_the_reopened_modal` |
+| M36 | ídem | quitar el ocultamiento de "Reenviar invitación" con `invitations_enabled` falso | `test_edit_user_modal_hides_resend_invitation_when_invitations_are_disabled` |
+| M37 | `components/organisms/NewUserModal.tsx` | quitar el chequeo de `attemptRef` | `test_new_user_modal_late_resolution_after_close_does_not_show_success`, `test_new_user_modal_late_rejection_after_close_and_reopen_shows_no_error` |
+| M38 | `lib/users/userActionErrors.ts` | decidir por `status` en vez de `problem.code` | `test_user_action_error_maps_each_code_to_its_copy` |
+
+**Nota M5-M7 y M20 (pares redundantes).** `DELETE` y el reclamo tienen DOS guardas sobre el mismo
+hecho (lock + chequeo previo, y `WHERE status='pending'`). Quitar una sola puede ser indistinguible
+desde fuera; el par junto MUST morir. Si una sobrevive, se declara equivalente con razonamiento sobre
+el código (precedente: `streaming-e-hilo-de-conversacion`), no se borra la guarda.
+
+## Fase 8 — Cierre en el commit que embarca la feature
+
+- [ ] 8.1 `docs/planning/pendientes.md`, en el último commit de la feature (antes de `review-start`, para que entre al target): marcar **P-11** y **U-02** (U-02b) cerrados con fecha y cambio `usuarios-invitacion-y-borrado`, moverlos a "Cerrados"; **agregar un ítem abierto nuevo**: "Encender el envío de invitaciones en dev" — bloqueado por las respuestas del checklist SES (`explore.md`), apuntando a `docs/setup/invitaciones-ses-runbook.md`, para que el embarque inerte no se lea como hecho.
+- [ ] 8.2 Grepear en `openspec/specs/` (sin `head`) cada símbolo borrado o reemplazado (`DeactivateUserModal`, `mountedRef` de `EditUserModal`) por menciones normativas; un MUST colgado se reporta antes de archivar.
+
+## Fase 9 — Pasos manuales (usuario, fuera del ciclo)
+
+- [ ] 9.1 Responder el checklist SES y seguir el runbook de 4.4 en dev.
+- [ ] 9.2 UI en dev con el flag apagado: alta muestra la copia `disabled`, sin "Reenviar"; eliminar un `pending`, desactivar y reactivar.
+
+## Formato de la tabla RED/GREEN (obligatoria por lote)
+
+| Unidad | Test | RED (rc, motivo por aserción) | GREEN (rc) | Commit |
+|---|---|---|---|---|
+| 1.1 | `test_…` | 1 — `assert 'invitation_last_sent_at' in cols` | 0 | `abc1234` |
+
+Un test sin RED observado (p. ej. fijación de comportamiento existente) lleva "fijación" en la columna
+RED y la mutación con la que se comprobó que puede fallar.
+
+## Plan de commits (uno por unidad, español, sin atribución)
+
+- B1: `feat(db): agregar estado de invitación a users` · `feat(api): errores de gestión de usuarios con code cerrado` · `feat(users): restringir el alta a los dominios del Workspace` · `feat(users): eliminar usuarios pending` · `feat(users): desactivar y reactivar usuarios` · `feat(users): auditar el ciclo de vida` · `test(identity): fijar login y revocación tras desactivar y borrar`.
+- B2a: `feat(config): settings de invitación por mail` · `feat(invitations): puerto y mailer deshabilitado` · `feat(invitations): mensaje de invitación` · `feat(invitations): throttle de reenvío` · `feat(invitations): adapter de SES` · `feat(invitations): composición del mailer`.
+- B2b: `feat(users): estado de invitación en el listado` · `feat(users): enviar la invitación al dar de alta` · `feat(users): reenviar la invitación` · `feat(users): limitar reenvíos por ventana` · `test(invitations): logs sin emails en el logger raíz`.
+- B3: `feat(infra): permiso SES condicional en IAM` · `chore(infra): variables SES vacías en dev` · `feat(chart): settings de invitación en el ConfigMap` · `docs(setup): runbook de habilitación de invitaciones`.
+- B4: `feat(frontend): tipos y copias de errores de usuarios` · `feat(frontend): hooks de ciclo de vida de usuarios` · `feat(frontend): estado de invitación en el alta` · `feat(frontend): acciones de acceso en el modal de usuario` · `feat(frontend): reenvío de invitación en el modal de usuario` · `feat(frontend): estado de invitación en la tabla de usuarios` · `refactor(frontend): retirar DeactivateUserModal`.
+- Cierre: `docs(planning): cerrar P-11 y U-02b, abrir habilitación de invitaciones en dev`.
+
+## Puntos a vigilar (ninguno bloquea apply)
+
+- B4 es el lote más cercano al techo (`EditUserModal` concentra 9 tests nuevos y el cambio de
+  `mountedRef` a `attemptRef`): si 5.5 rompe tests existentes en masa, el agente MUST parar y reportar.
+- `aioboto3`/`botocore` deben estar ya en el lock (2.5); una dependencia nueva es decisión del usuario.
+- Pares de guardas redundantes (M5-M7, M20): sobrevivientes esperables, se razonan, no se borran.
+- La spec tiene dos copias de dominio por contexto (alta: "dar de alta"; modal: "invitar"): no es
+  error, `userActionErrors` necesita el contexto.
