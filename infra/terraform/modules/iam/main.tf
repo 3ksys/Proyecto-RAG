@@ -90,12 +90,43 @@ data "aws_iam_policy_document" "backend" {
     actions   = ["es:ESHttpGet", "es:ESHttpPost", "es:ESHttpPut", "es:ESHttpDelete", "es:ESHttpHead"]
     resources = ["${var.opensearch_domain_arn}/*"]
   }
+
+  # Envío de invitaciones por SES (usuarios-invitacion-y-borrado, D8). DINÁMICO a
+  # propósito: con `ses_identity_arn` vacía no hay NINGUNA instancia, y así se embarca.
+  # Configurado, permite SOLO `ses:SendEmail` sobre la identidad (y el configuration
+  # set, si hay) y SOLO con el remitente `ses_from_address`: sin la condición, un bug
+  # podría mandar mail como cualquier identidad verificada de la cuenta.
+  # `test_iam_ses_wiring.py` lo fija; la precondición de abajo rechaza identidad sin
+  # remitente.
+  dynamic "statement" {
+    for_each = var.ses_identity_arn == "" ? [] : [1]
+
+    content {
+      sid       = "SesSendInvitation"
+      effect    = "Allow"
+      actions   = ["ses:SendEmail"]
+      resources = compact([var.ses_identity_arn, var.ses_configuration_set_arn])
+
+      condition {
+        test     = "StringEquals"
+        variable = "ses:FromAddress"
+        values   = [var.ses_from_address]
+      }
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "backend" {
   name   = "${var.name_prefix}-backend"
   role   = aws_iam_role.backend.id
   policy = data.aws_iam_policy_document.backend.json
+
+  lifecycle {
+    precondition {
+      condition     = var.ses_identity_arn == "" || var.ses_from_address != ""
+      error_message = "ses_identity_arn está configurada y ses_from_address vacía: el permiso de SES quedaría condicionado a un remitente vacío. Completar ses_from_address (ver docs/setup/invitaciones-ses-runbook.md)."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
