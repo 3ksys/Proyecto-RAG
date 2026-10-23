@@ -38,7 +38,7 @@
  */
 
 import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
-import type { UserSubject } from "@/types/api";
+import type { InvitationState, UserSubject } from "@/types/api";
 
 /**
  * "status usuario backoffice" (ledger D.2, frame 943:23536) — three variants
@@ -87,6 +87,13 @@ export interface UserRecord {
   email: string;
   subject: UserSubject;
   status: UserStatus;
+  /**
+   * El estado de la invitación TAL CUAL viene del cable (`null` salvo para un
+   * `pending`). La línea que lo resume bajo el `UserStatusPill` la compone
+   * `invitationLineText` (`lib/users/invitationLine.ts`) en un solo lugar, y NO
+   * entra al buscador ni al orden: es informativa.
+   */
+  invitation: InvitationState | null;
 }
 
 /**

@@ -52,6 +52,11 @@
  * "Nuevo usuario" button (see `figma-migration-ledger.json`, ref D.3,
  * "wiring").
  *
+ * LA LÍNEA DE INVITACIÓN (usuarios-invitacion-y-borrado, D9): bajo el
+ * `UserStatusPill` de un `pending`, "Invitación no enviada" o "Invitación
+ * enviada el {dd/mm}" (`invitationLineText`). Informativa: no entra al buscador
+ * ni al orden de la columna Estado.
+ *
  * PURE: no hooks, no store reads, no HTTP calls — `onEditUser` is a prop, the
  * caller (`UsersPage`) owns the `PATCH` call via `useAssignUserSubject`.
  */
@@ -63,6 +68,7 @@ import {
   subjectState,
 } from "@/lib/users/userSubject";
 import { UserStatusPill } from "@/components/molecules/UserStatusPill";
+import { invitationLineText } from "@/lib/users/invitationLine";
 import type { UserRecord } from "@/types/users";
 
 export interface UserTableRowProps {
@@ -80,6 +86,7 @@ export interface UserTableRowProps {
 export function UserTableRow({ user, onEditUser }: UserTableRowProps) {
   const state = subjectState(user.subject);
   const unassigned = state === "unassigned";
+  const invitationLine = invitationLineText(user);
 
   return (
     <tr data-testid="user-table-row" data-user-id={user.id}>
@@ -107,9 +114,19 @@ export function UserTableRow({ user, onEditUser }: UserTableRowProps) {
         {subjectLabel(user.subject)}
       </td>
 
-      {/* Estado — UserStatusPill (ledger D.2). */}
+      {/* Estado — UserStatusPill (ledger D.2) + la línea de invitación de un `pending`. */}
       <td className="w-[300px] border-b border-muted px-4 py-[18px] align-middle">
-        <UserStatusPill status={user.status} />
+        <div className="flex flex-col items-start gap-1">
+          <UserStatusPill status={user.status} />
+          {invitationLine !== null && (
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="user-table-row-invitation"
+            >
+              {invitationLine}
+            </span>
+          )}
+        </div>
       </td>
 
       {/* Acciones — arrow_forward, abre "Asignar acceso" (ver docstring del módulo). */}

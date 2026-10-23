@@ -1,16 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { useUsers } from "@/lib/api/useUsers";
+import { useInvitationsEnabled, useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
 import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
+import { useDeleteUser } from "@/lib/api/useDeleteUser";
+import { useSetUserDeactivation } from "@/lib/api/useSetUserDeactivation";
+import { useResendInvitation } from "@/lib/api/useResendInvitation";
 import { useAuth } from "@/lib/auth/useAuth";
 import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { EditUserModal } from "@/components/organisms/EditUserModal";
+import type { ResendOutcome } from "@/components/organisms/EditUserModal";
 import { USER_LABELS, UsersTableSection } from "@/components/molecules/UsersTableSection";
 import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 import { subjectFilterOptions } from "@/lib/users/userSubject";
@@ -126,6 +130,10 @@ function UsersPageContent() {
   const createUserMutation = useCreateUser();
   const assignSubjectMutation = useAssignUserSubject();
   const setAdminRoleMutation = useSetAdminRole();
+  const deleteUserMutation = useDeleteUser();
+  const deactivationMutation = useSetUserDeactivation();
+  const resendInvitationMutation = useResendInvitation();
+  const invitationsEnabled = useInvitationsEnabled();
   const { claims } = useAuth();
 
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
@@ -269,6 +277,56 @@ function UsersPageContent() {
     }
   }
 
+  /**
+   * Las tres acciones de ciclo de vida (usuarios-invitacion-y-borrado, D9). Un
+   * rechazo con `code` conocido se relaya TAL CUAL: `EditUserModal` elige la
+   * copia por `problem.code`. Sin `code` conocido, el mismo criterio por status
+   * que `handleAssignSubject`. Tras eliminar, el modal llama
+   * `onOpenChange(false)` → `editingUser = null`: nada vuelve a pedir el id
+   * borrado, y `useDeleteUser` refresca la LISTA.
+   */
+  function relayLifecycleError(err: unknown, fallback: string): never {
+    if (userActionErrorCopy(err, "action") !== null) throw err;
+    const status = (err as { status?: number } | null)?.status;
+    if (status === 403) {
+      throw new Error("No tenés permisos para gestionar usuarios.");
+    }
+    if (status === 404) {
+      throw new Error("Este usuario ya no existe. Actualizá la lista.");
+    }
+    throw new Error(fallback);
+  }
+
+  async function handleDeleteUser(userId: string) {
+    try {
+      await deleteUserMutation.mutateAsync({ userId });
+    } catch (err) {
+      relayLifecycleError(err, "No se pudo eliminar el usuario. Intentá de nuevo.");
+    }
+  }
+
+  async function handleSetDeactivation(userId: string, deactivated: boolean) {
+    try {
+      await deactivationMutation.mutateAsync({ userId, deactivated });
+    } catch (err) {
+      relayLifecycleError(
+        err,
+        deactivated
+          ? "No se pudo desactivar al usuario. Intentá de nuevo."
+          : "No se pudo reactivar al usuario. Intentá de nuevo."
+      );
+    }
+  }
+
+  async function handleResendInvitation(userId: string): Promise<ResendOutcome> {
+    try {
+      const response = await resendInvitationMutation.mutateAsync({ userId });
+      return response.status;
+    } catch (err) {
+      relayLifecycleError(err, "No se pudo reenviar la invitación. Intentá de nuevo.");
+    }
+  }
+
   const forbidden = isError && (error as { status?: number } | null)?.status === 403;
 
   // El catalogo de Areas se gatea con `asignar_area_subarea_nivel` y el alta con
@@ -357,6 +415,10 @@ function UsersPageContent() {
           areasNotice={areasNotice}
           onAssignSubject={handleAssignSubject}
           onSetAdminRole={handleSetAdminRole}
+          onDeleteUser={handleDeleteUser}
+          onSetDeactivation={handleSetDeactivation}
+          onResendInvitation={handleResendInvitation}
+          invitationsEnabled={invitationsEnabled}
           isSelf={claims?.sub === editingUser.id}
         />
       )}

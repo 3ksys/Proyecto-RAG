@@ -53,6 +53,7 @@ function buildUsers(
     email: `usuario${i + 1}@tekiio.com`,
     subject: memberSubject("a-tech", "Tecnología"),
     status: "active",
+    invitation: null,
     ...overrides(i),
   }));
 }

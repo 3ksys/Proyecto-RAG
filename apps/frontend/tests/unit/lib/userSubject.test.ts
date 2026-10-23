@@ -62,6 +62,7 @@ function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
     email: "sofia.ramirez@tekiio.com",
     status: "active",
     subject: EMPTY_SUBJECT,
+    invitation: null,
     ...overrides,
   };
 }

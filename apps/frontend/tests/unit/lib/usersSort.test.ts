@@ -50,6 +50,7 @@ const ZOE: UserRecord = {
   email: "b.zoe@tekiio.com",
   subject: memberSubject("a-tech", "Tecnología"),
   status: "pending",
+  invitation: null,
 };
 const ANA: UserRecord = {
   id: "ana",
@@ -57,6 +58,7 @@ const ANA: UserRecord = {
   email: "d.ana@tekiio.com",
   subject: { ...EMPTY_SUBJECT, is_admin: true },
   status: "inactive",
+  invitation: null,
 };
 const ELENA: UserRecord = {
   id: "elena",
@@ -64,6 +66,7 @@ const ELENA: UserRecord = {
   email: "a.elena@tekiio.com",
   subject: EMPTY_SUBJECT,
   status: "active",
+  invitation: null,
 };
 const BRUNO: UserRecord = {
   id: "bruno",
@@ -71,6 +74,7 @@ const BRUNO: UserRecord = {
   email: "c.bruno@tekiio.com",
   subject: memberSubject("a-mkt", "Marketing"),
   status: "active",
+  invitation: null,
 };
 const FETCH_ORDER = [ZOE, ANA, ELENA, BRUNO];
 
