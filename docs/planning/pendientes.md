@@ -20,7 +20,7 @@ verificó que siguiera abierto.
 - [ ] **U-03** Encender el envío de invitaciones en dev: el código de U-02b se embarcó **inerte**
   (`invitationEmailEnabled: false` y las variables `ses_*` de `envs/dev.tfvars` vacías), así que hoy
   no sale ningún mail. **Bloqueado** por las respuestas del checklist SES de
-  `openspec/changes/usuarios-invitacion-y-borrado/explore.md` (cuenta, región, identidad verificada,
+  `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explore.md` (cuenta, región, identidad verificada,
   sandbox, configuration set). Procedimiento en `docs/setup/invitaciones-ses-runbook.md`. **Lo
   primero a verificar al encenderlo**: si la condición IAM `ses:FromAddress` acepta el encabezado
   `"Nombre visible" <direccion>` que manda el backend cuando `invitationSenderName` no está vacío

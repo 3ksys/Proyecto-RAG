@@ -23,6 +23,10 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 3**: `aprovisionamiento-self-service-en-el-primer-login`, `bootstrap-del-primer-admin-por-comando-cli-idempotente`, `resolucion-de-permisos-a-tres-niveles-mas-especifico-gana`. **Agrego 2**: `el-retorno-de-google-distingue-dominio-no-autorizado-de-otras-fallas`, `el-callback-oidc-muestra-un-mensaje-distinto-para-dominio-no-autorizado`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/identity-provisioning/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `usuarios-invitacion-y-borrado`** (carril Grande, UAT-54779 parte U-02b y P-11, archivado el 2026-10-23). **Agregó 1**: `borrar-un-pending-no-bloquea-su-login-con-self-service`. **Modificó 1**: `revocacion-por-estado-y-tokens-valid-from-reemplaza-blacklist` (la desactivación por API, un `inactive` no se re-aprovisiona, reactivar no rehabilita tokens viejos).
+> Delta de origen: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/specs/identity-provisioning/spec.md`. Evidencia, review (4R, espejo `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/usuarios-invitacion-y-borrado/archive-report` (Engram).
+> Bloques copiados enteros del delta; sin ajustes de archivado (las marcas "a crear" se conservan como en el delta: los tests existen y el verify los corrió).
 
 | Campo | Valor |
 |-------|-------|
@@ -278,6 +282,21 @@ Desactivar una persona (`UPDATE users SET status='inactive'`) MUST producir 401 
 request, sin depender de la vida del token. `UPDATE users SET tokens_valid_from = now()` MUST
 invalidar cualquier token con `iat < tokens_valid_from`, incluso si la persona sigue `active`.
 
+**La desactivación tiene ruta.** `PUT /users/{user_id}/deactivation` MUST escribir `status='inactive'`
+y, en la misma escritura, subir `tokens_valid_from` al **piso de revocación compartido** (el mismo de
+`PUT /users/{user_id}/admin`, calculado con el reloj de la aplicación), nunca a `now()` de la base.
+
+**Un `inactive` no vuelve por el self-service.** Su login MUST responder 401 y MUST NOT crear una fila
+nueva, aunque el aprovisionamiento self-service esté activo: la fila existe, así que no es un email
+desconocido.
+
+**Reactivar no rehabilita tokens viejos.** La reactivación MUST NOT bajar `tokens_valid_from`: un token
+emitido antes de la desactivación MUST seguir rechazado. Reactivar a quien nunca inició sesión MUST
+devolverlo a `pending` —`active` sin `idp_subject` viola `users_active_requires_idp_subject`—, y su
+primer login lo activa por el camino de siempre (`ciclo-de-vida-de-usuario-por-estado-y-busqueda-por-email`).
+(Previously: la desactivación solo era alcanzable por SQL; nada fijaba que un `inactive` no se
+re-aprovisiona, ni qué pasa con el piso y con un `pending` al reactivar.)
+
 #### Scenario: desactivar a una persona bloquea su próximo request sin logout
 
 - **GIVEN** un usuario `active` con un token válido y no expirado
@@ -316,6 +335,34 @@ dos a la vez.
   sustituto — las dos capas se mantienen deliberadamente
 - _Verificación pytest (unit, fila entregada a mano):_
   `test_missing_iat_is_rejected_when_tokens_valid_from_is_set`
+
+#### Scenario: la desactivación por API rechaza el próximo request por id
+
+- **GIVEN** un usuario `active` con un token que hoy pasa la resolución por id
+- **WHEN** un admin lo desactiva por `PUT /users/{user_id}/deactivation`
+- **THEN** el próximo request con ese token responde 401
+- _Verificación pytest (integración):_ `test_deactivation_endpoint_returns_401_on_the_next_request_by_id` — a crear
+
+#### Scenario: un inactive no se re-aprovisiona con self-service activo
+
+- **GIVEN** un usuario desactivado por API y self-service activo
+- **WHEN** esa persona inicia sesión con su cuenta del Workspace
+- **THEN** 401 y la cantidad de filas de `users` con su email sigue siendo una, `inactive`
+- _Verificación pytest (integración):_ `test_login_of_a_deactivated_user_with_self_service_on_returns_401_without_a_new_row` — a crear
+
+#### Scenario: reactivar a quien nunca entró lo deja pending y su primer login lo activa
+
+- **GIVEN** un `pending` desactivado y después reactivado por API
+- **WHEN** inicia sesión por primera vez
+- **THEN** antes del login la fila está `pending`; después, `active` con su `idp_subject`
+- _Verificación pytest (integración):_ `test_reactivating_a_never_logged_in_user_returns_it_to_pending_and_login_activates_it` — a crear
+
+#### Scenario: un token previo a la desactivación sigue rechazado tras reactivar
+
+- **GIVEN** un `active` con un token emitido antes de desactivarlo
+- **WHEN** se lo desactiva, se lo reactiva y reintenta con ese token
+- **THEN** 401; un token emitido después de la reactivación pasa
+- _Verificación pytest (integración):_ `test_a_token_issued_before_deactivation_stays_rejected_after_reactivation` — a crear
 
 ---
 
@@ -895,3 +942,26 @@ ni cómo se pinta.
 - **WHEN** la pantalla de login renderiza
 - **THEN** el mensaje es el genérico ya especificado por `auth-callback-cambia-el-code-por-la-sesion-del-backend`, sin cambios
 - _Verificación vitest:_ escenario EXISTENTE de esa capability, sin cambios
+
+### Requirement: borrar-un-pending-no-bloquea-su-login-con-self-service
+
+Borrar un usuario `pending` (`api-endpoints §delete-users-elimina-solo-un-usuario-pending`) elimina su
+fila y nada más. Si el aprovisionamiento self-service está activo, el próximo login de esa persona con
+una cuenta del Workspace MUST seguir el camino de un email desconocido: crea una fila `active` **sin
+sujeto** (`aprovisionamiento-self-service-en-el-primer-login`). Esto es **deliberado y declarado**: la
+forma de impedirle el ingreso es desactivarla, no borrarla. Con self-service apagado, el login MUST
+responder 401 como para cualquier email sin fila.
+
+#### Scenario: con self-service, el login posterior al borrado aprovisiona sin sujeto
+
+- **GIVEN** un `pending` con Área y Nivel, borrado por API, y self-service activo
+- **WHEN** esa persona inicia sesión con su cuenta del Workspace
+- **THEN** existe una fila nueva `active` sin Área, Nivel ni marca de administrador
+- _Verificación pytest (integración):_ `test_login_after_deleting_a_pending_user_self_provisions_without_subject` — a crear
+
+#### Scenario: sin self-service, el login posterior al borrado es 401
+
+- **GIVEN** un `pending` borrado por API, y self-service apagado
+- **WHEN** esa persona inicia sesión
+- **THEN** 401 y ninguna fila nueva
+- _Verificación pytest (integración):_ `test_login_after_deleting_a_pending_user_without_self_service_returns_401` — a crear

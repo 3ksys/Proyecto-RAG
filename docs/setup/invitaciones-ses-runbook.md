@@ -26,7 +26,7 @@ pudimos enviar la invitación"). Con el permiso y el flag apagado no pasa nada: 
 
 ## Prerrequisitos — checklist SES (respuestas del dueño de la cuenta)
 
-Fuente: `openspec/changes/usuarios-invitacion-y-borrado/explore.md` §Q1.
+Fuente: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explore.md` §Q1.
 
 | # | Pregunta | Para qué se usa la respuesta |
 |---|---|---|
