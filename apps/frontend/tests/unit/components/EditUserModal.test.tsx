@@ -768,3 +768,171 @@ describe("EditUserModal — acciones de acceso por estado", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// usuarios-invitacion-y-borrado (5.5) — invitación y resultados tardíos
+// frontend-app-shell §el-modal-de-usuario-ofrece-invitacion-y-acceso-segun-el-estado
+// ---------------------------------------------------------------------------
+
+const PENDING_TARGET = target({ status: "pending", subject: EMPTY_SUBJECT });
+
+function codedRejection(code: string, status: number) {
+  return {
+    name: "ApiError",
+    status,
+    detail: "User management rejection.",
+    problem: { status, code, retry_after_seconds: 60 },
+  };
+}
+
+describe("EditUserModal — invitación", () => {
+  it("test_edit_user_modal_hides_resend_invitation_when_invitations_are_disabled", () => {
+    // Explícito y por defecto: con el envío apagado el botón NO EXISTE, ni
+    // deshabilitado. Un botón gris prometería una acción que el backend
+    // rechazaría con 409 `invitations_disabled`.
+    const explicit = renderModal({ user: PENDING_TARGET, invitationsEnabled: false });
+    expect(screen.queryByRole("button", { name: "Reenviar invitación" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Reenviar invitación")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("edit-user-modal-resend-btn")).not.toBeInTheDocument();
+    // Control: el resto de las acciones del `pending` sigue ahí.
+    expect(screen.getByRole("button", { name: "Eliminar usuario" })).toBeInTheDocument();
+    explicit.unmount();
+
+    renderModal({ user: PENDING_TARGET });
+    expect(screen.queryByText("Reenviar invitación")).not.toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_resend_shows_the_sent_or_failed_result_inline", async () => {
+    for (const [outcome, copy] of [
+      ["sent", "Invitación enviada a sofia.ramirez@tekiio.com."],
+      ["failed", "No pudimos enviar la invitación."],
+    ] as const) {
+      const user = userEvent.setup();
+      const onOpenChange = vi.fn();
+      const onResendInvitation = vi.fn().mockResolvedValue(outcome);
+      const { unmount } = renderModal({
+        user: PENDING_TARGET,
+        invitationsEnabled: true,
+        onResendInvitation,
+        onOpenChange,
+      });
+
+      await user.click(screen.getByRole("button", { name: "Reenviar invitación" }));
+
+      // Sin confirmación previa: el click llama una vez, directo.
+      expect(onResendInvitation, outcome).toHaveBeenCalledTimes(1);
+      expect(onResendInvitation, outcome).toHaveBeenCalledWith("user-1");
+      expect(await screen.findByText(copy), outcome).toBeInTheDocument();
+      // El resultado se muestra DENTRO del modal, que sigue abierto en el formulario.
+      expect(onOpenChange, outcome).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Confirmar" }), outcome).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Reenviar invitación" }), outcome).toBeEnabled();
+      unmount();
+    }
+  });
+
+  it("test_edit_user_modal_resend_429_shows_the_copy_of_its_code", async () => {
+    for (const [code, copy] of [
+      ["invitation_cooldown", "Ya enviamos una invitación hace menos de un minuto."],
+      ["invitation_daily_limit", "Ya se enviaron 5 invitaciones en las últimas 24 horas."],
+    ] as const) {
+      const user = userEvent.setup();
+      const onOpenChange = vi.fn();
+      const onResendInvitation = vi.fn().mockRejectedValue(codedRejection(code, 429));
+      const { unmount } = renderModal({
+        user: PENDING_TARGET,
+        invitationsEnabled: true,
+        onResendInvitation,
+        onOpenChange,
+      });
+
+      await user.click(screen.getByRole("button", { name: "Reenviar invitación" }));
+
+      expect(await screen.findByRole("alert"), code).toHaveTextContent(copy);
+      expect(onOpenChange, code).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog"), code).toBeInTheDocument();
+      unmount();
+    }
+  });
+});
+
+describe("EditUserModal — un resultado tardío no toca el modal reabierto", () => {
+  type Pending = ReturnType<typeof deferred<unknown>>;
+
+  /** Lanza la acción hasta que su llamada queda en vuelo. */
+  const ACTIONS: Record<
+    "delete" | "deactivate" | "resend" | "role",
+    (user: ReturnType<typeof userEvent.setup>) => Promise<void>
+  > = {
+    delete: async (user) => {
+      await user.click(screen.getByRole("button", { name: "Eliminar usuario" }));
+      await user.click(screen.getByRole("button", { name: "Confirmar" }));
+    },
+    deactivate: async (user) => {
+      await user.click(screen.getByRole("button", { name: "Desactivar usuario" }));
+      await user.click(screen.getByRole("button", { name: "Confirmar" }));
+    },
+    resend: async (user) => {
+      await user.click(screen.getByRole("button", { name: "Reenviar invitación" }));
+    },
+    role: async (user) => {
+      await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+      await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+    },
+  };
+
+  it("test_edit_user_modal_late_action_result_after_close_does_not_touch_the_reopened_modal", async () => {
+    const other = target({
+      id: "user-2",
+      display_name: "Martín Gómez",
+      email: "martin.gomez@tekiio.com",
+      status: "pending",
+      subject: EMPTY_SUBJECT,
+    });
+
+    for (const action of ["delete", "deactivate", "resend", "role"] as const) {
+      for (const settle of ["resolve", "reject"] as const) {
+        const label = `${action}/${settle}`;
+        const user = userEvent.setup();
+        const inFlight: Pending = deferred<unknown>();
+        const handler = vi.fn().mockReturnValue(inFlight.promise);
+        const onOpenChange = vi.fn();
+        const props = {
+          areas: AREAS,
+          onOpenChange,
+          invitationsEnabled: true,
+          onDeleteUser: handler,
+          onSetDeactivation: handler,
+          onResendInvitation: handler,
+          onSetAdminRole: handler,
+        };
+        const { rerender, unmount } = render(<EditUserModal open user={PENDING_TARGET} {...props} />);
+
+        await ACTIONS[action](user);
+        expect(handler, label).toHaveBeenCalledTimes(1);
+
+        // Se cierra, se reabre sobre OTRO usuario, y recién entonces llega la respuesta.
+        rerender(<EditUserModal open={false} user={PENDING_TARGET} {...props} />);
+        rerender(<EditUserModal open user={other} {...props} />);
+        if (settle === "resolve") {
+          inFlight.resolve(action === "resend" ? "sent" : undefined);
+        } else {
+          inFlight.reject(codedRejection("user_not_pending", 409));
+        }
+        await inFlight.promise.catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 0));
+
+        // Ni cierre, ni resultado, ni error, ni confirmación de la acción vieja.
+        expect(onOpenChange, label).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert"), label).not.toBeInTheDocument();
+        expect(screen.queryByText(/Invitación enviada/), label).not.toBeInTheDocument();
+        expect(screen.queryByText("No pudimos enviar la invitación."), label).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Confirmar" }), label).not.toBeInTheDocument();
+        // El modal reabierto es el del otro usuario, en su formulario y usable.
+        expect(screen.getByText("martin.gomez@tekiio.com"), label).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Eliminar usuario" }), label).toBeEnabled();
+        unmount();
+      }
+    }
+  });
+});
