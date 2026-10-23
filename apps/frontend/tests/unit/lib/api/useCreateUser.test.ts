@@ -72,6 +72,7 @@ describe("useCreateUser", () => {
         level_number: 2,
         level_alias: "Jefatura",
       },
+      invitation: { status: "disabled" },
     };
     vi.mocked(apiClient).mockResolvedValueOnce(created);
 

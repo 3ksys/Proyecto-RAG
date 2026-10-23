@@ -96,8 +96,10 @@ describe("useUsers", () => {
           display_name: "Sofía Ramírez",
           status: "active",
           subject: MEMBER_SUBJECT,
+          invitation: null,
         },
       ],
+      invitations_enabled: false,
     };
     vi.mocked(apiClient).mockResolvedValueOnce(response);
 
@@ -132,8 +134,10 @@ describe("useUsers", () => {
           display_name: "Sin Acceso",
           status: "pending",
           subject: EMPTY_SUBJECT,
+          invitation: null,
         },
       ],
+      invitations_enabled: false,
     };
     vi.mocked(apiClient).mockResolvedValueOnce(response);
 
@@ -160,8 +164,10 @@ describe("useUsers", () => {
           display_name: "A",
           status: "active",
           subject: EMPTY_SUBJECT,
+          invitation: null,
         },
       ],
+      invitations_enabled: false,
     };
     vi.mocked(apiClient).mockResolvedValueOnce(response);
 

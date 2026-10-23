@@ -75,6 +75,7 @@ const ASSIGNED: UserManagementRow = {
     level_number: 2,
     level_alias: "Jefatura",
   },
+  invitation: null,
 };
 
 describe("useAssignUserSubject", () => {
