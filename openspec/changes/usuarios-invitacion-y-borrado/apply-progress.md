@@ -1,7 +1,7 @@
 # Apply progress — `usuarios-invitacion-y-borrado`
 
-Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3, B4 y gates pendientes.
-Mismo contenido que las secciones "Evidencia B1" y "Evidencia B2a" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
+Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 y gates pendientes.
+Mismo contenido que las secciones "Evidencia B1", "Evidencia B2a", "Evidencia B2b" y "Evidencia B3" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
 
 ## B1 — migración, errores, dominio y ciclo de vida (apply, 2026-10-23)
 
@@ -231,3 +231,67 @@ null` y `invitations_enabled: bool`; `POST /users` 201 → `invitation: {status:
 `invitation_daily_limit` (429, `retry_after_seconds` + header `Retry-After`), 403 sin permiso, 404 sin
 `code`. `PATCH`/`PUT …/admin`/`PUT …/deactivation` también devuelven `invitation`.
 **Para B3:** ningún setting nuevo en B2b (siguen los 5 de B2a).
+
+## B3 — infra inerte y runbook (4.1-4.5, 5/5 hechas)
+
+#### Evidencia B3 (apply, 2026-10-23)
+
+Modo Strict TDD. Todo RED fue un fallo por aserción (rc=1), nunca error de colección. Tests
+textuales (molde `test_drive_chart_wiring.py`): leen el `.tf`/yaml real, con los comentarios `#`
+cortados para no confundir una mención con una concesión. Baseline previo (safety net) de los
+tests de chart/config existentes: 76 passed.
+
+| Unidad | Test | RED (rc, motivo por aserción) | GREEN (rc) | Commit |
+|---|---|---|---|---|
+| 4.1 | `test_iam_ses_statement_exists_only_when_the_identity_arn_is_set` | 1 — `no se encontro 'variable "ses_identity_arn" {'` (`assert -1 != -1`) | 0 | `43541f46` |
+| 4.1 | `test_iam_ses_statement_is_conditioned_on_the_from_address` | 1 — `no se encontro 'dynamic "statement" {'` (`assert -1 != -1`). Primer GREEN dio rc=1 por un defecto del TEST (el regex de acciones levantaba la clave de condición `ses:FromAddress`); se acotó a la lista `actions = [...]` | 0 | `43541f46` |
+| 4.2 | `test_dev_tfvars_ships_the_ses_variables_empty` (también exige que el root declare las 3 y las pase al módulo `iam`) | 1 — `ses_identity_arn MUST embarcarse vacia en dev.tfvars: []` | 0 | `701be8a4` |
+| 4.3 | `test_invitation_settings_are_wired_in_the_app_configmap` (×5, parametrizado) | 1 — `INVITATION_… MUST estar cableada exactamente una vez: []` (`assert 0 == 1`) | 0 | `0817037c` |
+| 4.3 | `test_no_invitation_setting_travels_by_secret` | **fijación** (verde antes del cambio: ninguna está en el Secret). Se comprobó que puede fallar agregando `SES_REGION: "us-east-1"` a `secrets.yaml` → rc=1 `assert ['SES_REGION'] == []`; restaurado con `cp`, sha256 `52f40b0a205df162` igual antes/después | 0 | `0817037c` |
+| 4.3 | `test_every_invitation_setting_of_settings_py_is_wired_in_the_chart` | 1 — `… NO cableados en el chart: ['INVITATION_EMAIL_ENABLED', …, 'SES_REGION']` | 0 | `0817037c` |
+| 4.3 | `test_invitation_settings_ship_disabled_in_values_and_values_dev` (×2: `values.yaml`, `values-dev.yaml`) | 1 — `assert '<missing>' is False` | 0 | `0817037c` |
+| 4.3 | Regresión: `test_drive_chart_wiring.py`, `test_values_dev_observability.py`, `test_query_tuning.py`, `test_drive_port.py` | verdes sin cambios | 0 | `0817037c` |
+| 4.4 | Runbook `docs/setup/invitaciones-ses-runbook.md` + entrada en `docs/setup/README.md` | n/a (docs) | n/a | `63bb4c2c` |
+
+**Gates del lote (4.5):**
+- `terraform` v1.15.6 (CI usa `hashicorp/terraform:1.15`), verbatim de `.gitlab/ci/infra.yml` con
+  `TF_ROOT=infra/terraform`: `fmt -recursive -check` rc=0 · `init -backend=false -input=false` rc=0
+  (providers ya en `.terraform/`; `.terraform.lock.hcl` sin cambios) · `validate` rc=0, "Success! The
+  configuration is valid", con 2 warnings PREEXISTENTES de deprecación (`data.aws_region.current.name`)
+  dentro del módulo de terceros `module.data.module.s3_raw`, ajenos al cambio.
+- `helm` v4.2.0: `helm template charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml` rc=0 y sin
+  `-f` rc=0; en los dos, dentro del ConfigMap `mobeats-kb-app-config`:
+  `INVITATION_EMAIL_ENABLED: "false"`, `INVITATION_SENDER: ""`, `INVITATION_SENDER_NAME: ""`,
+  `SES_REGION: ""`, `SES_CONFIGURATION_SET: ""`.
+- pytest `--no-cov` dirigido (desde `apps/backend`): `test_iam_ses_wiring`, `test_invitation_chart_wiring`,
+  `test_drive_chart_wiring`, `test_values_dev_observability`, `test_query_tuning`, `test_drive_port`,
+  `test_reset_dev_guards`, `observability/test_logging_bootstrap`, `test_settings_invitation_email`
+  **93 passed**, rc=0. Integración (lee `modules/iam/main.tf`): `test_reset_dev_wipe.py -k "reset_iam_policy_allows
+  or grants_no_opensearch_verb"` con `KB_REQUIRE_INTEGRATION=1`, Docker 28.1.1: **2 passed**, rc=0.
+  Grep sin `head` en `apps/backend/tests` de `configmaps.yaml|values-dev.yaml|modules/iam|dev.tfvars`:
+  todos los archivos que los leen están en el set (el de `test_bootstrap_admin_cli.py` es un comentario).
+- `uv run ruff check .` rc=0 · `uv run ruff format --check .` 544 archivos ya formateados ·
+  `python scripts/check-spec-citations.py` rc=0 (2169 citas, 27 no resueltas, "ninguna cita nueva sin
+  resolver") · `task ci:validate` rc=0.
+
+**Desvíos y contradicciones declarados:**
+1. `explore.md` §hallazgo 4 dice que el frontend de dev está detrás de un filtro por IP; hoy
+   `values-dev.yaml` tiene `albInboundCidrs: "0.0.0.0/0"` (sin filtro). El runbook lo documenta como
+   advertencia condicional ("si se restringe…"), no como estado actual.
+2. El output `ses_send_enabled` del módulo NO se re-exporta en el root (el design no lo pide): no
+   aparece en el `terraform output` de `apply:dev`. El runbook lo dice.
+3. `test_dev_tfvars_ships_the_ses_variables_empty` también fija el pasaje root → módulo y las
+   variables del root (`default = ""`): sin eso, un valor en `dev.tfvars` se vería configurado y no
+   concedería nada.
+4. `test_invitation_settings_are_wired_in_the_app_configmap` exige además que `INVITATION_EMAIL_ENABLED`
+   NO lleve `default` en el template (SCOPED-001: `false | default true` no se podría apagar).
+5. Riesgos SIN verificar contra AWS, anotados en "Limitaciones conocidas" del runbook: (a) en sandbox,
+   SES podría evaluar también el permiso sobre la identidad del DESTINATARIO, que el statement no
+   cubre; (b) el backend manda `FromEmailAddress` como `"Nombre" <dirección>` y la condición compara
+   `ses:FromAddress` con la dirección sola. El paso de verificación del runbook distingue los dos
+   (`AccessDeniedException` + ARN del destinatario; o aislar con `invitationSenderName: ""`).
+6. Reloader no está instalado y el chart no tiene checksum del ConfigMap: un cambio solo de values no
+   reinicia los pods. El runbook pide confirmar el reinicio tras `deploy:dev`.
+
+**Para B4:** B3 no cambia ningún contrato HTTP; el de B2b sigue vigente. Con el flag apagado (estado
+embarcado), `GET /users` responde `invitations_enabled = false`.
