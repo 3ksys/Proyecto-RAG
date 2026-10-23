@@ -59,6 +59,20 @@
  * resultado de un intento viejo se descarta. Sin eso, una creación lenta dejaría
  * el éxito de la persona anterior pegado en el próximo alta. La resolución nunca
  * llama a `onOpenChange`: sólo "Listo" cierra, y nada reabre.
+ *
+ * EL ÉXITO DICE LO QUE PASÓ CON LA INVITACIÓN (usuarios-invitacion-y-borrado, D9)
+ * ------------------------------------------------------------------------------
+ * `onCreateUser` resuelve con el `invitation.status` de la creación: `sent`,
+ * `failed` o `disabled` (una resolución sin estado se trata como `disabled`, el
+ * envío apagado). Sólo `sent` afirma que se envió una invitación; `disabled`
+ * conserva el texto de U-02a sin cambios. En los TRES la URL de la app se ve
+ * seleccionable, con "Copiar link" y "Listo": si la invitación no salió, el
+ * administrador todavía tiene cómo avisarle.
+ *
+ * Un rechazo con `code` conocido se explica por su `code` (`userActionErrorCopy`,
+ * contexto "create"): el 422 de dominio dice qué dominios se aceptan, armados
+ * desde `allowed_domains`. Sin `code` conocido, el criterio de siempre: el
+ * mensaje del `Error` que mapeó la página, o el genérico.
  */
 
 "use client";
@@ -74,11 +88,12 @@ import {
   isMemberSubjectDraftComplete,
 } from "@/lib/users/memberSubjectDraft";
 import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
-import type { Area } from "@/types/api";
+import { userActionErrorCopy } from "@/lib/users/userActionErrors";
+import type { Area, InvitationSendStatus } from "@/types/api";
 import type { CreateUserFormInput } from "@/types/users";
 
 // No parameter: a true no-op never reads its input, and a 0-arg function is
-// assignable wherever a 1-arg `(input: CreateUserFormInput) => Promise<void>` is
+// assignable wherever a 1-arg `(input: CreateUserFormInput) => Promise<...>` is
 // expected (callers may always pass more arguments than a function declares).
 async function defaultCreateUser(): Promise<void> {
   // Runtime default when no caller supplies a real handler. `UsersPage` always
@@ -112,8 +127,11 @@ export interface NewUserModalProps {
    * selectores vacíos se leerían como "no hay Áreas".
    */
   areasNotice?: string | null;
-  /** Injectable for tests/callers; defaults to a mock that resolves immediately. */
-  onCreateUser?: (input: CreateUserFormInput) => Promise<void>;
+  /**
+   * Injectable for tests/callers; defaults to a mock that resolves immediately.
+   * Resuelve con el estado de la invitación del alta; sin estado = `disabled`.
+   */
+  onCreateUser?: (input: CreateUserFormInput) => Promise<InvitationSendStatus | void>;
 }
 
 export function NewUserModal({
@@ -127,6 +145,7 @@ export function NewUserModal({
   const [status, setStatus] = useState<"idle" | "pending" | "error" | "success">("idle");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [invitationStatus, setInvitationStatus] = useState<InvitationSendStatus>("disabled");
   // Número de intento vigente — ver "UNA RESOLUCIÓN TARDÍA" en el docstring.
   const attemptRef = useRef(0);
 
@@ -139,6 +158,7 @@ export function NewUserModal({
       setStatus("idle");
       setError(null);
       setCopied(false);
+      setInvitationStatus("disabled");
     }
   }, [open]);
 
@@ -185,14 +205,16 @@ export function NewUserModal({
     setStatus("pending");
     setError(null);
     try {
-      await onCreateUser(form);
+      const invitation = await onCreateUser(form);
       if (attempt !== attemptRef.current) return;
+      setInvitationStatus(invitation ?? "disabled");
       setStatus("success");
     } catch (err) {
       if (attempt !== attemptRef.current) return;
       setStatus("error");
       setError(
-        err instanceof Error ? err.message : "No se pudo crear el usuario. Intentá de nuevo."
+        userActionErrorCopy(err, "create") ??
+          (err instanceof Error ? err.message : "No se pudo crear el usuario. Intentá de nuevo.")
       );
     }
   }
@@ -210,20 +232,39 @@ export function NewUserModal({
 
   if (status === "success") {
     const url = appUrl();
+    const link = (
+      <span
+        className="select-all break-all font-medium text-foreground"
+        data-testid="new-user-modal-app-link"
+      >
+        {url}
+      </span>
+    );
     return (
       <FormModalShell open={open} onOpenChange={onOpenChange} title="Nuevo usuario">
         <div className="flex flex-col gap-4">
-          <p className="text-sm text-foreground" data-testid="new-user-modal-success" role="status">
-            Usuario creado. Todavía no enviamos invitaciones por mail: avisale que ingrese con su
-            cuenta de Google en{" "}
-            <span
-              className="select-all break-all font-medium text-foreground"
-              data-testid="new-user-modal-app-link"
-            >
-              {url}
-            </span>
-            .
-          </p>
+          {invitationStatus === "sent" ? (
+            <>
+              <p
+                className="text-sm text-foreground"
+                data-testid="new-user-modal-success"
+                role="status"
+              >
+                Usuario creado. Le enviamos una invitación a {form.email.trim()}.
+              </p>
+              <p className="text-sm text-foreground">{link}</p>
+            </>
+          ) : invitationStatus === "failed" ? (
+            <p className="text-sm text-foreground" data-testid="new-user-modal-success" role="status">
+              Usuario creado, pero no pudimos enviar la invitación. Podés reenviarla desde el
+              detalle del usuario o pasarle este link: {link}
+            </p>
+          ) : (
+            <p className="text-sm text-foreground" data-testid="new-user-modal-success" role="status">
+              Usuario creado. Todavía no enviamos invitaciones por mail: avisale que ingrese con su
+              cuenta de Google en {link}.
+            </p>
+          )}
           <div className="flex justify-end gap-[10px] pt-[14px]">
             <button
               type="button"

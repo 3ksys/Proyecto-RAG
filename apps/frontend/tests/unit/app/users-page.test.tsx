@@ -443,6 +443,48 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
   });
+
+  it("test_users_page_new_user_modal_shows_the_invitation_status_the_creation_reports", async () => {
+    // usuarios-invitacion-y-borrado (5.3): la página pasa al modal el
+    // `invitation.status` de la respuesta de `POST /users`.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue({
+      id: "u-new",
+      email: "nuevo@tekiio.com",
+      display_name: "Nuevo Usuario",
+      status: "pending",
+      subject: EMPTY_SUBJECT,
+      invitation: { status: "sent" },
+    });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByTestId("new-user-modal-success")).toHaveTextContent(
+      "Usuario creado. Le enviamos una invitación a nuevo@tekiio.com."
+    );
+  });
+
+  it("test_users_page_new_user_modal_relays_the_domain_rejection_by_its_code", async () => {
+    // Un 422 con `code` conocido NO se aplana a la copia genérica por status:
+    // la página lo relaya y el modal lo explica con los dominios del backend.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({
+      status: 422,
+      problem: { status: 422, code: "email_domain_not_allowed", allowed_domains: ["tekiio.com"] },
+    });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Solo se pueden dar de alta mails de tekiio.com."
+    );
+  });
 });
 
 describe("UsersPage — el catálogo de Áreas puede no estar disponible", () => {

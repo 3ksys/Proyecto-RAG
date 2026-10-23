@@ -19,8 +19,10 @@ import type { UserStatusFilterValue } from "@/lib/users/usersFilter";
 import { DEFAULT_USERS_VIEW } from "@/lib/users/usersSort";
 import type { UsersViewState } from "@/lib/users/usersSort";
 import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
+import { userActionErrorCopy } from "@/lib/users/userActionErrors";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
 import type { SubjectPayload } from "@/lib/users/memberSubjectDraft";
+import type { InvitationSendStatus } from "@/types/api";
 import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/types/users";
 
 /**
@@ -175,10 +177,15 @@ function UsersPageContent() {
    * about HTTP status codes. Reads `.status` via a structural cast on the
    * rejected error (never imports `ApiError`), same idiom
    * `ConversationDeleteFlow.tsx` already uses.
+   *
+   * Resuelve con el `invitation.status` de la creación (el modal elige su texto
+   * de éxito). Un rechazo con `code` conocido —el 422 `email_domain_not_allowed`
+   * con sus `allowed_domains`— se relaya TAL CUAL: el modal lo explica por su
+   * `code`, y aplanarlo acá a la copia por status perdería los dominios.
    */
-  async function handleCreateUser(input: CreateUserFormInput) {
+  async function handleCreateUser(input: CreateUserFormInput): Promise<InvitationSendStatus | void> {
     try {
-      await createUserMutation.mutateAsync({
+      const created = await createUserMutation.mutateAsync({
         first_name: input.first_name,
         last_name: input.last_name,
         email: input.email,
@@ -187,7 +194,9 @@ function UsersPageContent() {
         // cadenas vacias se vuelven `null` y nunca viajan como ids.
         ...toSubjectPayload(input.subject),
       });
+      return created?.invitation?.status;
     } catch (err) {
+      if (userActionErrorCopy(err, "create") !== null) throw err;
       const status = (err as { status?: number } | null)?.status;
       if (status === 409) {
         throw new Error("Ya existe un usuario con ese email.");
