@@ -529,10 +529,73 @@ condición `isPendingUser && invitationsEnabled`; M38 es `userActionErrorCopy`.
 
 ## Fase 6 — Gates (una vez, en orden, nunca concurrentes)
 
-- [ ] 6.1 Estáticos backend verbatim de `.gitlab/ci/lint.yml` (desde `apps/backend`): `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src`, `uv run lint-imports`. Frontend (desde `apps/frontend`): `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`. Raíz: `python scripts/check-spec-citations.py`, `task ci:validate`. Terraform verbatim de `.gitlab/ci/infra.yml` si está instalado (si no, declarado).
-- [ ] 6.2 Suite backend completa UNA vez: `docker version`, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`, partida por lista ordenada de archivos (unit sin techos · integración en 2 chunks · techos `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py` aislados en su chunk, en background). Redirigir a archivo, leer `${PIPESTATUS[0]}`, contar archivos y tests. Incluye la migración up/down de 1.1.
-- [ ] 6.3 Suite frontend completa UNA vez, **después** de la de backend, en background (~15 min con coverage), cwd `C:/` en mayúscula; contar archivos reportados vs total.
-- [ ] 6.4 Persistir evidencia de gates acá y en `apply-progress.md`.
+- [x] 6.1 Estáticos backend verbatim de `.gitlab/ci/lint.yml` (desde `apps/backend`): `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src`, `uv run lint-imports`. Frontend (desde `apps/frontend`): `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`. Raíz: `python scripts/check-spec-citations.py`, `task ci:validate`. Terraform verbatim de `.gitlab/ci/infra.yml` si está instalado (si no, declarado).
+- [x] 6.2 Suite backend completa UNA vez: `docker version`, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`, partida por lista ordenada de archivos (unit sin techos · integración en 2 chunks · techos `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py` aislados en su chunk, en background). Redirigir a archivo, leer `${PIPESTATUS[0]}`, contar archivos y tests. Incluye la migración up/down de 1.1.
+- [x] 6.3 Suite frontend completa UNA vez, **después** de la de backend, en background (~15 min con coverage), cwd `C:/` en mayúscula; contar archivos reportados vs total.
+- [x] 6.4 Persistir evidencia de gates acá y en `apply-progress.md`.
+
+### Evidencia de gates (fase 6, 2026-10-23, sobre `a78c49cc`)
+
+**6.1 Estáticos** (verbatim de `.gitlab/ci/lint.yml` e `infra.yml`), todos rc=0:
+
+| Gate | rc | Salida decisiva |
+|---|---|---|
+| `uv run ruff check .` | 0 | All checks passed! |
+| `uv run ruff format --check .` | 0 | 544 files already formatted |
+| `uv run mypy src` | 0 | no issues found in 241 source files |
+| `uv run lint-imports` | 0 | Contracts: 3 kept, 0 broken |
+| `npm run lint` | 0 | No ESLint warnings or errors |
+| `npm run typecheck` | 0 | — |
+| `npm run typecheck:e2e` | 0 | — |
+| `python scripts/check-spec-citations.py` | 0 | 2169 citas, 27 no resueltas, ninguna nueva |
+| `task ci:validate` | 0 | 8 yml OK; `metrics.py health --strict` OK |
+| `terraform fmt -recursive -check` (v1.15.6) | 0 | — |
+| `terraform init -backend=false -input=false` | 0 | — |
+| `terraform validate` | 0 | Success (2 avisos de deprecación de `aws_region.name` en el módulo externo `s3_raw`, preexistentes) |
+
+**6.2 Suite backend completa, una vez** (`docker version` 28.1.1; `KB_REQUIRE_INTEGRATION=1`; `--no-cov`;
+`-rsxX`; chunks por lista ordenada de archivos, secuenciales, en background; rc leído del proceso,
+sin pipe). `--collect-only`: **3868 tests en 260 archivos**; la partición de archivos se verificó
+exacta (`diff` vacío contra la lista colectada) y la suma esperada por chunk da 3868.
+
+| Chunk | Contenido | Archivos | rc | Resultado | Wall |
+|---|---|---|---|---|---|
+| c1 | `tests/test_*.py` + unit 1-91 | 93 | 0 | 1411 passed | 144 s |
+| c2 | unit 92-182 | 91 | 0 | 1344 passed | 84 s |
+| c3 | integración 1-18 | 18 | 0 | 283 passed, 1 skipped | 175 s |
+| c4 | integración 19-36 | 18 | 0 | 226 passed | 194 s |
+| c5 | integración 37-55 | 19 | 0 | 320 passed | 186 s |
+| c6 | integración 56-73 | 18 | 0 | 267 passed | 210 s |
+| c7 | `test_xlsx_memory_ceiling.py` | 1 | 0 | 7 passed | 630 s |
+| c8 | `test_json_memory_ceiling.py` | 1 | 0 | 8 passed | 111 s |
+| c9 | `test_json_time_ceiling.py` | 1 | 0 | 1 passed | 8 s |
+| **Total** | | **260** | | **3867 passed + 1 skipped = 3868 = colectados** | ~29 min |
+
+El único skip es la exención declarada en `.gitlab/ci/test.yml`:
+`tests/integration/observability/test_e2e_auto_instrumentation.py:495` (`@pytest.mark.skip`, sin
+instrumentor OTel para `opensearch-py`). La segunda exención que nombra el comentario de CI (cluster
+Postgres dedicado) no apareció como skip. Incluye la migración up/down de 1.1
+(`test_user_invitation_migration.py`, en la integración, 0 fallos). Nota: c7 tardó 630 s, por encima
+del objetivo de 10 min por chunk; corrió en background, así que no se cortó.
+
+**6.3 Suite frontend completa, una vez, después de la de backend** (cwd
+`C:\Users\HP\...\apps\frontend` con `C:` en mayúscula, `npx vitest run --maxWorkers=3`, sin
+coverage, en background): rc=0, **Test Files 212 passed (212)** contra **212** archivos
+`*.test.{ts,tsx}` en disco fuera de `tests/e2e/`; **Tests 2317 passed | 2 skipped (2319)**; 346 s.
+Los 2 skips son `it.skip` preexistentes de `tests/unit/ChatPanel.test.tsx:776` y `:809`, ajenos a
+este cambio. Un primer intento se **descartó**: el `.cmd` generado con `printf` convirtió `\a` y `\f`
+del path en caracteres de control, el `cd /d` falló, vitest corrió desde la raíz del repo sin la
+configuración del frontend (224 archivos, errores de alias `@/`) y el `.cmd` igual salió 0. El
+reintento usa `cd /d ... || exit /b 99` y propaga el rc de vitest.
+
+**8.1** `docs/planning/pendientes.md` (LF preservado): P-11 y U-02 cerrados 2026-10-23 y movidos a
+"Cerrados"; nuevo **U-03** "Encender el envío de invitaciones en dev" (bloqueado por el checklist
+SES de `explore.md`, apunta al runbook, primero a verificar: `ses:FromAddress` contra el remitente
+con nombre visible). Commit `a78c49cc`.
+
+**8.2** `rg` sin `head` en `openspec/specs/`: `DeactivateUserModal` 0, `DeactivateUserTarget` 0,
+`mountedRef` 0. Ningún MUST colgado. En los deltas del cambio solo aparecen en los preámbulos que
+justifican el retiro (no normativos).
 
 ## Fase 7 — Review, corrección, mutación, verify
 
@@ -595,8 +658,8 @@ el código (precedente: `streaming-e-hilo-de-conversacion`), no se borra la guar
 
 ## Fase 8 — Cierre en el commit que embarca la feature
 
-- [ ] 8.1 `docs/planning/pendientes.md`, en el último commit de la feature (antes de `review-start`, para que entre al target): marcar **P-11** y **U-02** (U-02b) cerrados con fecha y cambio `usuarios-invitacion-y-borrado`, moverlos a "Cerrados"; **agregar un ítem abierto nuevo**: "Encender el envío de invitaciones en dev" — bloqueado por las respuestas del checklist SES (`explore.md`), apuntando a `docs/setup/invitaciones-ses-runbook.md`, para que el embarque inerte no se lea como hecho.
-- [ ] 8.2 Grepear en `openspec/specs/` (sin `head`) cada símbolo borrado o reemplazado (`DeactivateUserModal`, `mountedRef` de `EditUserModal`) por menciones normativas; un MUST colgado se reporta antes de archivar.
+- [x] 8.1 `docs/planning/pendientes.md`, en el último commit de la feature (antes de `review-start`, para que entre al target): marcar **P-11** y **U-02** (U-02b) cerrados con fecha y cambio `usuarios-invitacion-y-borrado`, moverlos a "Cerrados"; **agregar un ítem abierto nuevo**: "Encender el envío de invitaciones en dev" — bloqueado por las respuestas del checklist SES (`explore.md`), apuntando a `docs/setup/invitaciones-ses-runbook.md`, para que el embarque inerte no se lea como hecho.
+- [x] 8.2 Grepear en `openspec/specs/` (sin `head`) cada símbolo borrado o reemplazado (`DeactivateUserModal`, `mountedRef` de `EditUserModal`) por menciones normativas; un MUST colgado se reporta antes de archivar.
 
 ## Fase 9 — Pasos manuales (usuario, fuera del ciclo)
 

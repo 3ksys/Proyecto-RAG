@@ -1,7 +1,7 @@
 # Apply progress — `usuarios-invitacion-y-borrado`
 
-Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 hecho (5.1-5.8, 8/8); gates, review/mutación/verify y cierre pendientes.
-Mismo contenido que las secciones "Evidencia B1", "Evidencia B2a", "Evidencia B2b", "Evidencia B3" y "Evidencia B4" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
+Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 hecho (5.1-5.8, 8/8); gates hechos (6.1-6.4, 4/4); cierre 8.1-8.2 hecho; review/mutación/verify (fase 7) pendiente.
+Mismo contenido que las secciones "Evidencia B1", "Evidencia B2a", "Evidencia B2b", "Evidencia B3", "Evidencia B4" y "Evidencia de gates" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
 
 ## B1 — migración, errores, dominio y ciclo de vida (apply, 2026-10-23)
 
@@ -405,3 +405,68 @@ Grep de `mountedRef` en `openspec/specs/`: 0 (insumo para 8.2).
 cuatro handlers con `attemptRef` de `EditUserModal` (`handleConfirmLifecycle` cubre eliminar y
 desactivar/reactivar; `handleResendInvitation`; `handleConfirmRoleChange`; `handleSubmit`); M36 es la
 condición `isPendingUser && invitationsEnabled`; M38 es `userActionErrorCopy`.
+
+## Gates y cierre (6.1-6.4, 8.1-8.2, 6/6 hechas)
+
+#### Evidencia de gates (fase 6, 2026-10-23, sobre `a78c49cc`)
+
+**6.1 Estáticos** (verbatim de `.gitlab/ci/lint.yml` e `infra.yml`), todos rc=0:
+
+| Gate | rc | Salida decisiva |
+|---|---|---|
+| `uv run ruff check .` | 0 | All checks passed! |
+| `uv run ruff format --check .` | 0 | 544 files already formatted |
+| `uv run mypy src` | 0 | no issues found in 241 source files |
+| `uv run lint-imports` | 0 | Contracts: 3 kept, 0 broken |
+| `npm run lint` | 0 | No ESLint warnings or errors |
+| `npm run typecheck` | 0 | — |
+| `npm run typecheck:e2e` | 0 | — |
+| `python scripts/check-spec-citations.py` | 0 | 2169 citas, 27 no resueltas, ninguna nueva |
+| `task ci:validate` | 0 | 8 yml OK; `metrics.py health --strict` OK |
+| `terraform fmt -recursive -check` (v1.15.6) | 0 | — |
+| `terraform init -backend=false -input=false` | 0 | — |
+| `terraform validate` | 0 | Success (2 avisos de deprecación de `aws_region.name` en el módulo externo `s3_raw`, preexistentes) |
+
+**6.2 Suite backend completa, una vez** (`docker version` 28.1.1; `KB_REQUIRE_INTEGRATION=1`; `--no-cov`;
+`-rsxX`; chunks por lista ordenada de archivos, secuenciales, en background; rc leído del proceso,
+sin pipe). `--collect-only`: **3868 tests en 260 archivos**; la partición de archivos se verificó
+exacta (`diff` vacío contra la lista colectada) y la suma esperada por chunk da 3868.
+
+| Chunk | Contenido | Archivos | rc | Resultado | Wall |
+|---|---|---|---|---|---|
+| c1 | `tests/test_*.py` + unit 1-91 | 93 | 0 | 1411 passed | 144 s |
+| c2 | unit 92-182 | 91 | 0 | 1344 passed | 84 s |
+| c3 | integración 1-18 | 18 | 0 | 283 passed, 1 skipped | 175 s |
+| c4 | integración 19-36 | 18 | 0 | 226 passed | 194 s |
+| c5 | integración 37-55 | 19 | 0 | 320 passed | 186 s |
+| c6 | integración 56-73 | 18 | 0 | 267 passed | 210 s |
+| c7 | `test_xlsx_memory_ceiling.py` | 1 | 0 | 7 passed | 630 s |
+| c8 | `test_json_memory_ceiling.py` | 1 | 0 | 8 passed | 111 s |
+| c9 | `test_json_time_ceiling.py` | 1 | 0 | 1 passed | 8 s |
+| **Total** | | **260** | | **3867 passed + 1 skipped = 3868 = colectados** | ~29 min |
+
+El único skip es la exención declarada en `.gitlab/ci/test.yml`:
+`tests/integration/observability/test_e2e_auto_instrumentation.py:495` (`@pytest.mark.skip`, sin
+instrumentor OTel para `opensearch-py`). La segunda exención que nombra el comentario de CI (cluster
+Postgres dedicado) no apareció como skip. Incluye la migración up/down de 1.1
+(`test_user_invitation_migration.py`, en la integración, 0 fallos). Nota: c7 tardó 630 s, por encima
+del objetivo de 10 min por chunk; corrió en background, así que no se cortó.
+
+**6.3 Suite frontend completa, una vez, después de la de backend** (cwd
+`C:\Users\HP\...\apps\frontend` con `C:` en mayúscula, `npx vitest run --maxWorkers=3`, sin
+coverage, en background): rc=0, **Test Files 212 passed (212)** contra **212** archivos
+`*.test.{ts,tsx}` en disco fuera de `tests/e2e/`; **Tests 2317 passed | 2 skipped (2319)**; 346 s.
+Los 2 skips son `it.skip` preexistentes de `tests/unit/ChatPanel.test.tsx:776` y `:809`, ajenos a
+este cambio. Un primer intento se **descartó**: el `.cmd` generado con `printf` convirtió `\a` y `\f`
+del path en caracteres de control, el `cd /d` falló, vitest corrió desde la raíz del repo sin la
+configuración del frontend (224 archivos, errores de alias `@/`) y el `.cmd` igual salió 0. El
+reintento usa `cd /d ... || exit /b 99` y propaga el rc de vitest.
+
+**8.1** `docs/planning/pendientes.md` (LF preservado): P-11 y U-02 cerrados 2026-10-23 y movidos a
+"Cerrados"; nuevo **U-03** "Encender el envío de invitaciones en dev" (bloqueado por el checklist
+SES de `explore.md`, apunta al runbook, primero a verificar: `ses:FromAddress` contra el remitente
+con nombre visible). Commit `a78c49cc`.
+
+**8.2** `rg` sin `head` en `openspec/specs/`: `DeactivateUserModal` 0, `DeactivateUserTarget` 0,
+`mountedRef` 0. Ningún MUST colgado. En los deltas del cambio solo aparecen en los preámbulos que
+justifican el retiro (no normativos).
