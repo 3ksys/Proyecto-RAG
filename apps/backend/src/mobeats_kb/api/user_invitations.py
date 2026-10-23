@@ -23,14 +23,21 @@ THE ORDER IS THE CONTRACT
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
+from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
 from mobeats_kb.application.services.invitation_message import build_invitation_message
+from mobeats_kb.application.services.user_management_errors import (
+    UserManagementError,
+    UserManagementErrorCode,
+)
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.invitation_mailer_port import (
@@ -47,6 +54,21 @@ _invitation_logger = logging.getLogger("mobeats_kb.invitations")
 InvitationVia = Literal["post_users", "resend"]
 
 _ACTOR_NAME_SQL = text("SELECT display_name FROM users WHERE id = :id")
+
+# The resend target, LOCKED: the status check, the domain check and the claim all
+# read the same committed version, and a concurrent resend waits here.
+_SELECT_INVITATION_TARGET_SQL = text(
+    "SELECT id, email, display_name, status, invitation_last_sent_at, "
+    "invitation_recent_sends FROM users WHERE id = :id FOR UPDATE"
+)
+
+_CLAIM_INVITATION_SQL = text(
+    "UPDATE users SET "
+    "invitation_recent_sends = array_append(invitation_recent_sends, "
+    "CAST(:now AS timestamptz)), "
+    "invitation_last_sent_at = CAST(:now AS timestamptz), invitation_last_error = NULL "
+    "WHERE id = :id RETURNING email, display_name"
+)
 
 # Recorded ONLY on failure, and only if the row still carries THIS claim: a later
 # claim moved `invitation_last_sent_at`, and its own send owns the error column.
@@ -67,6 +89,37 @@ class ClaimedInvitation:
     email: str
     recipient_name: str
     claimed_at: datetime
+
+
+async def claim_resend(
+    conn: AsyncConnection, *, target_id: str, now: datetime, allowed_domains: Sequence[str]
+) -> ClaimedInvitation:
+    """Lock, check and CLAIM a resend. NO commit (the caller sends after committing).
+
+    Order (spec api-endpoints §post-users-invitation-reenvia-la-invitacion-de-un-pending):
+    exists (404, the same for another organization under RLS) -> ``pending`` (409
+    ``user_not_pending``) -> the ROW's email in the Workspace domains (422) -> claim.
+    """
+    target = (await conn.execute(_SELECT_INVITATION_TARGET_SQL, {"id": target_id})).first()
+    if target is None:
+        raise HTTPException(404, detail="No such user.")
+    if str(target.status) != "pending":
+        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+    domains = tuple(allowed_domains)
+    if not allowed_email_domain(str(target.email), domains):
+        raise UserManagementError(
+            UserManagementErrorCode.EMAIL_DOMAIN_NOT_ALLOWED,
+            allowed_domains=sorted_domains(domains),
+        )
+    claimed = (await conn.execute(_CLAIM_INVITATION_SQL, {"id": target_id, "now": now})).first()
+    if claimed is None:
+        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+    return ClaimedInvitation(
+        user_id=target_id,
+        email=str(claimed.email),
+        recipient_name=str(claimed.display_name),
+        claimed_at=now,
+    )
 
 
 async def actor_display_name(conn: AsyncConnection, actor_id: str) -> str:

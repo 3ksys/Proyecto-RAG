@@ -510,3 +510,199 @@ async def test_a_stale_send_result_does_not_overwrite_a_later_claim(
     assert row.last_sent_at == later, f"control: the later claim MUST be in place: {row}"
     assert row.recent_sends == (_NOW, later), row
     assert row.last_error is None, "a stale send result MUST NOT overwrite a later claim"
+
+
+# ---------------------------------------------------------------------------
+# POST /users/{user_id}/invitation — resend, only to a pending, only to its row
+# ---------------------------------------------------------------------------
+
+
+def _resend(client: TestClient, user_id: str, body: dict[str, Any] | None = None) -> Any:
+    return client.post(f"/users/{user_id}/invitation", json=body, headers=_BEARER)
+
+
+def _unique_email(local: str, domain: str = "tekiio.com") -> str:
+    return f"{local}.{uuid.uuid4().hex[:8]}@{domain}"
+
+
+async def test_resend_invitation_with_the_flag_off_returns_409_and_claims_nothing(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: con el envío apagado, 409 sin tocar la fila."""
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(owner_url, org, status="pending")
+    before = await _read_invitation(owner_url, pending)
+    mailer = FakeInvitationMailer(enabled=False)
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("code") == "invitations_disabled", resp.text
+    assert await _read_invitation(owner_url, pending) == before
+    assert mailer.sent_messages == []
+
+
+async def test_resend_invitation_without_permission_or_cross_org_sends_nothing(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: sin permiso o sobre otra organización.
+
+    403 without the permission; with it, another organization's ``pending`` is
+    the SAME 404 as an unknown id (RLS, no existence oracle). No send, no claim.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    member = await _add_user(owner_url, org)
+    pending = await _add_user(owner_url, org, status="pending")
+    foreign_org = await _new_org(owner_url)
+    foreign_pending = await _add_user(owner_url, foreign_org, status="pending")
+    before = {uid: await _read_invitation(owner_url, uid) for uid in (pending, foreign_pending)}
+    mailer = FakeInvitationMailer()
+
+    without_key = make_client(org, member, AccessProfile(is_admin=False), mailer=mailer)
+    forbidden = _resend(without_key, pending)
+    assert forbidden.status_code == 403, f"{forbidden.status_code}: {forbidden.text}"
+
+    client = make_client(org, admin, mailer=mailer)
+    foreign = _resend(client, foreign_pending)
+    unknown = _resend(client, str(uuid.uuid4()))
+    assert foreign.status_code == 404, f"{foreign.status_code}: {foreign.text}"
+    assert unknown.status_code == 404, f"{unknown.status_code}: {unknown.text}"
+    assert foreign.json() | {"instance": None} == unknown.json() | {"instance": None}
+    assert "code" not in foreign.json()
+
+    assert mailer.sent_messages == [], "no case may send"
+    for uid, row in before.items():
+        assert await _read_invitation(owner_url, uid) == row, "no case may claim"
+
+
+async def test_resend_invitation_sends_to_the_email_of_the_row(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: el reenvío va al email de la fila.
+
+    200 ``sent``; the ONLY message goes to the stored email, and the claim is in
+    the row: ``last_sent_at`` and one send in the list, both at the app clock.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    email = _unique_email("ana")
+    pending = await _add_user(owner_url, org, status="pending", email=email)
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert resp.json() == {"status": "sent", "error": None}, resp.json()
+    assert [message.to for message in mailer.sent_messages] == [email]
+    row = await _read_invitation(owner_url, pending)
+    assert row == _InvitationRow(
+        status="pending", last_sent_at=_NOW, recent_sends=(_NOW,), last_error=None
+    ), row
+
+
+async def test_resend_invitation_ignores_any_recipient_in_the_request(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un cuerpo con otra dirección no cambia el destinatario."""
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    email = _unique_email("ana")
+    pending = await _add_user(owner_url, org, status="pending", email=email)
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending, {"email": "otro@tekiio.com", "to": "otro@tekiio.com"})
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert [message.to for message in mailer.sent_messages] == [email]
+    assert all("otro@tekiio.com" not in message.to for message in mailer.sent_messages)
+
+
+async def test_resend_invitation_to_a_non_pending_user_returns_409_and_sends_nothing(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un usuario que no está pending no recibe reenvíos.
+
+    Both rows have no send history, so the throttle would let them through: only
+    the status check stands between them and a mail.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    active = await _add_user(owner_url, org, status="active")
+    inactive = await _add_user(owner_url, org, status="inactive")
+    before = {uid: await _read_invitation(owner_url, uid) for uid in (active, inactive)}
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    for target in (active, inactive):
+        resp = _resend(client, target)
+        assert resp.status_code == 409, f"{target}: {resp.status_code}: {resp.text}"
+        assert resp.json().get("code") == "user_not_pending", resp.text
+        assert await _read_invitation(owner_url, target) == before[target]
+    assert mailer.sent_messages == []
+
+
+async def test_resend_invitation_outside_the_workspace_domains_returns_422_and_keeps_the_row(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un pending fuera de dominio no recibe reenvíos.
+
+    The rule checks the ROW's email (decision 4: existing rows are kept, they
+    just cannot be invited).
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    legacy = await _add_user(
+        owner_url, org, status="pending", email=_unique_email("x", domain="gmail.com")
+    )
+    before = await _read_invitation(owner_url, legacy)
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer, workspace_domains="tekiio.com")
+
+    resp = _resend(client, legacy)
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("code") == "email_domain_not_allowed", resp.text
+    assert resp.json().get("allowed_domains") == ["tekiio.com"]
+    assert "gmail.com" not in resp.text
+    assert await _read_invitation(owner_url, legacy) == before, "the row MUST stay intact"
+    assert mailer.sent_messages == []
+
+
+async def test_resend_invitation_failure_exposes_only_the_closed_code(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un fallo de SES no expone su respuesta cruda."""
+    from mobeats_kb.ports.invitation_mailer_port import InvitationErrorCode, SendOutcome
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    email = _unique_email("ana")
+    pending = await _add_user(owner_url, org, status="pending", email=email)
+    mailer = FakeInvitationMailer(outcome=SendOutcome.failed(InvitationErrorCode.REJECTED))
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert resp.json() == {"status": "failed", "error": "rejected"}, resp.json()
+    assert email not in resp.text and email.split("@")[0] not in resp.text
+    row = await _read_invitation(owner_url, pending)
+    assert row is not None and row.last_error == "rejected", row

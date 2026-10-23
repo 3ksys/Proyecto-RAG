@@ -402,6 +402,17 @@ class CreateUserResponse(BaseModel):
     invitation: CreateUserInvitation
 
 
+class ResendInvitationResponse(BaseModel):
+    """Response for ``POST /users/{user_id}/invitation`` (spec user-invitations).
+
+    Only the outcome and, when it failed, a code of the CLOSED set: never the SES
+    message or raw response, which can contain the address.
+    """
+
+    status: Literal["sent", "failed"]
+    error: Literal["timeout", "rejected", "throttled", "unavailable", "unexpected"] | None
+
+
 class UserDirectoryItem(BaseModel):
     """One row of ``GET /users/directory`` — the recipient picker (R10).
 

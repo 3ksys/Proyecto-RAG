@@ -6,6 +6,7 @@
     PUT    /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
     DELETE /users/{user_id}        — delete a PENDING user only (require_org)
     PUT    /users/{user_id}/deactivation — deactivate / reactivate (require_org)
+    POST   /users/{user_id}/invitation — resend a pending user's invitation (require_org)
     GET    /users/directory        — recipient picker (authenticated only, R10)
 
 ``PUT /users/{user_id}/admin`` NO USA ``require_org``, Y TAMPOCO ES UN DESCUIDO
@@ -92,6 +93,7 @@ from mobeats_kb.api.schemas.users import (
     InvitationState,
     ListUsersDirectoryResponse,
     ListUsersResponse,
+    ResendInvitationResponse,
     SetAdminRoleRequest,
     UserDirectoryItem,
     UserManagementItem,
@@ -102,6 +104,7 @@ from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.api.user_invitations import (
     ClaimedInvitation,
     actor_display_name,
+    claim_resend,
     send_claimed_invitation,
 )
 from mobeats_kb.application.services.admin_role_audit import (
@@ -1266,6 +1269,75 @@ async def set_user_deactivation(
             after_status=outcome.after_status,
         )
     return outcome.row
+
+
+@router.post(
+    "/users/{user_id}/invitation",
+    response_model=ResendInvitationResponse,
+    summary="Resend the invitation of a pending user, to the email of its row",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        409: {
+            "model": UserManagementProblem,
+            "description": "Sending is off (invitations_disabled), or the user is not "
+            "pending (user_not_pending)",
+        },
+        422: {
+            "model": UserManagementProblem,
+            "description": "The row's email is outside the Workspace domains "
+            "(email_domain_not_allowed), or a user_id that is not a UUID",
+        },
+        429: {
+            "model": UserManagementProblem,
+            "description": "Less than 60 s since the last send (invitation_cooldown) or 5 "
+            "sends in the last 24 h (invitation_daily_limit); with Retry-After",
+        },
+    },
+)
+async def resend_invitation(
+    user_id: uuid.UUID,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    settings: Settings = Depends(get_settings),
+    mailer: InvitationMailerPort = Depends(get_invitation_mailer),
+) -> ResendInvitationResponse:
+    """spec api-endpoints §post-users-invitation-reenvia-la-invitacion-de-un-pending.
+
+    NO BODY, ON PURPOSE: the recipient is ALWAYS the email stored in the row, so
+    the request has nothing to say about it; any JSON sent is ignored.
+
+    Order: sending off (409, before touching the database, nothing claimed) ->
+    in ONE transaction: lock + exists (404) + ``pending`` (409) + domain of the
+    row's email (422) + claim (429) -> COMMIT -> send -> record -> 200. Not
+    idempotent (every success sends), hence ``POST``.
+    """
+    if not mailer.enabled:
+        raise UserManagementError(UserManagementErrorCode.INVITATIONS_DISABLED)
+
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        claim = await claim_resend(
+            conn,
+            target_id=str(user_id),
+            now=invitation_now(),
+            allowed_domains=settings.google_workspace_hds,
+        )
+        inviter_name = await actor_display_name(conn, claims.sub)
+    # Ya fuera de `session.begin()`: el reclamo confirmo.
+    outcome = await send_claimed_invitation(
+        mailer=mailer,
+        sm=sm,
+        claims=claims,
+        claim=claim,
+        inviter_name=inviter_name,
+        app_url=settings.frontend_origin,
+        via="resend",
+    )
+    return ResendInvitationResponse(
+        status=outcome.status, error=None if outcome.error is None else outcome.error.value
+    )
 
 
 @router.get(
