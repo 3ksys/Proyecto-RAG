@@ -1,6 +1,6 @@
 # Apply progress — `usuarios-invitacion-y-borrado`
 
-Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 hecho (5.1-5.8, 8/8); gates hechos (6.1-6.4, 4/4); cierre 8.1-8.2 hecho; review/mutación/verify (fase 7) pendiente.
+Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 hecho (5.1-5.8, 8/8); gates hechos (6.1-6.4, 4/4); cierre 8.1-8.2 hecho; corrección post-4R (7.3) hecha; mutación final y verify (7.4-7.5) pendientes.
 Mismo contenido que las secciones "Evidencia B1", "Evidencia B2a", "Evidencia B2b", "Evidencia B3", "Evidencia B4" y "Evidencia de gates" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
 
 ## B1 — migración, errores, dominio y ciclo de vida (apply, 2026-10-23)
@@ -470,3 +470,115 @@ con nombre visible). Commit `a78c49cc`.
 **8.2** `rg` sin `head` en `openspec/specs/`: `DeactivateUserModal` 0, `DeactivateUserTarget` 0,
 `mountedRef` 0. Ningún MUST colgado. En los deltas del cambio solo aparecen en los preámbulos que
 justifican el retiro (no normativos).
+
+## Corrección post-4R (7.3, una transacción, 2026-10-23)
+
+Inicio `76f7a1ec` (árbol limpio). Modo Strict TDD. Integración con `KB_REQUIRE_INTEGRATION=1` y
+Docker 28.1.1; vitest desde `C:\...\apps\frontend` (C: en mayúscula), `--maxWorkers=3`. Un commit
+por unidad (frontera de rollback). Ledger congelado: RISK-001, RESILIENCE-001, RELIABILITY-001/002/003,
+READABILITY-001 (WARNING) y READABILITY-002/003/004 (SUGGESTION). Fuera de alcance por decisión:
+READABILITY-005 (orden de locks, ya fijado por test). RISK-002 aceptado por el usuario: sin código,
+registrado en `design.md` §Riesgos aceptados.
+
+### RED/GREEN por unidad
+
+| Unidad (hallazgo) | Test | RED (rc, motivo por aserción) | GREEN (rc) | Commit |
+|---|---|---|---|---|
+| U1 (RISK-001) | `test_deactivation_never_lowers_a_floor_already_in_the_future` | 1 — `the floor went DOWN to 2027-01-15 08:00:01+00:00: deactivation MUST use GREATEST` | 0 (9 passed, bloque de desactivación) | `e378cf76` |
+| U2 (RESILIENCE-001) | `test_use_create_user_bounds_the_call_by_the_invitation_tier_not_the_default`, `test_use_resend_invitation_bounds_the_call_by_the_invitation_tier_not_the_default` | 1 — `expected undefined to be 20000` | 0 | `7492f7a7` |
+| U2 | `test_use_create_user_invalidates_users_when_the_creation_times_out`, `test_use_resend_invitation_invalidates_users_when_the_resend_times_out` | 1 — `expected "invalidateQueries" to be called 1 times, but got 0 times` | 0 | `7492f7a7` |
+| U2 | `test_use_create_user_does_not_invalidate_users_on_a_server_rejection`, `test_use_resend_invitation_does_not_invalidate_users_on_a_server_rejection` | triangulación (pasaban antes: el hook no tenía `onError`); su valor lo prueban los mutantes `if (true)` | 0 | `7492f7a7` |
+| U2 | `test_user_action_timeout_copy_never_invites_a_retry_and_says_what_to_check`, `test_user_action_timeout_copy_is_null_for_anything_that_is_not_a_timeout` | 1 — `expected 'undefined' to be 'function'` | 0 | `7492f7a7` |
+| U2 | `test_users_page_new_user_modal_timeout_says_the_user_may_exist_and_never_invites_a_retry` | 1 — `toHaveTextContent`: se veía "No se pudo crear el usuario. Intentá de nuevo." | 0 | `7492f7a7` |
+| U2 | `test_users_page_resend_timeout_says_the_invitation_may_have_left_and_never_invites_a_retry` | 1 — `Unable to find an element with the text: El reenvío tardó demasiado…` | 0 (4 archivos, 63 passed) | `7492f7a7` |
+| U3 (RELIABILITY-001) | `test_resend_prunes_sends_older_than_24_hours_and_keeps_only_the_new_claim`, `test_resend_with_four_recent_sends_drops_the_one_outside_the_window[exactly_24h,older_than_24h]` | **fijación** (el SQL ya era correcto; el hallazgo era falta de cobertura). Puede fallar: 5 mutantes muertos, abajo | 0 | `a68017bf` |
+| U4 (RELIABILITY-002) | `test_resend_at_exactly_60_seconds_after_the_last_send_is_allowed`, `test_resend_at_59_seconds_after_the_last_send_returns_429_cooldown` | **fijación**. 3 mutantes muertos, abajo | 0 (21 passed en el archivo) | `67a3ec08` |
+| U5 (RELIABILITY-003) | `test_invitation_line_uses_the_viewer_local_date ($zone)` ×3 (`UTC`, `America/Argentina/Buenos_Aires`, `Asia/Tokyo`) | **fijación**. Los dos mutantes SOBREVIVÍAN al fixture viejo (`usersFilter.test.ts`, 20 passed) y mueren con el nuevo | 0 (3 passed) | `0ae9665d` |
+| U6 (READABILITY-001) | `test_delete_users_openapi_summary_does_not_promise_deactivation` | 1 — `assert 'deactivat' not in 'delete a pe... deactivated'` | 0 (42 passed en `test_users_router.py`) | `b439850d` |
+| U7 (READABILITY-002/003/004) | — docstrings y helper de test | N/A: sin comportamiento de producción | 0 (26 passed: throttle unit + invitación integ.) | `067ae46b` |
+| U8 (RISK-002 aceptado) | — `design.md` §Riesgos aceptados | N/A: documento | — | `e1074d02` |
+
+### Decisiones de las unidades
+
+- **U1**: `_DEACTIVATE_USER_SQL` escribe `GREATEST(tokens_valid_from, :floor)`, igual que el logout.
+  `GREATEST` de Postgres ignora NULL, así que un piso nulo queda en `:floor` (no hace falta
+  `COALESCE`). Nuevo escenario en `api-endpoints`: "desactivar con un reloj atrasado no baja el piso".
+- **U2**: `USER_INVITATION_TIMEOUT_MS = 20_000` en `lib/api/client.ts` junto a los otros tiers, con la
+  derivación: 8 s de `SES_TOTAL_TIMEOUT_SECONDS` + 10 s del presupuesto por defecto para las dos
+  transacciones + 2 s de margen. Los dos hooks lo pasan por llamada y, en `onError` a nivel hook,
+  invalidan `["users"]` SÓLO si `isTimeoutError` (los hooks sí pueden importar `client.ts`). La copia
+  vive en `lib/users/userActionErrors.ts` (`userActionTimeoutCopy`, puro, lee el marcador estructural
+  `timeout === true`); la página la aplica ANTES de su fallback "Intentá de nuevo" en `handleCreateUser`
+  y `handleResendInvitation`. Los componentes no cambian (muestran el `message` del `Error` que les
+  relaya la página) y siguen sin importar `client.ts`. Dos escenarios nuevos en `frontend-app-shell`.
+- **U5**: determinismo elegido: cada caso fija `process.env.TZ` y lo restaura en `afterEach`. Medido
+  en Node 24.13: asignar `process.env.TZ` en tiempo de ejecución cambia la zona en el mismo proceso.
+  Cada caso afirma primero `getTimezoneOffset()` de la zona pedida (0 / 180 / -540): si un runtime
+  ignorara la asignación, el test falla en vez de pasar con la zona del host. Fixtures que cruzan la
+  medianoche en los dos sentidos y el fin de mes. Bajo `TZ=UTC` (CI) ningún fixture puede distinguir
+  `getDate` de `getUTCDate`: por eso no alcanzaba con elegir otro instante. Escenario nuevo en
+  `frontend-app-shell`.
+- **U7**: el helper de espera de lock de `test_users_invitation.py` devuelve el snapshot real de
+  `pg_stat_activity` (inline: el de `test_users_lifecycle.py` usa `_activity_observer` y constantes
+  propias del módulo, no es trivial compartirlo).
+
+### Mutantes (todos: backup `cp` justo antes, exactamente un match, hash distinto, revertido con `cp`, sha256 igual)
+
+| Mutante | Archivo | Tests | Resultado |
+|---|---|---|---|
+| quitar `GREATEST` | `users.py:_DEACTIVATE_USER_SQL` | U1 | muerto rc=1: `the floor went DOWN to 2027-01-15 08:00:01+00:00` |
+| quitar el filtro de la poda | `user_invitations.py:_CLAIM_INVITATION_SQL` | U3 | muerto rc=1: `Expected 200, got 500` (6 elementos, CHECK `cardinality <= 5`) |
+| conteo `24 hours`→`48 hours` | ídem | U3 | muerto rc=1: `Expected 200, got 429` |
+| conteo `>`→`>=` | ídem | U3 | muerto rc=1 en `[exactly_24h]`: `Expected 200, got 429` |
+| poda `>`→`>=` | ídem | U3 | muerto rc=1 en `[exactly_24h]`: `Expected 200, got 500` |
+| poda `24 hours`→`48 hours` | ídem | U3 | muerto rc=1: `Expected 200, got 500` |
+| cooldown `<=`→`<` | ídem | U4 | muerto rc=1: `Expected 200, got 429` (60 s exactos) |
+| cooldown `60`→`59` | ídem | U4 | muerto rc=1: `Expected 429, got 200` (59 s) |
+| cooldown `60`→`61` | ídem | U4 | muerto rc=1: `Expected 200, got 429` |
+| `useCreateUser` sin el tier | `useCreateUser.ts` | U2 | muerto rc=1 (3 tests): `expected "vi.fn()" to be called with arguments` |
+| `useCreateUser` `onError` nunca invalida | ídem | U2 | muerto rc=1: `invalidateQueries … 0 times` |
+| `useCreateUser` `onError` siempre invalida | ídem | U2 | muerto rc=1: `to not be called at all, but actually been called 1 times` |
+| `useResendInvitation` sin el tier | `useResendInvitation.ts` | U2 | muerto rc=1 (2 tests): `expected undefined to be 20000` |
+| `useResendInvitation` nunca invalida | ídem | U2 | muerto rc=1: `invalidateQueries … 0 times` |
+| `useResendInvitation` siempre invalida | ídem | U2 | muerto rc=1: `to not be called at all` |
+| página: alta sin copia de timeout | `app/(app)/users/page.tsx` | U2 | muerto rc=1: `Expected element to have text content` |
+| página: reenvío sin copia de timeout | ídem | U2 | muerto rc=1: `Unable to find an element with the text: El reenvío tardó demasiado…` |
+| marcador `=== true` → truthy | `userActionErrors.ts` | U2 | muerto rc=1: `expected 'La creación tardó demasiado. Puede qu…' to be null` (`{timeout: "true"}`) |
+| tier `20_000`→`10_000` | `client.ts` | U2 | muerto rc=1 (2 tests): `expected 10000 to be 20000` |
+| `getDate`→`getUTCDate` | `invitationLine.ts` | U5 | sobrevive al fixture viejo (20 passed); muerto rc=1 con el nuevo, host TZ Buenos Aires Y host `TZ=UTC` (Buenos Aires y Tokio fallan: `expected '…06/10' to be '…05/10'`) |
+| `getMonth`→`getUTCMonth` | ídem | U5 | sobrevive al fixture viejo; muerto rc=1 con host Buenos Aires y host `TZ=UTC`: `expected '…31/11' to be '…31/10'` |
+
+Que el host `TZ=UTC` llega a Node se verificó aparte (`TZ seen by node: UTC UTC`); control sin
+mutar con host `TZ=UTC`: 3 passed.
+
+### Contradicciones con el brief (con evidencia)
+
+- El brief pedía describir RISK-002 como "auditado por id" con alta y borrado: el alta en sí NO tiene
+  línea de auditoría propia (`UserLifecycleAction = Literal["deleted", "deactivated", "reactivated"]`
+  en `user_lifecycle_audit.py`). Lo auditado por id es el borrado (`user_lifecycle_changed`,
+  `action=deleted`) y cada envío, incluido el del alta (`invitation_sent`, `via=post_users`). La nota
+  de `design.md` lo dice así.
+- `tasks.md` 7.5 dice "129 escenarios": en `76f7a1ec` había **130** encabezados `#### Scenario` en
+  los 6 deltas. Esta corrección agrega 4 → **134**.
+- `scripts/check-spec-citations.py` sólo indexa citas de `openspec/specs/`, no de los deltas del
+  cambio (las citas tipadas siguen en 2169). Las 16 citas nuevas de los deltas se verificaron con las
+  funciones del propio checker (`build_js_index`/`build_python_index` + `resolves`): todas resuelven.
+
+### Gates después de todas las unidades (sobre `0ae9665d`)
+
+- Backend: `ruff check .` rc=0; `ruff format --check .` rc=0 (544 archivos); `mypy src` rc=0 (241
+  archivos); `lint-imports` rc=0 (3 kept, 0 broken).
+- Frontend: `npm run lint` rc=0; `npm run typecheck` rc=0; `npm run typecheck:e2e` rc=0.
+- `python scripts/check-spec-citations.py` rc=0 (2169 tipadas, 27 no resueltas, ninguna nueva) y
+  `task ci:validate` rc=0.
+- Backend dirigido (todo archivo que referencia un símbolo cambiado, grep sin `head`):
+  `test_identity_provisioning`, `test_users_admin_role`, `test_users_invitation`, `test_users_lifecycle`,
+  `test_destructive_route_authorization`, `test_invitation_logging_pii`, `test_invitation_throttle`,
+  `test_rfc7807_handlers`, `test_users_router` → **225 passed**, 0 skipped, rc=0, 90 s.
+- Suite backend completa: **NO se re-corrió**. El diff de backend es una expresión SQL, un string de
+  OpenAPI y docstrings; los 9 archivos que tocan esos símbolos corrieron arriba.
+- Suite frontend completa, UNA vez, en background (porque `lib/api/client.ts` lo importa cada hook y
+  una fábrica `vi.mock` sin el export nuevo es invisible a un set dirigido): **Test Files 213 passed
+  (213)** = 213 archivos en disco fuera de `tests/e2e/`; **2330 passed | 2 skipped** (los `it.skip`
+  preexistentes de `ChatPanel.test.tsx`); +13 contra los 2317 de 6.3 = los 13 tests nuevos; 305 s.
+- `git diff --stat 76f7a1ec..0ae9665d`: 19 archivos, +652/-36, proporcional (sin reescrituras de EOL).
