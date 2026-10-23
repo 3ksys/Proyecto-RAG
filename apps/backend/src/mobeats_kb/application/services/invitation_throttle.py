@@ -22,14 +22,30 @@ Boundaries:
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from datetime import datetime, timedelta
+import time
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 
 from mobeats_kb.application.services.user_management_errors import UserManagementErrorCode
 
 INVITATION_COOLDOWN = timedelta(seconds=60)
 INVITATION_WINDOW = timedelta(hours=24)
 INVITATION_MAX_SENDS_PER_WINDOW = 5
+
+#: The app clock every invitation instant comes from: the claim's ``:now``, the
+#: ``Retry-After`` wait and ``sends_last_24h`` of ``GET /users``. Read on every call,
+#: never captured as a default, so tests freeze it with ``monkeypatch.setattr``.
+_app_clock: Callable[[], float] = time.time
+
+
+def invitation_now() -> datetime:
+    """The current instant of the app clock, in UTC (never Postgres ``now()``)."""
+    return datetime.fromtimestamp(_app_clock(), tz=UTC)
+
+
+def sends_in_window(now: datetime, recent_sends: Sequence[datetime]) -> int:
+    """How many sends still count at ``now`` (``sends_last_24h`` of ``GET /users``)."""
+    return len(_sends_in_window(now, recent_sends))
 
 
 def _sends_in_window(now: datetime, recent_sends: Sequence[datetime]) -> list[datetime]:

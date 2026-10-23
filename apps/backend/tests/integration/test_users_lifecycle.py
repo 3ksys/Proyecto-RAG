@@ -794,7 +794,9 @@ def audit(capsys: pytest.CaptureFixture[str]) -> Iterator[_Audit]:
 
 #: The app's clock, frozen with a fraction (design N1 of asignar-rol-administrador). 2027-01-15.
 _FROZEN_APP_CLOCK = 1_800_000_000.4
-_LISTING_KEYS = {"id", "email", "display_name", "status", "subject"}
+#: ``invitation`` joined the listing in usuarios-invitacion-y-borrado (B2b): every
+#: route that answers "the same shape as GET /users" carries it, null unless pending.
+_LISTING_KEYS = {"id", "email", "display_name", "status", "subject", "invitation"}
 
 
 def _set_deactivated(client: TestClient, user_id: str, *, deactivated: bool) -> Any:
@@ -897,6 +899,13 @@ async def test_reactivation_returns_pending_without_idp_subject_and_active_with_
     assert second.status_code == 200, f"logged: {second.status_code}: {second.text}"
     assert first.json()["status"] == "pending"
     assert second.json()["status"] == "active"
+    # Back to pending means back to having an invitation state; active has none.
+    assert first.json().get("invitation", "<missing>") == {
+        "last_sent_at": None,
+        "sends_last_24h": 0,
+        "last_error": None,
+    }, first.json()
+    assert second.json().get("invitation", "<missing>") is None, second.json()
     for uid, expected in ((never_logged, "pending"), (logged, "active")):
         row = await _read_user(owner_url, uid)
         prior = before[uid]

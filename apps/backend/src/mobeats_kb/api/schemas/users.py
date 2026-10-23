@@ -55,6 +55,8 @@ la fila sin un segundo request.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
 
 from mobeats_kb.api.schemas.problem import ProblemDetail
@@ -85,12 +87,31 @@ class UserSubjectOut(BaseModel):
     level_alias: str | None = None
 
 
+class InvitationState(BaseModel):
+    """The invitation state of a ``pending`` user (usuarios-invitacion-y-borrado D4/D9).
+
+    ``sends_last_24h`` is COUNTED when answering, with the app clock, over the
+    stored send list: the list keeps sends older than 24 h until the next claim
+    prunes it, so its length is not the count. ``last_error`` is a code of the
+    closed set, never SES text.
+    """
+
+    last_sent_at: datetime | None
+    sends_last_24h: int
+    last_error: str | None
+
+
 class UserManagementItem(BaseModel):
     """One row of the ``GET /users`` admin listing.
 
     Deliberately NO ``idp_subject`` field: privacy-barred on this model even
     though the caller is an administrator. And deliberately NO ``role``: el enum
     se retiro y el sujeto lo reemplaza (ver el docstring del modulo).
+
+    ``invitation`` is an object for a ``pending`` user and ``null`` for any other
+    status (spec api-endpoints §get-users-gestion-de-org-admin). Every route that
+    answers this model fills it from the same columns, so "the same shape as
+    ``GET /users``" holds for the mutation responses too.
     """
 
     id: str
@@ -98,10 +119,15 @@ class UserManagementItem(BaseModel):
     display_name: str
     status: str
     subject: UserSubjectOut
+    invitation: InvitationState | None
 
 
 class ListUsersResponse(BaseModel):
+    """``invitations_enabled`` is the EFFECTIVE flag (the composed mailer's
+    ``enabled``): the UI offers "Reenviar invitación" only when the backend sends."""
+
     users: list[UserManagementItem]
+    invitations_enabled: bool
 
 
 class SubjectAssignmentMixin(BaseModel):

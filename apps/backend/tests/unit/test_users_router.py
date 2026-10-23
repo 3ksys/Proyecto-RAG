@@ -235,9 +235,40 @@ def _management_row(**overrides: Any) -> _Row:
         "subarea_name": None,
         "area_id": None,
         "area_name": None,
+        "invitation_last_sent_at": None,
+        "invitation_recent_sends": [],
+        "invitation_last_error": None,
     }
     fields.update(overrides)
     return _Row(**fields)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_get_users_reports_invitations_enabled_from_the_flag(enabled: bool) -> None:
+    """spec api-endpoints §Scenario: la respuesta informa si el envío está habilitado.
+
+    The EFFECTIVE flag is the composed mailer's ``enabled``: it is what decides
+    whether ``POST /users`` sends, so the UI must offer "Reenviar" exactly when
+    the backend would send. The mailer is overridden like every test of B2b.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_invitation_mailer, get_sessionmaker
+
+        spy = _SpyConnection([[_management_row(status="pending")]])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+        app.dependency_overrides[get_invitation_mailer] = lambda: FakeInvitationMailer(
+            enabled=enabled
+        )
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/users", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("invitations_enabled", "<missing>") is enabled, resp.json()
+    finally:
+        _cleanup()
 
 
 def test_get_users_management_returns_subject_and_status() -> None:
@@ -923,6 +954,9 @@ def _target_user_row(**overrides: Any) -> _Row:
         "display_name": "Existing Person",
         "status": "active",
         "is_admin": False,
+        "invitation_last_sent_at": None,
+        "invitation_recent_sends": [],
+        "invitation_last_error": None,
     }
     fields.update(overrides)
     return _Row(**fields)

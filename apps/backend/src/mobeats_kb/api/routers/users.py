@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -78,6 +79,7 @@ from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
+from mobeats_kb.api.dependencies import get_invitation_mailer
 from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.middleware.auth import get_current_access_profile, get_current_claims
 from mobeats_kb.api.schemas.problem import ProblemDetail
@@ -86,6 +88,7 @@ from mobeats_kb.api.schemas.users import (
     CreateUserRequest,
     CreateUserResponse,
     DeactivationRequest,
+    InvitationState,
     ListUsersDirectoryResponse,
     ListUsersResponse,
     SetAdminRoleRequest,
@@ -100,6 +103,7 @@ from mobeats_kb.application.services.admin_role_audit import (
     revocation_floor,
 )
 from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
+from mobeats_kb.application.services.invitation_throttle import invitation_now, sends_in_window
 from mobeats_kb.application.services.user_lifecycle_audit import log_user_lifecycle_change
 from mobeats_kb.application.services.user_management_errors import (
     UserManagementError,
@@ -110,6 +114,7 @@ from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionma
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.identity_port import AccessProfile
+from mobeats_kb.ports.invitation_mailer_port import InvitationMailerPort
 
 router = APIRouter()
 
@@ -141,7 +146,8 @@ _LIST_USERS_SQL = text(
            u.level_id, lv.level_number, lv.alias AS level_alias,
            u.subarea_id, sa.name AS subarea_name,
            COALESCE(lv.area_id, sa.area_id) AS area_id,
-           ar.name                          AS area_name
+           ar.name                          AS area_name,
+           u.invitation_last_sent_at, u.invitation_recent_sends, u.invitation_last_error
       FROM users u
       LEFT JOIN area_levels lv ON lv.id = u.level_id
       LEFT JOIN subareas    sa ON sa.id = u.subarea_id
@@ -228,7 +234,8 @@ _INSERT_USER_SQL = text(
 # que use una variante sin lock. Sin riesgo de deadlock: el PATCH bloquea UNA
 # sola fila de `users` y no espera ninguna otra.
 _SELECT_USER_SQL = text(
-    "SELECT id, email, display_name, status, is_admin FROM users WHERE id = :id FOR UPDATE"
+    "SELECT id, email, display_name, status, is_admin, invitation_last_sent_at, "
+    "invitation_recent_sends, invitation_last_error FROM users WHERE id = :id FOR UPDATE"
 )
 # La escritura nombra EXACTAMENTE las dos columnas del sujeto de Miembro.
 #
@@ -278,7 +285,8 @@ _SELECT_USER_FOR_UPDATE_SQL = text(
            u.level_id, lv.level_number, lv.alias AS level_alias,
            u.subarea_id, sa.name AS subarea_name,
            COALESCE(lv.area_id, sa.area_id) AS area_id,
-           ar.name                          AS area_name
+           ar.name                          AS area_name,
+           u.invitation_last_sent_at, u.invitation_recent_sends, u.invitation_last_error
       FROM users u
       LEFT JOIN area_levels lv ON lv.id = u.level_id
       LEFT JOIN subareas    sa ON sa.id = u.subarea_id
@@ -346,6 +354,7 @@ async def apply_admin_role_change(
         display_name=str(target.display_name),
         status=str(target.status),
         subject=_subject_of(target),
+        invitation=_invitation_state_of(target, status=str(target.status), now=invitation_now()),
     )
     if before_is_admin == make_admin:
         # No-op idempotente: ni escritura, ni piso, ni log.
@@ -510,12 +519,14 @@ async def apply_deactivation_change(
     if target is None:
         raise HTTPException(404, detail="No such user.")
 
+    now = invitation_now()
     current = UserManagementItem(
         id=str(target.id),
         email=str(target.email),
         display_name=str(target.display_name),
         status=str(target.status),
         subject=_subject_of(target),
+        invitation=_invitation_state_of(target, status=str(target.status), now=now),
     )
     before_status = current.status
     if (before_status == "inactive") == deactivate:
@@ -546,7 +557,14 @@ async def apply_deactivation_change(
         before_status=before_status,
         after_status=str(after_status),
         changed=True,
-        row=current.model_copy(update={"status": str(after_status)}),
+        row=current.model_copy(
+            update={
+                "status": str(after_status),
+                # A reactivated never-logged-in user is `pending` again: its stored
+                # invitation state is back in force. Any other result has none.
+                "invitation": _invitation_state_of(target, status=str(after_status), now=now),
+            }
+        ),
     )
 
 
@@ -637,6 +655,23 @@ def _subject_of(row: Row[Any]) -> UserSubjectOut:
     )
 
 
+def _invitation_state_of(row: Row[Any], *, status: str, now: datetime) -> InvitationState | None:
+    """The ``invitation`` of a listing row: an object for ``pending``, else ``None``.
+
+    ``status`` is passed and not read from ``row`` because a lifecycle change
+    answers the status AFTER its write, which the locked row does not show yet.
+    ``sends_last_24h`` counts at ``now`` (app clock): the stored list keeps sends
+    older than 24 h until the next claim prunes it.
+    """
+    if status != "pending":
+        return None
+    return InvitationState(
+        last_sent_at=row.invitation_last_sent_at,
+        sends_last_24h=sends_in_window(now, row.invitation_recent_sends or ()),
+        last_error=_as_str(row.invitation_last_error),
+    )
+
+
 def _as_str(value: object) -> str | None:
     """``str(uuid)`` sin convertir ``None`` en el literal ``"None"``.
 
@@ -658,6 +693,7 @@ def _as_str(value: object) -> str | None:
 async def list_users(
     claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    mailer: InvitationMailerPort = Depends(get_invitation_mailer),
 ) -> ListUsersResponse:
     """spec api-endpoints §get-users-gestion-de-org-admin.
 
@@ -680,6 +716,9 @@ async def list_users(
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         user_rows = (await conn.execute(_LIST_USERS_SQL)).all()
 
+    # ONE instant for the whole listing: two rows counted at different instants
+    # could disagree about the same boundary.
+    now = invitation_now()
     items = [
         UserManagementItem(
             id=str(row.id),
@@ -687,10 +726,11 @@ async def list_users(
             display_name=str(row.display_name),
             status=str(row.status),
             subject=_subject_of(row),
+            invitation=_invitation_state_of(row, status=str(row.status), now=now),
         )
         for row in user_rows
     ]
-    return ListUsersResponse(users=items)
+    return ListUsersResponse(users=items, invitations_enabled=mailer.enabled)
 
 
 @router.post(
@@ -999,6 +1039,7 @@ async def assign_user_subject(
         display_name=str(target.display_name),
         status=str(target.status),
         subject=subject,
+        invitation=_invitation_state_of(target, status=str(target.status), now=invitation_now()),
     )
 
 
