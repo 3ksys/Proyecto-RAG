@@ -17,16 +17,15 @@ verificó que siguiera abierto.
 
 ## UAT (reportes de Tekiio)
 
-- [ ] **U-02** UAT-54779 (OpenProject work package 54779, reportado por Nahiz): "No llega el mail al
-  usuario al crear usuario y enviar invitación". Causa: el sistema nunca envía mails; `POST /users`
-  solo crea la fila `pending` (`api/routers/users.py:530`) y no hay integración de correo. Se parte en
-  dos: **U-02a** el alta deja de prometer un mail — **cerrado 2026-10-22 por
-  `usuarios-buscador-orden-y-alta-honesta`** (el botón dice "Crear usuario" y el éxito muestra el
-  link de la app para pasárselo a la persona); **U-02b** (Grande, agrupar con P-01/P-02, **sigue
-  abierto**) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
-  de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. Se toma en el ciclo
-  Grande `usuarios-invitacion-y-borrado` junto con P-11 (decisión del usuario, 2026-10-22; P-01/P-02
-  quedan para el Grande siguiente). 2026-10-22.
+- [ ] **U-03** Encender el envío de invitaciones en dev: el código de U-02b se embarcó **inerte**
+  (`invitationEmailEnabled: false` y las variables `ses_*` de `envs/dev.tfvars` vacías), así que hoy
+  no sale ningún mail. **Bloqueado** por las respuestas del checklist SES de
+  `openspec/changes/usuarios-invitacion-y-borrado/explore.md` (cuenta, región, identidad verificada,
+  sandbox, configuration set). Procedimiento en `docs/setup/invitaciones-ses-runbook.md`. **Lo
+  primero a verificar al encenderlo**: si la condición IAM `ses:FromAddress` acepta el encabezado
+  `"Nombre visible" <direccion>` que manda el backend cuando `invitationSenderName` no está vacío
+  (runbook, "Limitaciones conocidas"). **Chico** (configuración, sin código). Surgió del cierre de
+  U-02b, 2026-10-23.
 
 ## Producto y funcionalidad
 
@@ -49,11 +48,7 @@ verificó que siguiera abierto.
   estar cubierto por el alcance por área/colección **(sin verificar)**. `estado-actual.md` §9, 2026-07.
 - [ ] **P-09** Textos de los estados vacíos del home (cero módulos visibles), pendientes de diseño.
   **Chico** **(sin verificar)**. Archive de `figma-shell-home-migration`, 2026-08-20.
-- [ ] **P-11** No se pueden borrar ni desactivar usuarios: no existe `DELETE /users/{id}`, y `PATCH`
-  solo cambia nivel y subárea (`users.py:230-232`); `inactive` solo se alcanza por SQL a mano.
-  Un usuario cargado por error o de prueba queda para siempre. Hay que definir
-  qué pasa con sus conversaciones, feedback y proyectos personales. **Grande** (agrupado con U-02b en
-  `usuarios-invitacion-y-borrado`). Surgió del smoke test de UAT-54779, 2026-10-22.
+
 ## Calidad de respuestas
 
 - [ ] **Q-01** Primera corrida real de `evaluate_answers` con un golden dataset del operador, fuera de
@@ -152,3 +147,22 @@ verificó que siguiera abierto.
   consulta `GET /collections/{id}/sources/formats`; el backend ya acepta PDF, DOCX, XLSX, CSV, TXT,
   Markdown y JSON. **Chico**, solo frontend. 2026-10-22. — cerrado 2026-10-22 por
   `alta-de-fuente-formatos-del-backend`
+- [x] **U-02** UAT-54779 (OpenProject work package 54779, reportado por Nahiz): "No llega el mail al
+  usuario al crear usuario y enviar invitación". Causa: el sistema nunca envía mails; `POST /users`
+  solo crea la fila `pending` (`api/routers/users.py:530`) y no hay integración de correo. Se parte en
+  dos: **U-02a** el alta deja de prometer un mail — **cerrado 2026-10-22 por
+  `usuarios-buscador-orden-y-alta-honesta`** (el botón dice "Crear usuario" y el éxito muestra el
+  link de la app para pasárselo a la persona); **U-02b** (Grande, agrupar con P-01/P-02, **sigue
+  abierto**) envío real de la invitación por AWS SES (ya habilitado en la cuenta de Tekiio) y botón
+  de reenvío para usuarios `pending`, pedido por el usuario el 2026-10-22. Se toma en el ciclo
+  Grande `usuarios-invitacion-y-borrado` junto con P-11 (decisión del usuario, 2026-10-22; P-01/P-02
+  quedan para el Grande siguiente). 2026-10-22.
+  — cerrado 2026-10-23 por `usuarios-invitacion-y-borrado` (U-02b: envío por SES detrás de un flag
+  apagado y reenvío para `pending`; encenderlo en dev queda como U-03)
+- [x] **P-11** No se pueden borrar ni desactivar usuarios: no existe `DELETE /users/{id}`, y `PATCH`
+  solo cambia nivel y subárea (`users.py:230-232`); `inactive` solo se alcanza por SQL a mano.
+  Un usuario cargado por error o de prueba queda para siempre. Hay que definir
+  qué pasa con sus conversaciones, feedback y proyectos personales. **Grande** (agrupado con U-02b en
+  `usuarios-invitacion-y-borrado`). Surgió del smoke test de UAT-54779, 2026-10-22.
+  — cerrado 2026-10-23 por `usuarios-invitacion-y-borrado` (`DELETE /users/{id}` para `pending`,
+  `PUT /users/{id}/deactivation` para desactivar y reactivar)
