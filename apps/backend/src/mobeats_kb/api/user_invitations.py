@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionm
 
 from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
 from mobeats_kb.application.services.invitation_message import build_invitation_message
+from mobeats_kb.application.services.invitation_throttle import INVITATION_COOLDOWN, retry_after
 from mobeats_kb.application.services.user_management_errors import (
     UserManagementError,
     UserManagementErrorCode,
@@ -62,12 +63,31 @@ _SELECT_INVITATION_TARGET_SQL = text(
     "invitation_recent_sends FROM users WHERE id = :id FOR UPDATE"
 )
 
+# THE CLAIM OF D4: one conditional statement, so two concurrent resends claim once
+# (the second waits on the row lock, re-reads the claimed row and matches nothing).
+# Its boundaries MIRROR `invitation_throttle` exactly — any change goes to both:
+# - cooldown: claimable when `last_sent_at <= :now - 60 s` (exactly 60 s is allowed);
+# - window: a send counts while `s > :now - 24 h`; claimable while fewer than 5 count.
+# The kept list is pruned to the window (oldest first) plus `:now`, so the
+# `cardinality <= 5` CHECK can never trip. A new claim clears `last_error`.
+# `status = 'pending'` is the second guard on the status (the first is the check on
+# the locked row, which answers the 409).
 _CLAIM_INVITATION_SQL = text(
-    "UPDATE users SET "
-    "invitation_recent_sends = array_append(invitation_recent_sends, "
-    "CAST(:now AS timestamptz)), "
-    "invitation_last_sent_at = CAST(:now AS timestamptz), invitation_last_error = NULL "
-    "WHERE id = :id RETURNING email, display_name"
+    """
+    UPDATE users u SET
+      invitation_recent_sends = array_append(
+          ARRAY(SELECT s FROM unnest(u.invitation_recent_sends) s
+                 WHERE s > CAST(:now AS timestamptz) - interval '24 hours' ORDER BY s),
+          CAST(:now AS timestamptz)),
+      invitation_last_sent_at = CAST(:now AS timestamptz),
+      invitation_last_error = NULL
+    WHERE u.id = :id AND u.status = 'pending'
+      AND (u.invitation_last_sent_at IS NULL
+           OR u.invitation_last_sent_at <= CAST(:now AS timestamptz) - interval '60 seconds')
+      AND (SELECT count(*) FROM unnest(u.invitation_recent_sends) s
+            WHERE s > CAST(:now AS timestamptz) - interval '24 hours') < 5
+    RETURNING u.email, u.display_name
+    """
 )
 
 # Recorded ONLY on failure, and only if the row still carries THIS claim: a later
@@ -113,7 +133,17 @@ async def claim_resend(
         )
     claimed = (await conn.execute(_CLAIM_INVITATION_SQL, {"id": target_id, "now": now})).first()
     if claimed is None:
-        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+        # Refused by a limit. The wait is computed over the SAME locked row with the
+        # SAME `now`, by the pure function whose boundaries the SQL mirrors.
+        refusal = retry_after(
+            now, target.invitation_last_sent_at, target.invitation_recent_sends or ()
+        )
+        code, seconds = refusal or (
+            # Unreachable while SQL and `retry_after` agree; fail closed as a cooldown.
+            UserManagementErrorCode.INVITATION_COOLDOWN,
+            int(INVITATION_COOLDOWN.total_seconds()),
+        )
+        raise UserManagementError(code, retry_after_seconds=seconds)
     return ClaimedInvitation(
         user_id=target_id,
         email=str(claimed.email),

@@ -30,6 +30,7 @@ from another test module would couple the two containers' lifecycles.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -706,3 +707,190 @@ async def test_resend_invitation_failure_exposes_only_the_closed_code(
     assert email not in resp.text and email.split("@")[0] not in resp.text
     row = await _read_invitation(owner_url, pending)
     assert row is not None and row.last_error == "rejected", row
+
+
+# ---------------------------------------------------------------------------
+# The throttle in the database: one conditional claim on the locked row (D4)
+# ---------------------------------------------------------------------------
+
+
+async def test_second_resend_within_60_seconds_returns_429_cooldown(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: el segundo reenvío en menos de un minuto es 429."""
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    ten_seconds_ago = _NOW - timedelta(seconds=10)
+    pending = await _add_user(
+        owner_url,
+        org,
+        status="pending",
+        last_sent_at=ten_seconds_ago,
+        recent_sends=(ten_seconds_ago,),
+    )
+    before = await _read_invitation(owner_url, pending)
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 429, f"Expected 429, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+    assert body.get("code") == "invitation_cooldown", body
+    assert body.get("retry_after_seconds") == 50, body
+    assert resp.headers.get("Retry-After") == "50"
+    assert mailer.sent_messages == []
+    assert await _read_invitation(owner_url, pending) == before, "a refused claim writes nothing"
+
+
+async def test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429(
+    owner_url: str,
+    make_client: _ClientFactory,
+    frozen_clock: Callable[[datetime], None],
+) -> None:
+    """spec user-invitations §Scenario: el sexto envío en 24 h es 429, contando el alta y
+    los fallidos.
+
+    The signup's send fails, then four resends 30 min apart (more than 24 min, so
+    a ``24 hours`` -> ``24 minutes`` mutant would forget the oldest), two of them
+    failed. The sixth attempt, still inside 24 h of the signup, is refused until
+    the signup's send leaves the window.
+    """
+    from mobeats_kb.ports.invitation_mailer_port import InvitationErrorCode, SendOutcome
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    failed = SendOutcome.failed(InvitationErrorCode.UNAVAILABLE)
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    mailer = FakeInvitationMailer(outcome=failed)
+    client = make_client(org, admin, mailer=mailer)
+    email = _unique_email("lucia")
+
+    signup = client.post("/users", json=_signup_body(email), headers=_BEARER)
+    assert signup.status_code == 201 and signup.json()["invitation"] == {"status": "failed"}
+    user_id = await _user_id_by_email(owner_url, email)
+    assert user_id is not None
+
+    instants = [_NOW + timedelta(minutes=30 * step) for step in range(1, 5)]
+    outcomes = [failed, SendOutcome.sent("m-2"), failed, SendOutcome.sent("m-4")]
+    for instant, outcome in zip(instants, outcomes, strict=True):
+        frozen_clock(instant)
+        mailer.outcome = outcome
+        resp = _resend(client, user_id)
+        assert resp.status_code == 200, f"at {instant}: {resp.status_code}: {resp.text}"
+
+    sixth_at = _NOW + timedelta(hours=2, minutes=30)
+    frozen_clock(sixth_at)
+    sixth = _resend(client, user_id)
+
+    assert sixth.status_code == 429, f"Expected 429, got {sixth.status_code}: {sixth.text}"
+    assert sixth.json().get("code") == "invitation_daily_limit", sixth.json()
+    expected_wait = int((_NOW + timedelta(hours=24) - sixth_at).total_seconds())
+    assert sixth.json().get("retry_after_seconds") == expected_wait, sixth.json()
+    assert sixth.headers.get("Retry-After") == str(expected_wait)
+    assert len(mailer.sent_messages) == 5, "the refused sixth MUST NOT reach the mailer"
+    row = await _read_invitation(owner_url, user_id)
+    assert row is not None and row.recent_sends == (_NOW, *instants), row
+
+
+async def _wait_until_another_app_backend_waits_on_a_lock(
+    owner_url: str, *, not_pid: int, timeout_s: float = 15.0
+) -> str | None:
+    """``None`` once a ``mobeats_app`` backend other than ``not_pid`` waits on a lock;
+    on timeout, a snapshot of the other backends. ``AUTOCOMMIT`` so every poll
+    reads ``pg_stat_activity`` as it is now (molde ``test_users_lifecycle.py``)."""
+    engine = create_async_engine(
+        owner_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as conn:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                waiting = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE usename = :app AND pid <> :pid AND wait_event_type = 'Lock'"
+                        ),
+                        {"app": _APP_USER, "pid": not_pid},
+                    )
+                ).scalar_one()
+                if int(waiting) > 0:
+                    return None
+                await asyncio.sleep(0.05)
+            return f"no other {_APP_USER} backend waited on a lock within {timeout_s}s"
+    finally:
+        await engine.dispose()
+
+
+async def test_two_concurrent_resends_claim_exactly_once(
+    owner_url: str, app_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: dos reenvíos concurrentes envían una sola vez.
+
+    PART 1 — the interleaving, forced: T1 runs the route's own claim
+    (``claim_resend``) and stays open holding the row lock; the second resend
+    (real route) is sent and the test waits until Postgres reports it waiting on
+    that lock; T1 commits. The second re-reads the claimed row and is refused.
+
+    PART 2 — two real requests at once, on a fresh ``pending``: exactly one 200,
+    one 429, one message.
+    """
+    from mobeats_kb.api.user_invitations import claim_resend
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+    claims = Claims(
+        sub=admin, org_id=org.org_id, project_ids=(), roles={}, jti="j", exp=9_999_999_999
+    )
+
+    # PART 1
+    pending = await _add_user(owner_url, org, status="pending")
+    engine = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    try:
+        conn = await engine.connect()
+        try:
+            pid = int((await conn.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one())
+            await conn.commit()
+            trans = await conn.begin()
+            await set_tenant_guc(conn, claims)
+            await claim_resend(conn, target_id=pending, now=_NOW, allowed_domains=())
+            second = asyncio.create_task(asyncio.to_thread(_resend, client, pending))
+            never_waited = await _wait_until_another_app_backend_waits_on_a_lock(
+                owner_url, not_pid=pid
+            )
+            if never_waited is not None:
+                await trans.rollback()
+                late = await asyncio.wait_for(second, timeout=15)
+                raise AssertionError(
+                    f"the second resend never waited on the row lock; it answered "
+                    f"{late.status_code}: {late.text}; {never_waited}"
+                )
+            await trans.commit()
+            resp = await asyncio.wait_for(second, timeout=15)
+        finally:
+            await conn.close()
+    finally:
+        await engine.dispose()
+
+    assert resp.status_code == 429, f"part 1: {resp.status_code}: {resp.text}"
+    assert resp.json().get("code") == "invitation_cooldown", resp.text
+    assert mailer.sent_messages == [], "part 1: the refused resend MUST NOT send"
+    row = await _read_invitation(owner_url, pending)
+    assert row is not None and row.recent_sends == (_NOW,), f"claimed exactly once: {row}"
+
+    # PART 2
+    fresh = await _add_user(owner_url, org, status="pending")
+    both = await asyncio.gather(
+        asyncio.to_thread(_resend, client, fresh), asyncio.to_thread(_resend, client, fresh)
+    )
+    assert sorted(r.status_code for r in both) == [200, 429], [r.text for r in both]
+    assert len(mailer.sent_messages) == 1
+    fresh_row = await _read_invitation(owner_url, fresh)
+    assert fresh_row is not None and fresh_row.recent_sends == (_NOW,), fresh_row
