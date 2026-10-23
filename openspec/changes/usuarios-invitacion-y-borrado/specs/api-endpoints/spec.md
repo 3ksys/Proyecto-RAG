@@ -116,7 +116,7 @@ usuario en la forma de `GET /users`.
 
 | Desde | `deactivated` | Hacia | Efecto |
 |---|---|---|---|
-| `pending` o `active` | `true` | `inactive` | `tokens_valid_from` sube al **piso de revocación** compartido (nunca `now()` de la base) |
+| `pending` o `active` | `true` | `inactive` | `tokens_valid_from` sube al **piso de revocación** compartido (nunca `now()` de la base) con `GREATEST`, como el logout: nunca baja un piso ya mayor |
 | `inactive` | `false` | `pending` si nunca inició sesión (`idp_subject` nulo); si no, `active` | `tokens_valid_from` **no** baja |
 | ya en el estado pedido | — | sin cambio | 200 sin escritura, sin mover el piso y sin auditoría |
 
@@ -134,6 +134,13 @@ el objetivo— para no producir deadlock entre las dos.
 - **WHEN** `PUT /users/{id}/deactivation` con `{"deactivated": true}`
 - **THEN** 200, la fila queda `inactive`, `tokens_valid_from` subió al piso y su próximo request es 401
 - _Verificación pytest (integración):_ `test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next` — a crear (mutante obligatorio: quitar el piso)
+
+#### Scenario: desactivar con un reloj atrasado no baja el piso
+
+- **GIVEN** un usuario `active` cuyo `tokens_valid_from` ya es posterior al reloj de la aplicación (lo subió otro escritor desde un pod con el reloj adelantado)
+- **WHEN** se lo desactiva
+- **THEN** 200, la fila queda `inactive` y `tokens_valid_from` conserva el valor previo
+- _Verificación pytest (integración):_ `test_deactivation_never_lowers_a_floor_already_in_the_future` (mutante: quitar `GREATEST`)
 
 #### Scenario: desactivar un pending lo deja inactive
 

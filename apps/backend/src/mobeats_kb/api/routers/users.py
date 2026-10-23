@@ -496,9 +496,13 @@ async def delete_pending_user(
 # siguiente) y NUNCA con `now()` de la base: el `iat` lo pone el proceso, y el
 # piso de `PUT /users/{id}/admin` es el mismo (design C1). `status = 'inactive'`
 # ya corta el proximo request por si solo; el piso es lo que mantiene muerto un
-# token viejo DESPUES de reactivar.
+# token viejo DESPUES de reactivar. `GREATEST`, igual que el logout
+# (`api/routers/auth.py`): un pod con el reloj atrasado NO puede BAJAR un piso que
+# otro escritor ya subio (`GREATEST` ignora NULL, asi que un piso nulo queda en
+# `:floor`).
 _DEACTIVATE_USER_SQL = text(
-    "UPDATE users SET status = 'inactive', tokens_valid_from = :floor WHERE id = :id "
+    "UPDATE users SET status = 'inactive', "
+    "tokens_valid_from = GREATEST(tokens_valid_from, :floor) WHERE id = :id "
     "RETURNING status"
 )
 # REACTIVAR vuelve a `pending` a quien nunca inicio sesion: `active` sin

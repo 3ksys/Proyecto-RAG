@@ -858,6 +858,50 @@ async def test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_ne
     )
 
 
+async def test_deactivation_never_lowers_a_floor_already_in_the_future(
+    owner_url: str,
+    make_client: _ClientFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review RISK-001: a pod whose clock runs behind MUST NOT lower the floor.
+
+    Another writer (a logout, a subject-type change) on a pod with a clock ahead
+    already raised the floor past this app clock. Deactivating with the earlier
+    clock writes ``GREATEST(tokens_valid_from, :floor)`` — the same rule as the
+    logout — so the floor stays where it was; a plain ``= :floor`` would move it
+    BACK and revive every token issued in between once the user is reactivated.
+    """
+    from datetime import UTC, datetime
+
+    from mobeats_kb.application.services import admin_role_audit
+
+    future_floor = datetime(2028, 3, 1, 12, 0, 0, tzinfo=UTC)
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    member = await _add_user(owner_url, org)
+    await _owner_exec(
+        owner_url,
+        [
+            (
+                "UPDATE users SET tokens_valid_from = :f WHERE id = :id",
+                {"f": future_floor, "id": member},
+            )
+        ],
+    )
+    # The app clock (2027-01-15) is EARLIER than the floor already stored (2028).
+    monkeypatch.setattr(admin_role_audit, "_app_clock", lambda: _FROZEN_APP_CLOCK)
+    client = make_client(org, admin)
+
+    resp = _set_deactivated(client, member, deactivated=True)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    row = await _read_user(owner_url, member)
+    assert row is not None and row.status == "inactive", row
+    assert row.tokens_valid_from == future_floor, (
+        f"the floor went DOWN to {row.tokens_valid_from}: deactivation MUST use GREATEST"
+    )
+
+
 async def test_deactivation_of_a_pending_user_leaves_it_inactive(
     owner_url: str, make_client: _ClientFactory
 ) -> None:
