@@ -23,7 +23,7 @@ import type { UserStatusFilterValue } from "@/lib/users/usersFilter";
 import { DEFAULT_USERS_VIEW } from "@/lib/users/usersSort";
 import type { UsersViewState } from "@/lib/users/usersSort";
 import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
-import { userActionErrorCopy } from "@/lib/users/userActionErrors";
+import { userActionErrorCopy, userActionTimeoutCopy } from "@/lib/users/userActionErrors";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
 import type { SubjectPayload } from "@/lib/users/memberSubjectDraft";
 import type { InvitationSendStatus } from "@/types/api";
@@ -95,6 +95,11 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  *     message — distinct copy from the 403 case, because "you don't have
  *     access" and "something went wrong, try again" are different states a
  *     user would act on differently.
+ *   - `POST /users` and the resend timing out (`ApiTimeoutError`, read by its
+ *     structural `timeout` marker through `userActionTimeoutCopy`): a
+ *     non-committal copy that says where to look first, NEVER "Intentá de
+ *     nuevo" — the server may have created the user or sent the mail anyway
+ *     (review RESILIENCE-001). The hooks also refresh `["users"]` on it.
  *   - `POST /users` 409 (duplicate email) / 403 (a non-admin submitting
  *     anyway) are mapped to tailored copy in `handleCreateUser` below,
  *     read off the mutation's rejected error via a STRUCTURAL cast — never
@@ -208,6 +213,10 @@ function UsersPageContent() {
       return created?.invitation?.status;
     } catch (err) {
       if (userActionErrorCopy(err, "create") !== null) throw err;
+      // Un corte por tiempo no es un rechazo: el usuario pudo crearse igual, así
+      // que NUNCA cae en "Intentá de nuevo" (review RESILIENCE-001).
+      const timeoutCopy = userActionTimeoutCopy(err, "create");
+      if (timeoutCopy !== null) throw new Error(timeoutCopy);
       const status = (err as { status?: number } | null)?.status;
       if (status === 409) {
         throw new Error("Ya existe un usuario con ese email.");
@@ -326,6 +335,9 @@ function UsersPageContent() {
       const response = await resendInvitationMutation.mutateAsync({ userId });
       return response.status;
     } catch (err) {
+      // El mail pudo salir aunque la respuesta no llegó (review RESILIENCE-001).
+      const timeoutCopy = userActionTimeoutCopy(err, "resend");
+      if (timeoutCopy !== null) throw new Error(timeoutCopy);
       relayLifecycleError(err, "No se pudo reenviar la invitación. Intentá de nuevo.");
     }
   }

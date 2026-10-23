@@ -100,3 +100,28 @@ export function userActionErrorCopy(
   }
   return FIXED_COPY[code];
 }
+
+/** Las acciones que esperan a SES y por eso pueden cortarse por tiempo habiendo ocurrido. */
+export type UserTimeoutAction = "create" | "resend";
+
+const TIMEOUT_COPY: Record<UserTimeoutAction, string> = {
+  create:
+    "La creación tardó demasiado. Puede que el usuario se haya creado igual: revisá la lista antes de volver a intentarlo.",
+  resend:
+    "El reenvío tardó demasiado. Puede que la invitación se haya enviado igual: revisá el detalle del usuario antes de reintentar.",
+};
+
+/**
+ * La copia de un corte POR TIEMPO (review RESILIENCE-001), o `null` si el error
+ * no lo es.
+ *
+ * Un corte por tiempo no es un rechazo: el servidor pudo haber creado el
+ * usuario o enviado el mail igual. Por eso la copia NO es comprometida y nunca
+ * invita a "intentar de nuevo" a ciegas: dice dónde mirar primero. Se lee el
+ * marcador ESTRUCTURAL `timeout === true` de `ApiTimeoutError`, sin importar
+ * `lib/api/client.ts` (mismo idioma que `status` y `problem.code`).
+ */
+export function userActionTimeoutCopy(error: unknown, action: UserTimeoutAction): string | null {
+  const timedOut = (error as { timeout?: unknown } | null | undefined)?.timeout === true;
+  return timedOut ? TIMEOUT_COPY[action] : null;
+}

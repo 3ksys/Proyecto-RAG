@@ -527,6 +527,26 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
       "Solo se pueden dar de alta mails de tekiio.com."
     );
   });
+
+  it("test_users_page_new_user_modal_timeout_says_the_user_may_exist_and_never_invites_a_retry", async () => {
+    // Review RESILIENCE-001: un corte por tiempo NO dice que el usuario no se
+    // creó. "Intentá de nuevo" invitaría a un segundo alta del mismo email.
+    const user = userEvent.setup();
+    const mutateAsync = vi
+      .fn()
+      .mockRejectedValue({ name: "ApiTimeoutError", timeout: true, timeoutMs: 20_000 });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "La creación tardó demasiado. Puede que el usuario se haya creado igual: revisá la lista antes de volver a intentarlo."
+    );
+    expect(alert).not.toHaveTextContent(/intentá de nuevo/i);
+  });
 });
 
 describe("UsersPage — el catálogo de Áreas puede no estar disponible", () => {
@@ -716,6 +736,26 @@ describe("UsersPage — ciclo de vida e invitación (usuarios-invitacion-y-borra
 
     expect(await screen.findByText("No pudimos enviar la invitación.")).toBeInTheDocument();
     expect(resendMutate).toHaveBeenCalledWith({ userId: "user-4" });
+  });
+
+  it("test_users_page_resend_timeout_says_the_invitation_may_have_left_and_never_invites_a_retry", async () => {
+    // Review RESILIENCE-001: el mail pudo haber salido aunque la respuesta no llegó.
+    const user = userEvent.setup();
+    const resendMutate = vi
+      .fn()
+      .mockRejectedValue({ name: "ApiTimeoutError", timeout: true, timeoutMs: 20_000 });
+    setupMocks({ invitationsEnabled: true, resendMutate });
+    render(<UsersPage />);
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Camila Sosa" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Reenviar invitación" })
+    );
+
+    const copy = await screen.findByText(
+      "El reenvío tardó demasiado. Puede que la invitación se haya enviado igual: revisá el detalle del usuario antes de reintentar."
+    );
+    expect(copy).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).queryByText(/intentá de nuevo/i)).toBeNull();
   });
 });
 

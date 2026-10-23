@@ -16,6 +16,7 @@ import {
   USER_ACTION_ERROR_CODES,
   joinAllowedDomains,
   userActionErrorCopy,
+  userActionTimeoutCopy,
 } from "@/lib/users/userActionErrors";
 import type { UserActionErrorCode } from "@/types/api";
 
@@ -130,5 +131,34 @@ describe("joinAllowedDomains", () => {
         "action"
       )
     ).toBeNull();
+  });
+});
+
+describe("userActionTimeoutCopy — un corte por tiempo no es un rechazo (review RESILIENCE-001)", () => {
+  const CREATE_TIMEOUT =
+    "La creación tardó demasiado. Puede que el usuario se haya creado igual: revisá la lista antes de volver a intentarlo.";
+  const RESEND_TIMEOUT =
+    "El reenvío tardó demasiado. Puede que la invitación se haya enviado igual: revisá el detalle del usuario antes de reintentar.";
+
+  it("test_user_action_timeout_copy_never_invites_a_retry_and_says_what_to_check", () => {
+    expect(typeof userActionTimeoutCopy).toBe("function");
+    // El marcador ESTRUCTURAL de `ApiTimeoutError`, sin importar `lib/api/client.ts`.
+    const timedOut = { name: "ApiTimeoutError", timeout: true, timeoutMs: 20_000 };
+
+    expect(userActionTimeoutCopy(timedOut, "create")).toBe(CREATE_TIMEOUT);
+    expect(userActionTimeoutCopy(timedOut, "resend")).toBe(RESEND_TIMEOUT);
+    for (const copy of [CREATE_TIMEOUT, RESEND_TIMEOUT]) {
+      expect(copy).not.toMatch(/intentá de nuevo/i);
+    }
+  });
+
+  it("test_user_action_timeout_copy_is_null_for_anything_that_is_not_a_timeout", () => {
+    expect(typeof userActionTimeoutCopy).toBe("function");
+    expect(userActionTimeoutCopy({ status: 500 }, "create")).toBeNull();
+    expect(userActionTimeoutCopy({ status: 429, problem: { code: "invitation_cooldown" } }, "resend")).toBeNull();
+    expect(userActionTimeoutCopy(new Error("Network down"), "resend")).toBeNull();
+    expect(userActionTimeoutCopy({ timeout: "true" }, "create")).toBeNull();
+    expect(userActionTimeoutCopy(null, "create")).toBeNull();
+    expect(userActionTimeoutCopy(undefined, "resend")).toBeNull();
   });
 });

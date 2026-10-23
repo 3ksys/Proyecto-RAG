@@ -133,6 +133,13 @@ no cambia.
 - **THEN** "a", "a o b" y "a, b o c" respectivamente
 - _Verificación vitest:_ `test_user_action_error_joins_allowed_domains_with_o` — a crear
 
+#### Scenario: un reenvío cortado por tiempo no invita a reintentar
+
+- **GIVEN** el modal sobre un `pending` con el envío habilitado
+- **WHEN** "Reenviar invitación" no recibe respuesta dentro de `USER_INVITATION_TIMEOUT_MS` (20 s: el techo de 8 s de SES del servidor más el presupuesto por defecto de 10 s y 2 s de margen; review RESILIENCE-001)
+- **THEN** el modal muestra "El reenvío tardó demasiado. Puede que la invitación se haya enviado igual: revisá el detalle del usuario antes de reintentar." —nunca "Intentá de nuevo"— y `["users"]` se invalida; un rechazo del servidor (429, 409, 422) no invalida
+- _Verificación vitest:_ `test_users_page_resend_timeout_says_the_invitation_may_have_left_and_never_invites_a_retry` (`users-page.test.tsx`), `test_use_resend_invitation_bounds_the_call_by_the_invitation_tier_not_the_default`, `test_use_resend_invitation_invalidates_users_when_the_resend_times_out`, `test_use_resend_invitation_does_not_invalidate_users_on_a_server_rejection` (`useResendInvitation.test.ts`), `test_user_action_timeout_copy_never_invites_a_retry_and_says_what_to_check`, `test_user_action_timeout_copy_is_null_for_anything_that_is_not_a_timeout` (`userActionErrors.test.ts`)
+
 #### Scenario: un resultado tardío no toca el modal reabierto
 
 - **GIVEN** una eliminación, una desactivación o un reenvío en curso
@@ -262,6 +269,13 @@ hoy corresponde a `disabled`; no había error de dominio.)
 - **WHEN** la creación responde 422 `email_domain_not_allowed` con `allowed_domains=["tekiio.com", "tekiio.com.ar"]`
 - **THEN** el modal sigue en el formulario y muestra "Solo se pueden dar de alta mails de tekiio.com o tekiio.com.ar."
 - _Verificación vitest:_ `test_new_user_modal_shows_the_domain_rejection_built_from_allowed_domains` (`tests/unit/components/NewUserModal.test.tsx`) — a crear
+
+#### Scenario: un alta cortada por tiempo no invita a reintentar
+
+- **GIVEN** el formulario completo
+- **WHEN** la creación no recibe respuesta dentro de `USER_INVITATION_TIMEOUT_MS` (20 s, misma derivación que el reenvío; review RESILIENCE-001)
+- **THEN** el modal sigue en el formulario y muestra "La creación tardó demasiado. Puede que el usuario se haya creado igual: revisá la lista antes de volver a intentarlo." —nunca "Intentá de nuevo"— y `["users"]` se invalida; un rechazo del servidor no invalida
+- _Verificación vitest:_ `test_users_page_new_user_modal_timeout_says_the_user_may_exist_and_never_invites_a_retry` (`users-page.test.tsx`), `test_use_create_user_bounds_the_call_by_the_invitation_tier_not_the_default`, `test_use_create_user_invalidates_users_when_the_creation_times_out`, `test_use_create_user_does_not_invalidate_users_on_a_server_rejection` (`useCreateUser.test.ts`)
 
 #### Scenario: una creación tardía no contamina el modal reabierto
 
