@@ -1,7 +1,7 @@
 # Apply progress — `usuarios-invitacion-y-borrado`
 
-Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 y gates pendientes.
-Mismo contenido que las secciones "Evidencia B1", "Evidencia B2a", "Evidencia B2b" y "Evidencia B3" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
+Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3 hecho (4.1-4.5, 5/5); B4 hecho (5.1-5.8, 8/8); gates, review/mutación/verify y cierre pendientes.
+Mismo contenido que las secciones "Evidencia B1", "Evidencia B2a", "Evidencia B2b", "Evidencia B3" y "Evidencia B4" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
 
 ## B1 — migración, errores, dominio y ciclo de vida (apply, 2026-10-23)
 
@@ -295,3 +295,113 @@ tests de chart/config existentes: 76 passed.
 
 **Para B4:** B3 no cambia ningún contrato HTTP; el de B2b sigue vigente. Con el flag apagado (estado
 embarcado), `GET /users` responde `invitations_enabled = false`.
+
+## B4 — frontend (5.1-5.8, 8/8 hechas)
+
+Commits: `0861970f`, `a68b9235`, `d79b71dc`, `573b15c8`, `55796be6`, `63590490`, `13a10898`.
+
+#### Evidencia B4 (apply, 2026-10-23)
+
+Modo Strict TDD. vitest desde `apps/frontend` con cwd `C:/` en mayúscula y `--maxWorkers=3`; cada
+corrida contó archivos que reportaron tests. Todo RED fue un fallo dentro del test (aserción o
+`TestingLibraryElementError` por elemento ausente, rc=1), nunca un error de colección: cada unidad
+arrancó con stub de firma final cuando el módulo no existía. Safety net previo: 11 archivos de
+usuarios, 193 passed y **2 fallos preexistentes** en `usersWireContract.test.ts`
+(`UserManagementItem`/`CreateUserResponse`: el backend de B2b ya emitía `invitation` y
+`types/api.ts` no) — eran el RED de 5.1.
+
+| Unidad | Test | RED (rc, motivo) | GREEN (rc) | Commit |
+|---|---|---|---|---|
+| 5.1 | `test_user_action_error_maps_each_code_to_its_copy` | 1 — stub: `expected [] to deeply equal [ 'email_domain_not_allowed', …(7) ]` | 0 | `0861970f` |
+| 5.1 | `test_user_action_error_joins_allowed_domains_with_o` | 1 — stub: `expected '' to be 'tekiio.com'` | 0 | `0861970f` |
+| 5.1 | `test_wire_contract_field_names_match` (filas existentes `UserManagementItem`, `CreateUserResponse`) | 1 — preexistente: `expected [ …(2) ] to deeply equal [ …(3) ]` (falta `invitation`) | 0 | `0861970f` |
+| 5.1 | `test_wire_contract_field_names_match` (5 filas nuevas, extra: `InvitationState`, `ListUsersResponse`, `CreateUserInvitation`, `ResendInvitationResponse`, `DeactivationRequest`) | 1 — contra `types/api.ts` de HEAD (restaurado con `cp`, sha256 `eb82ff5ff1ec84c3` igual antes/después): `no se encontró export interface …` / `expected [ 'users' ] to deeply equal [ 'invitations_enabled', 'users' ]` | 0 | `0861970f` |
+| 5.2 | `test_use_delete_user_deletes_the_user_route_and_only_invalidates_users` | 1 — stub sin API: `expected "vi.fn()" to be called 1 times, but got 0 times` | 0 | `a68b9235` |
+| 5.2 | `test_use_set_user_deactivation_puts_the_deactivation_route_and_only_invalidates_users` | 1 — stub: `expected 1st "vi.fn()" call … called only 0 times` | 0 | `a68b9235` |
+| 5.2 | `test_use_resend_invitation_posts_the_invitation_route_and_only_invalidates_users` | 1 — stub: `expected "vi.fn()" to be called 1 times, but got 0 times` | 0 | `a68b9235` |
+| 5.3 | `test_new_user_modal_success_text_follows_the_invitation_status` | 1 — `sent: expected 'Usuario creado. Todavía no enviamos i…' to be 'Usuario creado. Le enviamos una invit…'` (la fila `disabled` pasó: confirma que la aserción exacta coincide con la copia vigente) | 0 | `d79b71dc` |
+| 5.3 | `test_new_user_modal_shows_the_domain_rejection_built_from_allowed_domains` | 1 — `toHaveTextContent`: alerta sin la copia de dominio | 0 | `d79b71dc` |
+| 5.3 | `test_users_page_new_user_modal_shows_the_invitation_status_the_creation_reports` (extra, costura página→modal) | 1 — `toHaveTextContent` vacío | 0 | `d79b71dc` |
+| 5.3 | `test_users_page_new_user_modal_relays_the_domain_rejection_by_its_code` (extra) | 1 — `toHaveTextContent` vacío (la página aplanaba el 422 a la copia genérica) | 0 | `d79b71dc` |
+| 5.3 | Regresión: los 8 tests existentes que nombra la tarea | verdes sin cambios | 0 | `d79b71dc` |
+| 5.4 | `test_edit_user_modal_offers_lifecycle_actions_by_status` | 1 — `expected [] to deeply equal [ 'Reenviar invitación', …(2) ]` | 0 | `573b15c8` |
+| 5.4 | `test_edit_user_modal_hides_deactivate_for_self_with_a_note` | 1 — `Unable to find an element with the text: No podés desactivar tu propio usuario.` | 0 | `573b15c8` |
+| 5.4 | `test_edit_user_modal_delete_confirmation_warns_and_cancel_does_not_call` | 1 — `Unable to find … role "button" and name "Eliminar usuario"` | 0 | `573b15c8` |
+| 5.4 | `test_edit_user_modal_deactivate_confirmation_calls_once_with_deactivated_true` | 1 — `Unable to find … "Desactivar usuario"` | 0 | `573b15c8` |
+| 5.4 | `test_edit_user_modal_reactivate_calls_once_with_deactivated_false` | 1 — `Unable to find … "Reactivar usuario"` | 0 | `573b15c8` |
+| 5.4 | `test_edit_user_modal_delete_confirm_calls_once_and_closes` (extra) | 1 — `Unable to find … "Eliminar usuario"` | 0 | `573b15c8` |
+| 5.4 | `test_edit_user_modal_rejected_deactivation_shows_the_copy_of_its_code_and_stays_open` (extra) | 1 — `Unable to find … "Desactivar usuario"` | 0 | `573b15c8` |
+| 5.5 | `test_edit_user_modal_hides_resend_invitation_when_invitations_are_disabled` | 1 — `expect(element).not.toBeInTheDocument()` (5.4 dibujaba Reenviar para todo `pending`) | 0 | `55796be6` |
+| 5.5 | `test_edit_user_modal_resend_shows_the_sent_or_failed_result_inline` | 1 — `sent: expected "vi.fn()" to be called 1 times, but got 0 times` | 0 | `55796be6` |
+| 5.5 | `test_edit_user_modal_resend_429_shows_the_copy_of_its_code` | 1 — `Unable to find role="alert"` | 0 | `55796be6` |
+| 5.5 | `test_edit_user_modal_late_action_result_after_close_does_not_touch_the_reopened_modal` (eliminar, desactivar, reenviar y cambio de tipo; resolución y rechazo) | 1 — `delete/resolve: expected "vi.fn()" to not be called at all, but actually been called 1 times` (el `mountedRef` dejaba que un "Eliminar" viejo cerrara el modal reabierto) | 0 | `55796be6` |
+| 5.5 | Regresión: cambio de tipo y autodegradación (incl. `test_edit_user_modal_role_change_resolving_after_unmount_touches_nothing`) | verdes sin cambios | 0 | `55796be6` |
+| 5.6 | `test_user_table_row_shows_the_invitation_state_under_the_status_pill_only_for_pending` | 1 — `Unable to find an element by: [data-testid="user-table-row-invitation"]` | 0 | `63590490` |
+| 5.6 | `test_filter_users_by_search_ignores_the_invitation_line` | 1 — control anti-vacuidad contra stub: `expected null to be 'Invitación no enviada'`. Su parte de filtro es **fijación** (el buscador ya leía celdas explícitas); comprobado que puede fallar con la mutación "agregar `invitationLineText(user)` a las celdas del buscador" → rc=1 `expected [ { id: 'pedro', … } ] to deeply equal []` (un primer intento con `require` murió por resolución de módulo y se descartó como evidencia); revertido con `cp`, sha256 `37b6703249e6f673` igual antes/después | 0 | `63590490` |
+| 5.6 | `test_users_page_delete_closes_the_modal_without_refetching_the_deleted_id` (hook REAL contra `apiClient` mockeado) | 1 — `expected "vi.fn()" to be called 1 times, but got 0 times` | 0 | `63590490` |
+| 5.6 | `test_users_page_wires_deactivation_through_use_set_user_deactivation` (extra) | 1 — `expected "vi.fn()" to be called 1 times, but got 0 times` | 0 | `63590490` |
+| 5.6 | `test_users_page_offers_resend_only_with_invitations_enabled_and_shows_its_result` (extra) | 1 — `Unable to find … "Reenviar invitación"` | 0 | `63590490` |
+| 5.6 | `test_use_users_maps_no_field_the_wire_response_does_not_carry` (aprobación actualizada: + `invitation`) y `test_use_users_fetches_get_users_and_maps_the_subject_verbatim` | 1 — `expected [ …(2) ] to deeply equal [ …(3) ]` / `[ { id: 'u-1', …(4) } ] to deeply equal [ { …(5) } ]` | 0 | `63590490` |
+| 5.6 | `test_use_users_maps_the_invitation_state_verbatim` (extra) | 1 — `expected undefined to deeply equal { …(3) }` | 0 | `63590490` |
+| 5.6 | `test_use_invitations_enabled_reads_the_flag_from_the_same_listing` (extra) | 1 — stub: `true: expected false to be true` | 0 | `63590490` |
+| 5.7 | Retiro D10: `DeactivateUserModal.tsx` y su test borrados | n/a (borrado). Barrido DESPUÉS del borrado, sin truncar: 0 en `apps/`, 0 en `openspec/specs/` | tsc 0 | `13a10898` |
+
+**Gates del lote (5.8), desde `apps/frontend`:** `npm run lint` rc=0 ("No ESLint warnings or errors") ·
+`npm run typecheck` rc=0 · `npm run typecheck:e2e` rc=0. vitest dirigido `--maxWorkers=3`, 37
+archivos (todos los de usuarios, los 7 hooks de `/users`, `ShareConversationModal`, `FormModalShell`,
+los dos modales hermanos y las guardas `token-ledger`, `text-field`, `token-contrast`,
+`no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`, `native-control-themed-background`,
+`no-hardcoded-colors`, `admin-screens-subject-gate`): **37/37 archivos reportaron tests, 425 passed**,
+rc=0. E2E: `grep` de `Usuarios|NewUserModal|EditUserModal` en `tests/e2e` = 0 → ningún spec e2e
+afectado, no se corrió. Desde la raíz: `python scripts/check-spec-citations.py` rc=0 (2169 citas, 27
+no resueltas, "ninguna cita nueva sin resolver") · `task ci:validate` rc=0. Los 27 títulos vitest del
+delta `frontend-app-shell` resuelven contra el código (0 faltantes; patrón con `it`/`it.each`/`test`).
+Grep de `mountedRef` en `openspec/specs/`: 0 (insumo para 8.2).
+
+**Desvíos y contradicciones declarados:**
+1. `invitations_enabled` se lee con un hook nuevo `useInvitationsEnabled()` en `lib/api/useUsers.ts`:
+   comparte clave `["users"]` y `queryFn` con `useUsers` y difiere sólo en el `select` (un request,
+   una caché). `useUsers()` conserva su forma pública (`UserRecord[]`), así que ningún consumidor
+   cambió. Ni tasks.md ni el design nombraban el mecanismo.
+2. `UserRecord.invitation` es **obligatorio** (espejo del cable): obligó a sumar `invitation: null` a
+   los fixtures de 7 archivos de test (incluidos `UsersTable`, `UsersTableSection`, `usersSort`,
+   `userSubject`, que no estaban en la lista de la tarea) — sólo datos, ninguna aserción tocada.
+   Además, en 5.1, el `invitation` obligatorio del cable sumó el campo a fixtures de 4 tests de hooks.
+3. `userActionErrorCopy` devuelve `null` para un `email_domain_not_allowed` sin `allowed_domains`
+   utilizable (la spec no da copia para ese caso): cae en el criterio genérico.
+4. Criterio genérico de las acciones nuevas (spec: "el mismo que la asignación de Área y Nivel"): la
+   página relaya TAL CUAL un rechazo con `code` conocido (el modal lo explica) y, si no, mapea por
+   status: 403 "No tenés permisos para gestionar usuarios.", 404 "Este usuario ya no existe.
+   Actualizá la lista.", resto "No se pudo {eliminar el usuario|desactivar al usuario|reactivar al
+   usuario|reenviar la invitación}. Intentá de nuevo." Copias nuevas no listadas en la spec.
+5. Copias de la vista de confirmación no fijadas por la spec: títulos "Eliminar usuario" /
+   "Desactivar usuario" / "Reactivar usuario", la línea `{nombre} · {email}` (la que ya usa el cambio
+   de tipo) y el botón "Confirmar" ("Confirmando..." en curso), heredado de `DeactivateUserModal`.
+   Reactivar en verde (`bg-success`); Eliminar/Desactivar en `bg-destructive`.
+6. El default de `onResendInvitation` (montaje sin página) resuelve `failed`, no `sent`: un mock
+   que no envía no afirma que envió.
+7. En `sent` el modal de alta muestra la URL en una línea propia (la copia de `sent` no tiene
+   `{link}` y la spec exige la URL visible en los tres estados).
+8. El rechazo del reenvío se muestra en la alerta común del modal (`role="alert"`), y el resultado
+   `sent`/`failed` inline bajo el botón (`role="status"`).
+9. `test_users_page_delete_closes_the_modal_without_refetching_the_deleted_id` corre el
+   `useDeleteUser` REAL contra `apiClient` mockeado (por eso `users-page.test.tsx` mockea
+   `@/lib/api/client` conservando el resto del módulo). `eslint` directo sobre ese archivo marca
+   `no-restricted-imports` igual que el precedente `areas-pages.test.tsx`; `npm run lint` no cubre
+   `tests/` y da 0.
+10. Tests extra no citados por la spec: `test_wire_contract_field_names_match` ×5 filas nuevas,
+    `test_edit_user_modal_delete_confirm_calls_once_and_closes`,
+    `test_edit_user_modal_rejected_deactivation_shows_the_copy_of_its_code_and_stays_open`,
+    `test_users_page_new_user_modal_shows_the_invitation_status_the_creation_reports`,
+    `test_users_page_new_user_modal_relays_the_domain_rejection_by_its_code`,
+    `test_users_page_wires_deactivation_through_use_set_user_deactivation`,
+    `test_users_page_offers_resend_only_with_invitations_enabled_and_shows_its_result`,
+    `test_use_users_maps_the_invitation_state_verbatim`,
+    `test_use_invitations_enabled_reads_the_flag_from_the_same_listing`.
+11. Gotcha de entorno: `grep` de Git Bash reporta 0 `\r` en archivos CRLF (los finales de línea se
+    verificaron con Python en modo binario; 12 archivos tocados son CRLF y se preservaron).
+
+**Para gates (fase 6):** M35-M38 quedan para la mutación final (7.4). Los símbolos de M35 son los
+cuatro handlers con `attemptRef` de `EditUserModal` (`handleConfirmLifecycle` cubre eliminar y
+desactivar/reactivar; `handleResendInvitation`; `handleConfirmRoleChange`; `handleSubmit`); M36 es la
+condición `isPendingUser && invitationsEnabled`; M38 es `userActionErrorCopy`.
