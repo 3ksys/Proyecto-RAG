@@ -154,13 +154,82 @@ y `test_sorted_domains_orders_alphabetically`.
 
 ## Fase 2 — B2a: invitación sin HTTP
 
-- [ ] 2.1 Settings. RED (unit, `tests/unit/test_settings_invitation_email.py`): `test_invitation_settings_default_to_disabled_and_empty`, `test_invitation_email_enabled_requires_a_sender_with_at_sign`, `test_invitation_email_enabled_requires_a_ses_region`, `test_invitation_email_enabled_requires_an_https_frontend_origin`. GREEN: 5 settings en `api/settings.py` + validador `_require_coherent_invitation_email` (molde `:1130`).
-- [ ] 2.2 Puerto + dobles. RED: `test_null_invitation_mailer_send_returns_failed_unexpected_without_raising` (y que loguea ERROR). GREEN: `ports/invitation_mailer_port.py` (`InvitationErrorCode`, `InvitationMessage`, `SendOutcome`, `InvitationMailerPort` con `enabled`), `infrastructure/adapters/email/{__init__,null_invitation_mailer}.py`, `tests/support/invitation_doubles.py` (`FakeInvitationMailer`, resultado programable, registro de mensajes; molde `drive_sync_doubles.py`). `uv run lint-imports` verde (puerto sin infraestructura).
-- [ ] 2.3 Mensaje. RED (unit, `tests/unit/test_invitation_message.py`): `test_invitation_message_has_the_exact_subject_and_body`, `test_invitation_message_falls_back_to_hola_and_un_administrador`, `test_invitation_message_escapes_names_and_link_in_html` (`<script>` en nombres y `"` en el `href`), `test_invitation_message_html_has_no_remote_resources`. GREEN: `application/services/invitation_message.py` (texto de #3309, `html.escape(..., quote=True)` en todo valor interpolado).
-- [ ] 2.4 Throttle puro. RED (unit, `tests/unit/test_invitation_throttle.py`): `test_retry_after_returns_cooldown_within_60_seconds`, `test_retry_after_allows_a_send_at_exactly_60_seconds`, `test_retry_after_returns_daily_limit_at_five_sends_in_24_hours`, `test_retry_after_forgets_sends_older_than_24_hours` (incluir un envío de hace 25 min y uno de hace 24 h + 1 s, para que `hours → minutes` muera). GREEN: `application/services/invitation_throttle.py` (constantes + `retry_after(now, last_sent_at, recent_sends) -> (code, seconds)`).
-- [ ] 2.5 Adapter SES. RED (unit, `tests/unit/test_ses_invitation_mailer.py`, fábrica de cliente stub async CM): `test_ses_mailer_sends_the_exact_send_email_kwargs`, `test_ses_mailer_omits_configuration_set_name_when_empty`, `test_ses_mailer_maps_each_aws_error_to_its_closed_code` (parametrizado por cada código de D7 + `EndpointConnectionError` + timeouts), `test_ses_mailer_maps_an_unexpected_exception_to_failed_unexpected`, `test_ses_mailer_total_ceiling_returns_timeout` (reloj/stub colgado; sin dormir 8 s reales). GREEN: `infrastructure/adapters/email/ses_invitation_mailer.py` (`aioboto3.Session` por proceso, `sesv2` por llamada, `Config(connect_timeout=2, read_timeout=4, retries=…)`, `asyncio.timeout(8)`, `formataddr`, log WARNING **sin** `exc_info` ni `str(exc)`). Confirmar que `aioboto3`/`botocore` ya están en `pyproject.toml` (molde `s3_adapter.py`); si no, parar y reportar (dependencia nueva = decisión).
-- [ ] 2.6 Composición. RED (unit, `tests/unit/test_invitation_mailer_composition.py`): `test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off`, `test_get_invitation_mailer_returns_the_ses_mailer_when_the_flag_is_on`. GREEN: `get_invitation_mailer()` `lru_cache` en `api/dependencies/__init__.py` (limpiar el cache entre tests).
-- [ ] 2.7 Gates del lote: los cuatro estáticos + pytest dirigido de los 5 archivos nuevos + `test_settings_*` existentes (el validador nuevo no debe romper otros settings). Persistir tabla RED/GREEN.
+- [x] 2.1 Settings. RED (unit, `tests/unit/test_settings_invitation_email.py`): `test_invitation_settings_default_to_disabled_and_empty`, `test_invitation_email_enabled_requires_a_sender_with_at_sign`, `test_invitation_email_enabled_requires_a_ses_region`, `test_invitation_email_enabled_requires_an_https_frontend_origin`. GREEN: 5 settings en `api/settings.py` + validador `_require_coherent_invitation_email` (molde `:1130`).
+- [x] 2.2 Puerto + dobles. RED: `test_null_invitation_mailer_send_returns_failed_unexpected_without_raising` (y que loguea ERROR). GREEN: `ports/invitation_mailer_port.py` (`InvitationErrorCode`, `InvitationMessage`, `SendOutcome`, `InvitationMailerPort` con `enabled`), `infrastructure/adapters/email/{__init__,null_invitation_mailer}.py`, `tests/support/invitation_doubles.py` (`FakeInvitationMailer`, resultado programable, registro de mensajes; molde `drive_sync_doubles.py`). `uv run lint-imports` verde (puerto sin infraestructura).
+- [x] 2.3 Mensaje. RED (unit, `tests/unit/test_invitation_message.py`): `test_invitation_message_has_the_exact_subject_and_body`, `test_invitation_message_falls_back_to_hola_and_un_administrador`, `test_invitation_message_escapes_names_and_link_in_html` (`<script>` en nombres y `"` en el `href`), `test_invitation_message_html_has_no_remote_resources`. GREEN: `application/services/invitation_message.py` (texto de #3309, `html.escape(..., quote=True)` en todo valor interpolado).
+- [x] 2.4 Throttle puro. RED (unit, `tests/unit/test_invitation_throttle.py`): `test_retry_after_returns_cooldown_within_60_seconds`, `test_retry_after_allows_a_send_at_exactly_60_seconds`, `test_retry_after_returns_daily_limit_at_five_sends_in_24_hours`, `test_retry_after_forgets_sends_older_than_24_hours` (incluir un envío de hace 25 min y uno de hace 24 h + 1 s, para que `hours → minutes` muera). GREEN: `application/services/invitation_throttle.py` (constantes + `retry_after(now, last_sent_at, recent_sends) -> (code, seconds)`).
+- [x] 2.5 Adapter SES. RED (unit, `tests/unit/test_ses_invitation_mailer.py`, fábrica de cliente stub async CM): `test_ses_mailer_sends_the_exact_send_email_kwargs`, `test_ses_mailer_omits_configuration_set_name_when_empty`, `test_ses_mailer_maps_each_aws_error_to_its_closed_code` (parametrizado por cada código de D7 + `EndpointConnectionError` + timeouts), `test_ses_mailer_maps_an_unexpected_exception_to_failed_unexpected`, `test_ses_mailer_total_ceiling_returns_timeout` (reloj/stub colgado; sin dormir 8 s reales). GREEN: `infrastructure/adapters/email/ses_invitation_mailer.py` (`aioboto3.Session` por proceso, `sesv2` por llamada, `Config(connect_timeout=2, read_timeout=4, retries=…)`, `asyncio.timeout(8)`, `formataddr`, log WARNING **sin** `exc_info` ni `str(exc)`). Confirmar que `aioboto3`/`botocore` ya están en `pyproject.toml` (molde `s3_adapter.py`); si no, parar y reportar (dependencia nueva = decisión).
+- [x] 2.6 Composición. RED (unit, `tests/unit/test_invitation_mailer_composition.py`): `test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off`, `test_get_invitation_mailer_returns_the_ses_mailer_when_the_flag_is_on`. GREEN: `get_invitation_mailer()` `lru_cache` en `api/dependencies/__init__.py` (limpiar el cache entre tests).
+- [x] 2.7 Gates del lote: los cuatro estáticos + pytest dirigido de los 5 archivos nuevos + `test_settings_*` existentes (el validador nuevo no debe romper otros settings). Persistir tabla RED/GREEN.
+
+### Evidencia B2a (apply, 2026-10-23)
+
+Modo Strict TDD. Cada unidad arrancó con stub de firma final, así que todo RED fue un fallo por
+aserción (rc=1), nunca un error de colección (rc=2). Solo tests unit: B2a no tiene consumidor HTTP.
+
+| Unidad | Test | RED (rc, motivo por aserción) | GREEN (rc) | Commit |
+|---|---|---|---|---|
+| 2.1 | `test_invitation_settings_default_to_disabled_and_empty` | 1 — `assert {'invitation_…': '<missing>', …} == {…}` (campos inexistentes) | 0 | `3e4bd1f2` |
+| 2.1 | `test_invitation_email_enabled_accepts_a_coherent_configuration` (extra, control positivo) | 1 — `assert None is True` | 0 | `3e4bd1f2` |
+| 2.1 | `test_invitation_email_enabled_requires_a_sender_with_at_sign` | 1 — `DID NOT RAISE ValidationError` | 0 | `3e4bd1f2` |
+| 2.1 | `test_invitation_email_enabled_requires_a_ses_region` | 1 — `DID NOT RAISE ValidationError` | 0 | `3e4bd1f2` |
+| 2.1 | `test_invitation_email_enabled_requires_an_https_frontend_origin` | 1 — `DID NOT RAISE ValidationError` | 0 | `3e4bd1f2` |
+| 2.2 | `test_null_invitation_mailer_send_returns_failed_unexpected_without_raising` | 1 — stub devolvía `sent`: `assert SendOutcome(status='sent', …) == SendOutcome(status='failed', error='unexpected')` | 0 | `e7a6290a` |
+| 2.2 | `test_fake_invitation_mailer_records_messages_and_returns_the_programmed_outcome` (extra) | **control del doble** (código de test, escrito junto con el doble; no es producción) | 0 | `e7a6290a` |
+| 2.3 | `test_invitation_message_has_the_exact_subject_and_body` | 1 — `assert '' == 'Te dieron acceso a la Base de Conocimiento de Tekiio'` | 0 | `53cd27dc` |
+| 2.3 | `test_invitation_message_falls_back_to_hola_and_un_administrador` (×4) | 1 — `assert False` (`''.startswith('Hola, Un administrador…')`) | 0 | `53cd27dc` |
+| 2.3 | `test_invitation_message_strips_the_names_it_keeps` (extra, triangulación) | 1 — `assert False` | 0 | `53cd27dc` |
+| 2.3 | `test_invitation_message_escapes_names_and_link_in_html` | 1 — `assert '&lt;script&gt;alert(1)&lt;/script&gt;' in ''` | 0 | `53cd27dc` |
+| 2.3 | `test_invitation_message_html_has_no_remote_resources` | 1 — `assert ''` (guarda anti-vacuidad: un HTML vacío pasaría los tres `not in`) | 0 | `53cd27dc` |
+| 2.4 | `test_retry_after_returns_cooldown_within_60_seconds` | 1 — stub "siempre rechaza": `assert (cooldown, 60) == (cooldown, 1)` | 0 | `62c15891` |
+| 2.4 | `test_retry_after_allows_a_send_at_exactly_60_seconds` | 1 — stub "siempre rechaza": `assert (cooldown, 60) is None` | 0 | `62c15891` |
+| 2.4 | `test_retry_after_returns_daily_limit_at_five_sends_in_24_hours` | 1 — `assert (cooldown, 60) == (daily_limit, 3600)` | 0 | `62c15891` |
+| 2.4 | `test_retry_after_reports_the_longer_wait_when_both_limits_apply` (extra) | 1 — `assert (cooldown, 60) == (cooldown, 50)` | 0 | `62c15891` |
+| 2.4 | `test_retry_after_forgets_sends_older_than_24_hours` | 1 — `assert (cooldown, 60) is None` (y, con el primer stub, la lista podada `assert (…) == (…)`) | 0 | `62c15891` |
+| 2.5 | `test_ses_mailer_sends_the_exact_send_email_kwargs` | 1 — `assert SendOutcome(message_id=None) == SendOutcome(message_id='0100-ses-message-id')` | 0 | `fdd59655` |
+| 2.5 | `test_ses_mailer_encodes_a_non_ascii_sender_name` (extra, triangulación del From) | 1 — `assert 0 == 1` (ninguna llamada a `send_email`) | 0 | `fdd59655` |
+| 2.5 | `test_ses_mailer_omits_configuration_set_name_when_empty` | 1 — `assert 0 == 1` | 0 | `fdd59655` |
+| 2.5 | `test_ses_mailer_maps_each_aws_error_to_its_closed_code` (×12) | 1 — `assert SendOutcome(status='sent') == SendOutcome(status='failed', error=…)` en los 12 | 0 | `fdd59655` |
+| 2.5 | `test_ses_mailer_maps_an_unexpected_exception_to_failed_unexpected` | 1 — `assert SendOutcome(status='sent') == …unexpected` | 0 | `fdd59655` |
+| 2.5 | `test_ses_mailer_total_ceiling_returns_timeout` | 1 — `assert SendOutcome(status='sent') == …timeout` | 0 | `fdd59655` |
+| 2.6 | `test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off` | 1 — stub con selección invertida (M30): `assert False` (`isinstance(…, NullInvitationMailer)`) | 0 | `49ce16da` |
+| 2.6 | `test_get_invitation_mailer_returns_the_ses_mailer_when_the_flag_is_on` | 1 — ídem: `assert False` (`isinstance(…, SesInvitationMailer)`) | 0 | `49ce16da` |
+
+**Gates del lote (2.7), desde `apps/backend`, después de cada unidad y al final:** `uv run ruff check .`
+rc=0 · `uv run ruff format --check .` rc=0 (539 archivos) · `uv run mypy src` rc=0 (240 archivos) ·
+`uv run lint-imports` rc=0 (3 contratos KEPT; `aioboto3`/`botocore` solo en
+`infrastructure/adapters/email/`). pytest dirigido `--no-cov`, sin pipe: los 5 archivos nuevos +
+todos los `test_settings_*` + `test_s3_adapter` + `test_users_router` + `test_rfc7807_handlers` +
+`test_email_domain` → **243 passed**, rc=0. Guardas que recorren `src/` (`rglob`): 8 archivos, **164
+passed**, rc=0.
+
+**Desvíos y contradicciones declarados:**
+1. `tests/unit/test_s3_adapter.py::test_boto_not_imported_outside_adapter` (guarda AST existente)
+   falló al aparecer `ses_invitation_mailer.py`: lista los directorios donde se permite el SDK de AWS.
+   Se agregó `infrastructure/adapters/email` con comentario (commit `fdd59655`). El design ubica el
+   adapter ahí, así que es la decisión deliberada que el comentario de la guarda pide, no un
+   relajamiento; tasks.md no la preveía.
+2. `retry_after(...)` devuelve `tuple[UserManagementErrorCode, int] | None`: `None` = permitido (el
+   design dice solo `-> (code, seconds)`). Si los dos límites rechazan, gana la espera MÁS LARGA
+   (empate → `invitation_daily_limit`): reintentar tras la corta volvería a dar 429. Se agregó
+   `sends_after_claim(now, recent_sends)` (pura): el escenario "un envío de hace más de 24 h deja de
+   contar" afirma la lista que deja el reclamo, y sin ella el mutante `24 hours → 24 minutes` no
+   tenía cómo morir en unit.
+3. `SendOutcome` tiene dos constructores de conveniencia (`SendOutcome.sent(id)`,
+   `SendOutcome.failed(code)`); los campos son los del design.
+4. El test de `NullInvitationMailer` vive en `test_invitation_mailer_composition.py` (tasks.md no le
+   asignaba archivo; es uno de los cinco del lote).
+5. El seam de test del adapter SES es `aioboto3.Session` del módulo (monkeypatch), no un parámetro de
+   fábrica: así corre el camino real (`"sesv2"`, `region_name`, `config`). El techo es inyectable
+   (`total_timeout_seconds`, default `SES_TOTAL_TIMEOUT_SECONDS = 8.0`).
+6. El log de fallo del adapter lleva `error`, `aws_code` y el NOMBRE de la clase de la excepción
+   (sin `str(exc)` ni `exc_info`); el de éxito lleva solo `message_id` — el adapter no conoce el
+   `user_id`, que va en la línea `invitation_sent` de auditoría (B2b).
+7. Tests extra no citados por la spec: `test_invitation_email_enabled_accepts_a_coherent_configuration`,
+   `test_fake_invitation_mailer_records_messages_and_returns_the_programmed_outcome`,
+   `test_invitation_message_strips_the_names_it_keeps`,
+   `test_retry_after_reports_the_longer_wait_when_both_limits_apply`,
+   `test_ses_mailer_encodes_a_non_ascii_sender_name`.
 
 **Checkpoint del orquestador** antes de B2b.
 
