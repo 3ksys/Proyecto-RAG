@@ -13,7 +13,10 @@ from collections.abc import Iterator
 
 import pytest
 
+from mobeats_kb.api.dependencies import get_invitation_mailer
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.infrastructure.adapters.email.null_invitation_mailer import NullInvitationMailer
+from mobeats_kb.infrastructure.adapters.email.ses_invitation_mailer import SesInvitationMailer
 from mobeats_kb.ports.invitation_mailer_port import (
     InvitationErrorCode,
     InvitationMessage,
@@ -79,3 +82,49 @@ async def test_fake_invitation_mailer_records_messages_and_returns_the_programme
     assert failed == SendOutcome.failed(InvitationErrorCode.TIMEOUT)
     assert [m.to for m in accepting.sent_messages] == ["ana@tekiio.com"]
     assert [m.to for m in failing.sent_messages] == ["ana@tekiio.com"]
+
+
+@pytest.fixture
+def fresh_composition(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
+    """Both caches are process-wide: clear them around each composition test."""
+    for name in (
+        "INVITATION_EMAIL_ENABLED",
+        "INVITATION_SENDER",
+        "INVITATION_SENDER_NAME",
+        "SES_REGION",
+        "SES_CONFIGURATION_SET",
+        "FRONTEND_ORIGIN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    get_invitation_mailer.cache_clear()
+    try:
+        yield monkeypatch
+    finally:
+        get_settings.cache_clear()
+        get_invitation_mailer.cache_clear()
+
+
+def test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off(
+    fresh_composition: pytest.MonkeyPatch,
+) -> None:
+    mailer = get_invitation_mailer()
+
+    assert isinstance(mailer, NullInvitationMailer)
+    assert mailer.enabled is False
+
+
+def test_get_invitation_mailer_returns_the_ses_mailer_when_the_flag_is_on(
+    fresh_composition: pytest.MonkeyPatch,
+) -> None:
+    fresh_composition.setenv("INVITATION_EMAIL_ENABLED", "true")
+    fresh_composition.setenv("INVITATION_SENDER", "no-reply@kb.example.com")
+    fresh_composition.setenv("INVITATION_SENDER_NAME", "Tekiio Base de Conocimiento")
+    fresh_composition.setenv("SES_REGION", "us-east-1")
+    fresh_composition.setenv("FRONTEND_ORIGIN", "https://kb.example.com")
+
+    mailer = get_invitation_mailer()
+
+    assert isinstance(mailer, SesInvitationMailer)
+    assert mailer.enabled is True
+    assert get_invitation_mailer() is mailer, "one mailer (one aioboto3 Session) per process"

@@ -96,6 +96,8 @@ from mobeats_kb.infrastructure.adapters.drive.wif_credentials import (
     DriveWifConfig,
     WifDriveCredentials,
 )
+from mobeats_kb.infrastructure.adapters.email.null_invitation_mailer import NullInvitationMailer
+from mobeats_kb.infrastructure.adapters.email.ses_invitation_mailer import SesInvitationMailer
 from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
     BedrockEmbeddingAdapter,
 )
@@ -134,6 +136,7 @@ from mobeats_kb.ports.drive_port import DrivePort
 from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.identity_port import IdentityResolverPort
+from mobeats_kb.ports.invitation_mailer_port import InvitationMailerPort
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.query_tuning_port import QueryTuningPort
 from mobeats_kb.ports.queue_port import QueuePort
@@ -696,3 +699,29 @@ def get_drive_sync_event_log() -> DriveSyncEventLogPort:
     ``app.dependency_overrides[get_drive_sync_event_log]``.
     """
     return PostgresDriveSyncEventLogRepository(get_engine())
+
+
+@lru_cache(maxsize=1)
+def get_invitation_mailer() -> InvitationMailerPort:
+    """Return the SINGLETON invitation mailer (usuarios-invitacion-y-borrado, D7).
+
+    The flag decides, and OFF is the shipped default: ``NullInvitationMailer``
+    (``enabled=False``), so no path sends and ``POST /users`` reports
+    ``invitation.status="disabled"``. ON builds the SES adapter; its configuration
+    was already checked at boot by ``Settings._require_coherent_invitation_email``,
+    so there is no "is it configured?" branch here to get wrong.
+
+    Memoized: the SES adapter owns one ``aioboto3.Session`` per process (clients
+    are per call). Tests override this via
+    ``app.dependency_overrides[get_invitation_mailer]`` and clear the cache
+    (``get_invitation_mailer.cache_clear()``) when they change the flag.
+    """
+    settings = get_settings()
+    if not settings.invitation_email_enabled:
+        return NullInvitationMailer()
+    return SesInvitationMailer(
+        region=settings.ses_region,
+        sender=settings.invitation_sender,
+        sender_name=settings.invitation_sender_name,
+        configuration_set=settings.ses_configuration_set,
+    )
