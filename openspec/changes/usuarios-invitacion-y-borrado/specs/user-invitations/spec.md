@@ -310,6 +310,7 @@ flag prendido cuenta como 1 de 5. Un reclamo rechazado MUST responder **429** co
 - **WHEN** se calcula si se puede enviar
 - **THEN** está permitido, y el reclamo deja en la lista solo los envíos de las últimas 24 h más el nuevo
 - _Verificación pytest (unit):_ `test_retry_after_forgets_sends_older_than_24_hours` — a crear (mutante obligatorio: `24 hours`→`24 minutes`)
+- _Verificación pytest (integración, el SQL del reclamo):_ `test_resend_prunes_sends_older_than_24_hours_and_keeps_only_the_new_claim`, `test_resend_with_four_recent_sends_drops_the_one_outside_the_window` (mutantes: quitar el filtro de la poda; `24 hours`→`48 hours` y `>`→`>=` en el conteo y en la poda)
 
 #### Scenario: el segundo reenvío en menos de un minuto es 429
 

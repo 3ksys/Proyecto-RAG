@@ -795,6 +795,79 @@ async def test_sixth_send_within_24_hours_counting_the_signup_and_failures_retur
     assert row is not None and row.recent_sends == (_NOW, *instants), row
 
 
+# ---------------------------------------------------------------------------
+# The claim SQL's own boundaries (review RELIABILITY-001/002). The pure
+# `retry_after` already pins them; these pin the SQL that actually decides, which
+# only has to MIRROR it. A refusal by the SQL that `retry_after` would allow still
+# answers 429 (the fail-closed fallback in `claim_resend`), so a 200 is the proof.
+# ---------------------------------------------------------------------------
+
+
+async def test_resend_prunes_sends_older_than_24_hours_and_keeps_only_the_new_claim(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un envío de hace más de 24 h deja de contar.
+
+    Five sends, ALL older than 24 h: none counts, so the resend is allowed, and the
+    stored list keeps only the new claim. Without the prune the list would grow to
+    six and trip the ``cardinality <= 5`` CHECK (a 500); a window wider than 24 h
+    would count the five and refuse (a 429).
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    old = tuple(_NOW - timedelta(hours=hours) for hours in (30, 29, 28, 27, 25))
+    pending = await _add_user(
+        owner_url, org, status="pending", last_sent_at=old[-1], recent_sends=old
+    )
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert len(mailer.sent_messages) == 1
+    row = await _read_invitation(owner_url, pending)
+    assert row is not None and row.recent_sends == (_NOW,), row
+
+
+@pytest.mark.parametrize(
+    "old_age",
+    [timedelta(hours=24), timedelta(hours=25)],
+    ids=["exactly_24h", "older_than_24h"],
+)
+async def test_resend_with_four_recent_sends_drops_the_one_outside_the_window(
+    owner_url: str, make_client: _ClientFactory, old_age: timedelta
+) -> None:
+    """spec user-invitations §Scenario: un envío de hace más de 24 h deja de contar.
+
+    Four sends inside the window plus one that is not (at exactly 24 h it already
+    does not count: a send counts while ``s > now - 24 h``). Allowed, and the old
+    one leaves the stored list. ``>`` -> ``>=`` in either the count or the prune
+    dies at ``exactly_24h`` (a 429, or six elements and a 500).
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    recent = tuple(_NOW - timedelta(hours=hours) for hours in (4, 3, 2, 1))
+    pending = await _add_user(
+        owner_url,
+        org,
+        status="pending",
+        last_sent_at=recent[-1],
+        recent_sends=(_NOW - old_age, *recent),
+    )
+    client = make_client(org, admin, mailer=FakeInvitationMailer())
+
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    row = await _read_invitation(owner_url, pending)
+    assert row is not None and row.recent_sends == (*recent, _NOW), row
+
+
 async def _wait_until_another_app_backend_waits_on_a_lock(
     owner_url: str, *, not_pid: int, timeout_s: float = 15.0
 ) -> str | None:
