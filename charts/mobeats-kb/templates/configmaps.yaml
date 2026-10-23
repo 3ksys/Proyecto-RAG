@@ -158,6 +158,18 @@ data:
   STORAGE_BUCKET_RAW: {{ (.Values.appConfig).storageBucketRaw | default "mobeats-kb-raw" | quote }}
   STORAGE_REGION: {{ (.Values.appConfig).storageRegion | default "us-east-1" | quote }}
   FRONTEND_ORIGIN: {{ (.Values.appConfig).frontendOrigin | default "http://localhost:3000" | quote }}
+  # Invitaciones por mail (usuarios-invitacion-y-borrado, D8). Ninguna es sensible: el
+  # acceso a SES es por IRSA (statement `SesSendInvitation` del rol del backend), sin
+  # credenciales, así que van acá y NO al Secret. Se embarcan apagadas.
+  # INVITATION_EMAIL_ENABLED SIN `default` (SCOPED-001: `false | default true` no se
+  # podría apagar); el default real vive en values.yaml. Los strings sí llevan
+  # `default ""`: vacío es su valor legítimo. Habilitación y rollback:
+  # docs/setup/invitaciones-ses-runbook.md. `test_invitation_chart_wiring.py` lo fija.
+  INVITATION_EMAIL_ENABLED: {{ (.Values.appConfig).invitationEmailEnabled | quote }}
+  INVITATION_SENDER: {{ (.Values.appConfig).invitationSender | default "" | quote }}
+  INVITATION_SENDER_NAME: {{ (.Values.appConfig).invitationSenderName | default "" | quote }}
+  SES_REGION: {{ (.Values.appConfig).sesRegion | default "" | quote }}
+  SES_CONFIGURATION_SET: {{ (.Values.appConfig).sesConfigurationSet | default "" | quote }}
   EMBEDDING_PROVIDER: {{ (.Values.appConfig).embeddingProvider | default "ollama" | quote }}
   BEDROCK_REGION: {{ (.Values.appConfig).bedrockRegion | default "us-east-1" | quote }}
   BEDROCK_MODEL_ID: {{ (.Values.appConfig).bedrockModelId | default "anthropic.claude-3-5-sonnet-20241022-v2:0" | quote }}

@@ -42,6 +42,15 @@ appConfig:
   # un solo origen (settings.frontend_origin); el frontend local quedaría fuera de CORS contra
   # este api — si hace falta, se extiende a lista separada por comas en el backend.
   frontendOrigin: "https://rag-kb-dev.tekiio.mobeats.io"
+  # usuarios-invitacion-y-borrado — envío de invitaciones por SES, EXPLÍCITO y APAGADO
+  # en dev hasta tener las respuestas del checklist SES. Para encenderlo:
+  # docs/setup/invitaciones-ses-runbook.md (primero las variables ses_* de Terraform,
+  # después estas claves). Rollback = `invitationEmailEnabled: false` + restart.
+  invitationEmailEnabled: false
+  invitationSender: ""
+  invitationSenderName: ""
+  sesRegion: ""
+  sesConfigurationSet: ""
   # streaming-e-hilo-de-conversacion D7 — tunables del turno, EXPLICITOS en dev para
   # que el rollback sea editar una linea aca (los defaults de values.yaml son los
   # mismos). Palancas, de menor a mayor:
