@@ -52,3 +52,38 @@ def log_user_lifecycle_change(
         before_status,
         after_status,
     )
+
+
+#: Which route triggered an invitation send.
+InvitationSentVia = Literal["post_users", "resend"]
+
+
+def log_invitation_sent(
+    *,
+    org_id: str,
+    actor_id: str,
+    target_id: str,
+    via: InvitationSentVia,
+    outcome: Literal["sent", "failed"],
+    error: str | None,
+    message_id: str | None,
+) -> None:
+    """Emit the ONE audit line of an attempted invitation send (design D5/D7).
+
+    Spec user-invitations §los-registros-de-invitacion-nunca-contienen-emails. Called
+    after the send, which itself happens after the commit. Ids, the outcome, the
+    closed error code and the SES ``MessageId`` only: never an email or a name. This
+    is also the success log the spec asks for ("user_id and MessageId"): the SES
+    adapter does not know the user. Absent values are the literal ``none``.
+    """
+    _audit_logger.info(
+        "invitation_sent: org_id=%s actor_id=%s target_id=%s via=%s outcome=%s "
+        "error=%s message_id=%s",
+        org_id,
+        actor_id,
+        target_id,
+        via,
+        outcome,
+        error or "none",
+        message_id or "none",
+    )

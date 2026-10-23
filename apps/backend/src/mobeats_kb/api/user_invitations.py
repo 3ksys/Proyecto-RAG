@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionm
 from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
 from mobeats_kb.application.services.invitation_message import build_invitation_message
 from mobeats_kb.application.services.invitation_throttle import INVITATION_COOLDOWN, retry_after
+from mobeats_kb.application.services.user_lifecycle_audit import log_invitation_sent
 from mobeats_kb.application.services.user_management_errors import (
     UserManagementError,
     UserManagementErrorCode,
@@ -168,8 +169,7 @@ async def send_claimed_invitation(
     app_url: str,
     via: InvitationVia,
 ) -> SendOutcome:
-    """Send a COMMITTED claim and record a failure. Never raises; returns the outcome."""
-    del via  # travels to the audit line
+    """Send a COMMITTED claim, record a failure, audit. Never raises; returns the outcome."""
     message = build_invitation_message(
         to=claim.email,
         recipient_name=claim.recipient_name,
@@ -177,8 +177,19 @@ async def send_claimed_invitation(
         app_url=app_url,
     )
     outcome = await mailer.send(message)
+    error = None
     if outcome.status == "failed":
-        await _record_failure(sm, claims, claim, outcome.error or InvitationErrorCode.UNEXPECTED)
+        error = outcome.error or InvitationErrorCode.UNEXPECTED
+        await _record_failure(sm, claims, claim, error)
+    log_invitation_sent(
+        org_id=claims.org_id,
+        actor_id=claims.sub,
+        target_id=claim.user_id,
+        via=via,
+        outcome=outcome.status,
+        error=None if error is None else error.value,
+        message_id=outcome.message_id,
+    )
     return outcome
 
 

@@ -894,3 +894,111 @@ async def test_two_concurrent_resends_claim_exactly_once(
     assert len(mailer.sent_messages) == 1
     fresh_row = await _read_invitation(owner_url, fresh)
     assert fresh_row is not None and fresh_row.recent_sends == (_NOW,), fresh_row
+
+
+# ---------------------------------------------------------------------------
+# The audit line: the REAL root logger, never caplog (molde test_users_lifecycle.py)
+# ---------------------------------------------------------------------------
+
+_SENT_MARKER = "invitation_sent:"
+
+
+def _sent_fields(line: str) -> dict[str, str]:
+    payload = line.split(_SENT_MARKER, 1)[1]
+    return dict(pair.split("=", 1) for pair in payload.split())
+
+
+class _RealLogging:
+    """The app's REAL logging, configured INSIDE the test body by ``start()``.
+
+    ``configure_logging`` binds the ``sys.stdout`` of the moment, and pytest swaps
+    the capture stream between fixture setup and the call phase: configured in a
+    fixture, every line goes to a stream ``capsys`` no longer reads. ``caplog`` is
+    not used: it installs its own handler at level 0, so an ``.info`` -> ``.debug``
+    mutant would survive it.
+    """
+
+    def __init__(self, capsys: pytest.CaptureFixture[str]) -> None:
+        self._capsys = capsys
+
+    def start(self) -> None:
+        import logging
+
+        from mobeats_kb.api.logging_config import (
+            _reset_log_configured_for_tests,
+            configure_logging,
+        )
+
+        root = logging.getLogger()
+        root.handlers.clear()
+        root.setLevel(logging.WARNING)
+        _reset_log_configured_for_tests()
+        configure_logging("INFO")
+        logging.getLogger("mobeats_kb.audit").info("audit-capture-control")
+        assert "audit-capture-control" in self._capsys.readouterr().out, "the capture is blind"
+
+    def sent_lines(self) -> list[str]:
+        out = self._capsys.readouterr().out
+        return [line for line in out.splitlines() if _SENT_MARKER in line]
+
+
+@pytest.fixture
+def real_logging(capsys: pytest.CaptureFixture[str]) -> Iterator[_RealLogging]:
+    import logging
+
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        yield _RealLogging(capsys)
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+async def test_invitation_sent_audit_line_carries_ids_and_outcome_only(
+    owner_url: str,
+    make_client: _ClientFactory,
+    real_logging: _RealLogging,
+    frozen_clock: Callable[[datetime], None],
+) -> None:
+    """spec user-invitations §Scenario: la línea de auditoría lleva solo ids y el resultado.
+
+    A resend that ends ``sent``: exactly one line, exactly the seven keys. A
+    second resend (past the cooldown) that fails triangulates the other values:
+    ``outcome=failed``, its code, ``message_id=none``. No line carries an email.
+    """
+    from mobeats_kb.ports.invitation_mailer_port import InvitationErrorCode, SendOutcome
+    from tests.support.invitation_doubles import FAKE_MESSAGE_ID, FakeInvitationMailer
+
+    real_logging.start()
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(owner_url, org, status="pending", email=_unique_email("ana"))
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+    common = {"org_id": org.org_id, "actor_id": admin, "target_id": pending, "via": "resend"}
+
+    assert _resend(client, pending).status_code == 200
+    sent_lines = real_logging.sent_lines()
+    assert len(sent_lines) == 1, sent_lines
+    assert " INFO mobeats_kb.audit " in sent_lines[0], sent_lines[0]
+    assert _sent_fields(sent_lines[0]) == {
+        **common,
+        "outcome": "sent",
+        "error": "none",
+        "message_id": FAKE_MESSAGE_ID,
+    }
+
+    frozen_clock(_NOW + timedelta(minutes=2))
+    mailer.outcome = SendOutcome.failed(InvitationErrorCode.THROTTLED)
+    assert _resend(client, pending).status_code == 200
+    failed_lines = real_logging.sent_lines()
+    assert len(failed_lines) == 1, failed_lines
+    assert _sent_fields(failed_lines[0]) == {
+        **common,
+        "outcome": "failed",
+        "error": "throttled",
+        "message_id": "none",
+    }
+    for line in sent_lines + failed_lines:
+        assert "@" not in line, f"the audit line MUST carry ids only: {line}"
