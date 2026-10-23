@@ -42,17 +42,20 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  * `GET /users/directory`, is the share flow's recipient picker
  * (`ShareConversationModal.tsx`), not this page.
  *
- * `EditUserModal` MOUNTED, `DeactivateUserModal` STILL NOT (PR3b unidad 5)
- * -------------------------------------------------------------------------
- * This module used to say both modals stayed unwired because the router
- * declared "three routes, no fourth". That was true when it was written and
- * stopped being true for ONE of the two: `PATCH /users/{user_id}` landed in
- * commit `a44e764`, gated with `asignar_area_subarea_nivel`, and it is
- * exactly the endpoint `EditUserModal`'s "Asignar acceso" needs
- * (`useAssignUserSubject`). `DeactivateUserModal` stays unwired and
- * unmounted for the ORIGINAL reason, which is still current: there is no
- * deactivate endpoint anywhere in `api/routers/users.py` (verified by
- * re-reading the router file), and mounting it would mean fabricating one.
+ * `EditUserModal` MOUNTED (PR3b unidad 5)
+ * --------------------------------------
+ * `PATCH /users/{user_id}` landed in commit `a44e764`, gated with
+ * `asignar_area_subarea_nivel`, and it is exactly the endpoint
+ * `EditUserModal`'s "Asignar acceso" needs (`useAssignUserSubject`).
+ *
+ * LIFECYCLE ACTIONS LIVE IN THE SAME MODAL (usuarios-invitacion-y-borrado, D9/D10)
+ * --------------------------------------------------------------------------------
+ * "Eliminar usuario" (`useDeleteUser`), "Desactivar"/"Reactivar"
+ * (`useSetUserDeactivation`) and "Reenviar invitación" (`useResendInvitation`,
+ * offered only when `useInvitationsEnabled()` is true) are wired here as
+ * injected handlers of `EditUserModal`, confirmed inside its own view. The
+ * separate deactivation modal (ledger D.6) never got an endpoint while it
+ * existed and was retired instead of being mounted as a nested dialog.
  *
  * `UserTableRow`'s `arrow_forward` action is re-purposed rather than left
  * disabled or given a second, invented control next to it: it now opens

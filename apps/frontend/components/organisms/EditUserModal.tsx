@@ -81,8 +81,8 @@
  *
  * Las tres pasan por la MISMA vista interna de confirmación que el cambio de
  * tipo (`view: {confirm: ...}`, en el mismo `FormModalShell`): un diálogo
- * anidado es justamente por qué se retiró `DeactivateUserModal` (D10), y su
- * frase de Figma D.6 vive acá. "Cancelar" vuelve al formulario sin llamar a
+ * anidado es justamente por qué se retiró el modal separado de desactivación
+ * (D10), y su frase de Figma D.6 vive acá. "Cancelar" vuelve al formulario sin llamar a
  * nada; "Confirmar" llama una vez, y el éxito cierra el modal.
  *
  * Un rechazo se explica por su `problem.code` (`userActionErrorCopy`, contexto

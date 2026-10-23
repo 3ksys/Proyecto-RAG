@@ -11,8 +11,7 @@
  *     Siguiente is disabled until a recipient is chosen.
  *   - "confirm" (F.27): "¿Compartir con X?" + Atrás/Compartir.
  *
- * Shell: `FormModalShell` (same recipe as `NewUserModal`/`EditUserModal`/
- * `DeactivateUserModal`).
+ * Shell: `FormModalShell` (same recipe as `NewUserModal`/`EditUserModal`).
  *
  * D10 (design.md — sharing is a COPY/snapshot, not shared access): the
  * confirm step's copy explicitly says the recipient gets their OWN copy of
@@ -28,7 +27,7 @@
  *     component does not fetch.
  *   - confirm/submitting: `onShare`'s promise is in flight — Compartir AND
  *     Atrás are both disabled (same unmounted-component-write rationale as
- *     `NewUserModal`/`DeactivateUserModal`).
+ *     `NewUserModal`/`EditUserModal`).
  *   - error: the promise rejected — inline `role="alert"`, stays on the
  *     confirm step. The CALLER is responsible for turning a 403 (R11 — the
  *     recipient lacks access to the collection) or any other HTTP status
