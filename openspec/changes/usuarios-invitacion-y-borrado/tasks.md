@@ -599,10 +599,10 @@ justifican el retiro (no normativos).
 
 ## Fase 7 — Review, corrección, mutación, verify
 
-- [ ] 7.1 Preparar `review-start`: árbol sin modificaciones ajenas (commitear o apartar `openspec/config.yaml`, métricas, etc.), política escrita y revisada antes, `--intended-untracked-manifest` con todos los archivos nuevos.
-- [ ] 7.2 **4R completo** (migración, ruta destructiva, revocación de sesiones, IAM): los cuatro lentes en un mismo mensaje; un único lote de refuter para hallazgos inferenciales.
+- [x] 7.1 Preparar `review-start`: árbol sin modificaciones ajenas (commitear o apartar `openspec/config.yaml`, métricas, etc.), política escrita y revisada antes, `--intended-untracked-manifest` con todos los archivos nuevos. **Hecha por el orquestador (2026-10-23)**: el 4R corrió con ledger espejo en `reviews/ledger.md`. Un receipt nativo de `review-start` NO es obtenible en este repo (los lineages nunca pasan de la génesis) y no se fabricó ninguno.
+- [x] 7.2 **4R completo** (migración, ruta destructiva, revocación de sesiones, IAM): los cuatro lentes en un mismo mensaje; un único lote de refuter para hallazgos inferenciales. **Hecha por el orquestador (2026-10-23)**: 4 lentes, 0 severos, 9 filas WARNING/SUGGESTION; validador acotado `approve`; estado `approved` en el espejo `reviews/ledger.md` (sin receipt nativo).
 - [x] 7.3 Una sola transacción de corrección (unidades atómicas, RED observado por unidad) → validador acotado. Hecha 2026-10-23: 8 unidades, commits `e378cf76`..`0ae9665d` (ver "Corrección post-4R" abajo); el validador acotado queda para el orquestador.
-- [ ] 7.4 Mutación AL FINAL sobre el código que se embarca (tabla de abajo). Backup con `cp` re-tomado inmediatamente antes de cada mutante, sha256 antes de mutar y después de revertir; aplicación con **exactamente un match verificado** (assert/conteo OK-MISS, nunca imprimir "listo"); solo los tests relevantes; muerto = rc=1 por aserción, nunca rc=2; revertir con `cp`, jamás `git checkout --`. Un sobreviviente se mata con un test nuevo o se declara **equivalente con razonamiento sobre el código**.
+- [x] 7.4 Mutación AL FINAL sobre el código que se embarca (tabla de abajo). Backup con `cp` re-tomado inmediatamente antes de cada mutante, sha256 antes de mutar y después de revertir; aplicación con **exactamente un match verificado** (assert/conteo OK-MISS, nunca imprimir "listo"); solo los tests relevantes; muerto = rc=1 por aserción, nunca rc=2; revertir con `cp`, jamás `git checkout --`. Un sobreviviente se mata con un test nuevo o se declara **equivalente con razonamiento sobre el código**. **Hecha 2026-10-23**: 60 mutantes — 54 muertos, 3 sobrevivientes muertos con 2 tests nuevos (`b36fb9c8`, `08ab4f5c`), 3 equivalentes razonados (M5, M6, M20), 0 inválidos (ver "Mutación final (7.4)").
 - [ ] 7.5 Verify contra los 134 escenarios de las 6 capacidades (eran 130 encabezados `#### Scenario`, no 129, en `76f7a1ec`; la corrección post-4R agregó 4).
 
 ### Corrección post-4R (7.3, una transacción, 2026-10-23)
@@ -767,6 +767,140 @@ cambiar de nombre en apply; si cambian, el lote actualiza esta tabla.
 hecho (lock + chequeo previo, y `WHERE status='pending'`). Quitar una sola puede ser indistinguible
 desde fuera; el par junto MUST morir. Si una sobrevive, se declara equivalente con razonamiento sobre
 el código (precedente: `streaming-e-hilo-de-conversacion`), no se borra la guarda.
+
+### Mutación final (7.4, 2026-10-23, sobre `6b3d2ea0`)
+
+Código embarcado: `git diff --stat e59c54ee 6b3d2ea0 -- apps infra` vacío, o sea que el código de
+producción es el mismo que vio la corrección. Docker arriba (`docker version` 28.1.1),
+`KB_REQUIRE_INTEGRATION=1`. Harness `invmut_harness.py` (scratchpad, prefijo `invmut-`): por
+mutante, backup con copia de bytes tomado justo antes, sha256 antes, **cada reemplazo con
+exactamente un match** (conteo; un MISS/MULTI aborta sin tocar el archivo — hubo 0 en el dry-run de
+los 60), hash distinto y texto nuevo presente verificados, solo los archivos de test relevantes,
+reversión con copia de bytes (nunca `git checkout --`) y sha256 igual al original verificado en
+**60/60**. Finales de línea respetados por archivo (CRLF en `users.py`, `settings.py`,
+`dependencies/__init__.py`, `error_handlers.py`, `main.tf`, el inventario y los dos modales).
+
+Controles sin mutar: backend, los 14 archivos de test juntos → **258 passed, 0 skipped**, rc=0;
+frontend, los 3 archivos → **Test Files 3 passed (3)**, 89 tests, rc=0 (cwd con `C:` mayúscula,
+`--maxWorkers=3`).
+
+Muerto = rc=1 con el test esperado entre los fallidos. Ningún mutante dio rc=2 ni error de colección.
+
+| Mutante | Archivo:símbolo | Mutación | Test(s) | Resultado | Evidencia |
+|---|---|---|---|---|---|
+| M1a | `email_domain.py:allowed_email_domain` | sin `casefold()` del lado del email | `test_allowed_email_domain_ignores_case_and_rejects_subdomains_and_suffixes` | muerto | 2 failed: `assert False is True` |
+| M1b | ídem | sin `casefold()` del lado permitido | ídem | muerto | 1 failed: `assert False is True` |
+| M2 | ídem | pertenencia exacta → `endswith` | ídem | muerto | 3 failed: `assert True is False` (`x@sub.tekiio.com`) |
+| M3 | ídem | tupla vacía → rechazo | `test_post_users_accepts_any_domain_when_the_workspace_domains_are_empty` | muerto | 9 failed: `Expected 201, got 422` |
+| M4 | `users.py:create_user` | dominio después del chequeo de duplicado | `test_post_users_domain_check_runs_before_the_duplicate_check` | muerto | `existing: 409` |
+| M5 | `users.py:_DELETE_PENDING_USER_SQL` | sin `AND status = 'pending'` | `test_delete_users_racing_the_first_login_never_deletes_an_active_user` | **equivalente** (ver abajo) | 18 passed |
+| M6 | `users.py:_SELECT_USER_STATUS_FOR_UPDATE_SQL` | sin `FOR UPDATE` | ídem | **equivalente** (ver abajo) | 18 passed |
+| M7 | ídem | M5 + M6 | ídem | muerto | `order 1: 204` (borró un `active`) |
+| M8a | `users.py:delete_pending_user` | sin `_forbid_self_action` | `test_delete_users_on_self_returns_422` | muerto | `Expected 422, got 204` |
+| M8b | `users.py:apply_deactivation_change` | sin `_forbid_self_action` | `test_deactivation_on_self_returns_422` | muerto | `Expected 422, got 200` |
+| M9 | ídem | `if not others` → `if False` | `test_concurrent_deactivation_of_the_two_last_admins_leaves_one_active` | muerto | `['200', '200']` |
+| M10 | ídem | objetivo `FOR UPDATE` antes del conjunto de Admins | `test_deactivation_and_admin_role_change_take_locks_in_the_same_order` | muerto | `DeadlockDetectedError` dentro del test (mismo modo que en B1) |
+| M11 | `users.py:_DEACTIVATE_USER_SQL` | no escribe `tokens_valid_from` | `test_a_token_issued_before_deactivation_stays_rejected_after_reactivation` | muerto | `a token issued before the deactivation MUST stay refused after reactivating` (+ el test del piso) |
+| M12 | ídem (llamada) | `revocation_floor()` → `datetime.now(UTC)` | `test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next` | muerto | el piso afirmado no coincide (`datetime(... 15:56:57.212322)`) |
+| M13 | `users.py:_REACTIVATE_USER_SQL` | `CASE` → siempre `'active'` | `test_reactivation_returns_pending_without_idp_subject_and_active_with_it`, `test_reactivating_a_never_logged_in_user_returns_it_to_pending_and_login_activates_it` | muerto | los dos: `never logged: 500` |
+| M14 | `users.py:apply_deactivation_change` | el no-op escribe igual | `test_deactivation_to_the_current_state_is_a_noop_without_floor_or_audit` | muerto | `a no-op MUST NOT write` |
+| M15 (pura 0) | `invitation_throttle.py:INVITATION_COOLDOWN` | 60 → 0 | `test_retry_after_returns_cooldown_within_60_seconds` | muerto | `assert None == (INVITATION_COOLDOWN, 1)` |
+| M15 (pura 59) | ídem | 60 → 59 | ídem | muerto | ídem |
+| M15 (pura 61) | ídem | 60 → 61 | `test_retry_after_allows_a_send_at_exactly_60_seconds`, `..._within_60_seconds` | muerto | 3 failed: `(…, 2) == (…, 1)` |
+| M15 (SQL 0) | `user_invitations.py:_CLAIM_INVITATION_SQL` | `'60 seconds'` → `'0 seconds'` | `test_second_resend_within_60_seconds_returns_429_cooldown` | muerto | `Expected 429, got 200` |
+| M16 (pura) | `invitation_throttle.py:retry_after` | `>= 5` → `> 5` | `test_retry_after_returns_daily_limit_at_five_sends_in_24_hours` | muerto | `assert None == (INVITATION_DAILY_LIMIT, 3600)` |
+| M16 (SQL) | `_CLAIM_INVITATION_SQL` | `< 5` → `<= 5` | `test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429` | muerto | `Expected 429, got 500` (el CHECK `cardinality <= 5`) |
+| M17 (pura) | `invitation_throttle.py:INVITATION_WINDOW` | 24 h → 24 min | `test_retry_after_forgets_sends_older_than_24_hours` | muerto | 3 failed |
+| M17 (SQL conteo) | `_CLAIM_INVITATION_SQL` | conteo `'24 hours'` → `'24 minutes'` | `test_sixth_send_…` | muerto | `Expected 429, got 500` |
+| M17 (SQL poda) | ídem | poda `'24 hours'` → `'24 minutes'` | `test_sixth_send_…` (+ los dos de la poda) | muerto | `Expected 429, got 200` |
+| M18 | `user_invitations.py:_RECORD_INVITATION_ERROR_SQL` | un `failed` devuelve el cupo (`array_remove`) | `test_sixth_send_…` | muerto | 2 failed (incluye el esperado) |
+| M19 | `users.py:create_user` | el alta no reclama (`recent_sends = []`) | `test_sixth_send_…` | muerto | 3 failed (incluye el esperado) |
+| M20 | `_CLAIM_INVITATION_SQL` | sin `AND u.status = 'pending'` | `test_resend_invitation_to_a_non_pending_user_returns_409_and_sends_nothing` | **equivalente** (ver abajo) | 21 passed |
+| M21 | `user_invitations.py:claim_resend` | sin el chequeo de estado previo | ídem | muerto | `429` en vez de 409 |
+| M22a | `users.py:resend_invitation` | destinatario = email del actor | `test_resend_invitation_sends_to_the_email_of_the_row` | muerto | `['u.…@tekiio.com'] == ['ana.…@tekiio.com']` |
+| M22b | ídem | destinatario = `email` del cuerpo del request | `test_resend_invitation_ignores_any_recipient_in_the_request` | muerto | `['otro@tekiio.com'] == ['ana.…']` |
+| M23 | `_RECORD_INVITATION_ERROR_SQL` | sin `AND invitation_last_sent_at = :claimed_at` | `test_a_stale_send_result_does_not_overwrite_a_later_claim` | muerto | `a stale send result MUST NOT overwrite a later claim` |
+| M24 | `users.py:create_user` | `send()` dentro de la transacción | `test_post_users_sends_only_after_the_row_is_committed` | muerto | 3 failed (incluye el esperado) |
+| M25 | `ses_invitation_mailer.py:send` | sin el `except Exception` | `test_ses_mailer_maps_an_unexpected_exception_to_failed_unexpected` | muerto | la excepción escapa del puerto (`RuntimeError: socket closed…`) |
+| M26 | ídem | sin `asyncio.timeout` | `test_ses_mailer_total_ceiling_returns_timeout` | muerto | `CancelledError` en vez de `failed/timeout` |
+| M27a | `ses_invitation_mailer.py:_failed` | `str(exc)` en el WARNING | `test_invitation_logs_never_contain_the_email_on_the_real_root_logger` | muerto | `MUST NOT carry the email` |
+| M27b | ídem | `exc_info=True` | ídem | muerto | ídem |
+| M27c | `user_invitations.py:_record_failure` | `str(exc)` en `invitation_failure_not_recorded` (agregado en 7.4) | **nuevo** `test_unrecorded_invitation_failure_logs_never_contain_the_email` | **sobrevivió → muerto con test nuevo** | antes: 1 passed; después: `MUST NOT carry the email` |
+| M28 | `ses_invitation_mailer.py:_send_email_kwargs` | `ConfigurationSetName` siempre | `test_ses_mailer_omits_configuration_set_name_when_empty` | muerto | `'ConfigurationSetName' not in {…}` |
+| M29a | `invitation_message.py:build_invitation_message` | sin `html.escape` del destinatario | `test_invitation_message_escapes_names_and_link_in_html` | muerto | `'<script' not in …` |
+| M29b | ídem | sin `html.escape` del que invita | ídem | muerto | `'<img' not in …` |
+| M29c | ídem | sin `html.escape` del `href` | ídem | muerto | `href="…&quot;onmouseover…"` ausente |
+| M30 | `dependencies/__init__.py:get_invitation_mailer` | selección invertida | `test_get_invitation_mailer_returns_the_disabled_mailer_when_the_flag_is_off` | muerto | `assert False` |
+| M31 | `settings.py:_require_coherent_invitation_email` | sin el requisito `https://` | `test_invitation_email_enabled_requires_an_https_frontend_origin` | muerto | `DID NOT RAISE ValidationError` |
+| M32a | `iam/main.tf` `SesSendInvitation` | `for_each = [1]` | `test_iam_ses_statement_exists_only_when_the_identity_arn_is_set` | muerto | `for_each = var.ses_identity_arn == ""…` ausente |
+| M32b | ídem | sin la `condition` `ses:FromAddress` | `test_iam_ses_statement_is_conditioned_on_the_from_address` | muerto | `no se encontro 'condition {'` |
+| M33 | `test_destructive_route_authorization.py:DESTRUCTIVE_ROUTE_INVENTORY` | fila de `DELETE /users/{user_id}` borrada | `test_every_destructive_route_declares_its_containment` | muerto | `every route whose HTTP method includes DELETE MUST bound…` |
+| M34 | `error_handlers.py` (handler `UserManagementError`) | extensiones `null` en vez de ausentes | `test_user_management_error_maps_each_code_to_its_status_and_extensions` | muerto | 8 failed |
+| M35 submit/éxito | `EditUserModal.tsx:handleSubmit` | sin la guarda de `attemptRef` del éxito | **nuevo** `test_edit_user_modal_late_subject_assignment_after_close_does_not_touch_the_reopened_modal` | **sobrevivió → muerto con test nuevo** | antes: 47 passed; después: `resolve: expected "vi.fn()" to not be called` |
+| M35 submit/error | ídem | sin la guarda del `catch` | ídem (nuevo) | **sobrevivió → muerto con test nuevo** | antes: 47 passed; después: `reject: expect(element).not.toBeInTheDocument()` |
+| M35 rol/éxito | `EditUserModal.tsx:handleConfirmRoleChange` | sin la guarda del éxito | `test_edit_user_modal_late_action_result_after_close_does_not_touch_the_reopened_modal` | muerto | 2 failed (+ `…role_change_resolving_after_unmount_touches_nothing`) |
+| M35 rol/error | ídem | sin la guarda del `catch` | ídem | muerto | `role/reject: … not.toBeInTheDocument()` |
+| M35 ciclo/éxito | `EditUserModal.tsx:handleConfirmLifecycle` | sin la guarda del éxito (eliminar, desactivar, reactivar) | ídem | muerto | `delete/resolve: expected "vi.fn()" to not be called` |
+| M35 ciclo/error | ídem | sin la guarda del `catch` | ídem | muerto | `delete/reject: …` |
+| M35 reenvío/éxito | `EditUserModal.tsx:handleResendInvitation` | sin la guarda del éxito | ídem | muerto | `resend/resolve: …` |
+| M35 reenvío/error | ídem | sin la guarda del `catch` | ídem | muerto | `resend/reject: …` |
+| M36 | `EditUserModal.tsx` | sin `&& invitationsEnabled` | `test_edit_user_modal_hides_resend_invitation_when_invitations_are_disabled` | muerto | `not.toBeInTheDocument()` |
+| M37 éxito | `NewUserModal.tsx:handleSubmit` | sin la guarda del éxito | `test_new_user_modal_late_resolution_after_close_does_not_show_success` | muerto | 1 failed |
+| M37 error | ídem | sin la guarda del `catch` | `test_new_user_modal_late_rejection_after_close_and_reopen_shows_no_error` | muerto | 1 failed |
+| M38 | `userActionErrors.ts:userActionErrorCopy` | decide por `status` (409/422/429) | `test_user_action_error_maps_each_code_to_its_copy` | muerto | `invitation_daily_limit: expected 'Ya enviamos…' to be 'Ya se enviaron 5…'` |
+
+**Totales: 60 mutantes** — 54 muertos por tests existentes, 3 sobrevivientes no equivalentes
+muertos con 2 tests nuevos (M27c, M35 submit éxito/error), 3 equivalentes por redundancia
+(M5, M6, M20), 0 inválidos, 0 sobrevivientes abiertos.
+
+**Mutantes de la corrección (7.3)**: muertos en la transacción `76f7a1ec..e59c54ee`, evidencia en
+"Corrección post-4R → Mutantes" (21 filas: U1 1, U3 5, U4 3, U2 10, U5 2). No se re-corrieron: el
+código bajo ellos no cambió después (`git diff e59c54ee 6b3d2ea0 -- apps infra` vacío). Los dos de U4
+`60`→`59`/`61` del SQL y los de la poda cubren la mitad SQL de M15/M17 que esta tabla no repite.
+
+**Equivalentes, con razonamiento sobre el código.**
+
+- **M5** (`DELETE` sin `AND status = 'pending'`): el `SELECT status … FOR UPDATE`
+  (`users.py:415`, ejecutado en `:472`) bloquea la fila y el chequeo `status != "pending"` → 409
+  (`:476-477`) corre sobre esa versión bloqueada, en la misma transacción que el `DELETE` (`:479`).
+  Un primer login concurrente que la pasa a `active` espera ese lock hasta el commit, así que entre el
+  chequeo y el `DELETE` el estado no puede cambiar: la cláusula del `DELETE` nunca filtra nada que el
+  chequeo no haya filtrado antes.
+- **M6** (`SELECT` sin `FOR UPDATE`): queda la cláusula `WHERE … AND status = 'pending'` del `DELETE`
+  (`users.py:416`). En READ COMMITTED, si el login confirmó `active` entre el chequeo y el `DELETE`,
+  Postgres re-evalúa la condición sobre la versión nueva de la fila y borra 0 filas; el
+  `rowcount != 1` → 409 `user_not_pending` (`:484-486`) da la misma respuesta. Ninguna diferencia
+  observable desde afuera. **M7 (las dos juntas) muere**: el par es necesario, cada mitad sola no.
+- **M20** (reclamo sin `AND u.status = 'pending'`): `claim_resend` lee la fila con
+  `_SELECT_INVITATION_TARGET_SQL … FOR UPDATE` (`user_invitations.py:62-65`, ejecutado en `:124`) y
+  rechaza con 409 todo no-`pending` (`:127-128`) antes del `UPDATE` del reclamo (`:135`), en la misma
+  transacción. Con la fila bloqueada nadie cambia su estado entre ambos, así que la cláusula del SQL
+  nunca decide. Que la otra guarda sí carga peso lo prueba **M21** (sin el chequeo previo): muere con
+  429 en vez de 409.
+
+**Tests nuevos (TDD estricto: RED contra el mutante, GREEN contra el código real).**
+
+| Test | Mutante | RED | GREEN | Commit |
+|---|---|---|---|---|
+| `test_edit_user_modal_late_subject_assignment_after_close_does_not_touch_the_reopened_modal` (`EditUserModal.test.tsx`) | M35 submit éxito y error | rc=1, 1 failed / 47 passed, por aserción: `resolve: expected "vi.fn()" to not be called at all` y `reject: expect(element).not.toBeInTheDocument()` | rc=0 (1 passed con `-t`; archivo completo 48 passed) | `b36fb9c8` |
+| `test_unrecorded_invitation_failure_logs_never_contain_the_email` (`test_invitation_logging_pii.py`) | M27c | rc=1, 1 failed / 1 passed: `invitation logs MUST NOT carry the email or its local part` | rc=0 (2 passed) | `08ab4f5c` |
+
+REFACTOR del test de PII: el flujo alta + reenvío se extrajo a `_signup_then_resend` para que lo usen
+los dos tests; M27a y M27b se re-corrieron después y siguen muertos (ahora fallan los dos tests). La
+aserción de fuga va ANTES de la del nombre de clase: en el primer orden M27c moría por
+`exception=DBAPIError` y no por la fuga, que era lo que había que probar.
+
+Gates del lado tocado: backend `ruff check .` rc=0, `ruff format --check .` rc=0 (544), `mypy src`
+rc=0, `lint-imports` 3 kept; frontend `npm run lint` rc=0, `npm run typecheck` rc=0. Prettier no es
+gate (el archivo ya tenía diferencias en HEAD); el bloque nuevo no agrega ninguna.
+
+**Contradicciones con el brief.**
+
+- El ledger (`reviews/ledger.md`) y el brief dicen "30 mutantes muertos" en la corrección; la tabla
+  de evidencia de 7.3 tiene **21 filas** (U1 1, U3 5, U4 3, U2 10, U5 2). Acá se citan 21.
+- M33 "quitar la fila": se borró la fila entera (13 líneas), no se renombró la clave.
+- M27c no estaba en la tabla: es el segundo WARNING del mismo camino (`_record_failure`) y
+  sobrevivía, así que se agregó y se mató.
 
 ## Fase 8 — Cierre en el commit que embarca la feature
 
