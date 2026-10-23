@@ -361,5 +361,6 @@ habilitación: proposal §Dependencies (más `ses_from_address`).
 
 ## Open Questions
 
-- [ ] Ninguna bloqueante. Vetables por el usuario: dominio también en el reenvío (D6); envíos fallidos
-  cuentan para el cupo (D4).
+- [x] Ninguna bloqueante. Las dos vetables quedaron **aceptadas por el usuario el 2026-10-22**: la
+  regla de dominio también aplica al reenvío (D6), y los envíos fallidos (incluido el inicial del alta)
+  cuentan para el cupo de 5 por 24 h (D4).
