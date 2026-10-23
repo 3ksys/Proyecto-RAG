@@ -1177,7 +1177,8 @@ _LIFECYCLE_RESPONSES: dict[int | str, dict[str, object]] = {
 @router.delete(
     "/users/{user_id}",
     status_code=204,
-    summary="Delete a pending user (cancel the invitation); active/inactive users are deactivated",
+    summary="Delete a pending user (cancel the invitation); any other status is 409 "
+    "user_not_pending",
     tags=["users"],
     responses={
         **_LIFECYCLE_RESPONSES,

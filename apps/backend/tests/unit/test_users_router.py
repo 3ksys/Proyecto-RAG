@@ -1479,3 +1479,17 @@ def test_get_users_directory_payload_omits_role_status_idp_subject() -> None:
             assert set(item.keys()) == {"id", "display_name", "email"}
     finally:
         _cleanup()
+
+
+def test_delete_users_openapi_summary_does_not_promise_deactivation() -> None:
+    """Review READABILITY-001: ``DELETE /users/{user_id}`` deletes ONLY a ``pending``.
+
+    Any other status answers 409 ``user_not_pending`` and writes nothing; the
+    deactivation is ``PUT /users/{user_id}/deactivation``. The published summary is
+    what a client developer reads, so it MUST NOT promise that the route deactivates.
+    """
+    operation = app.openapi()["paths"]["/users/{user_id}"]["delete"]
+    summary = operation["summary"]
+
+    assert "deactivat" not in summary.lower(), summary
+    assert "pending" in summary and "user_not_pending" in summary, summary
