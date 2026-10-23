@@ -56,6 +56,7 @@ la fila sin un segundo request.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
 
@@ -372,6 +373,16 @@ class UserManagementProblem(ProblemDetail):
     retry_after_seconds: int | None = None
 
 
+class CreateUserInvitation(BaseModel):
+    """What happened to the signup's invitation (spec user-invitations D7).
+
+    ``disabled``: sending is off, nothing was attempted. ``sent``/``failed``: the
+    send was attempted after the commit. It never changes the 201.
+    """
+
+    status: Literal["sent", "failed", "disabled"]
+
+
 class CreateUserResponse(BaseModel):
     """Response for ``POST /users`` — the freshly created ``pending`` row.
 
@@ -388,6 +399,7 @@ class CreateUserResponse(BaseModel):
     display_name: str
     status: str
     subject: UserSubjectOut
+    invitation: CreateUserInvitation
 
 
 class UserDirectoryItem(BaseModel):

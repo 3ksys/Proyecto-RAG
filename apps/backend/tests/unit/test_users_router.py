@@ -934,6 +934,105 @@ def test_post_users_accepts_an_email_of_a_workspace_domain_in_any_case() -> None
 
 
 # ---------------------------------------------------------------------------
+# POST /users — the invitation status (usuarios-invitacion-y-borrado D7)
+# ---------------------------------------------------------------------------
+
+
+def _subjectless_body() -> dict[str, Any]:
+    return _member_body(area_id=None, subarea_id=None, level_id=None)
+
+
+def test_post_users_with_the_flag_off_reports_disabled_and_never_sends() -> None:
+    """spec user-invitations §Scenario: con el flag apagado el alta no intenta enviar.
+
+    The fake mailer RECORDS every call to ``send`` even when disabled: an empty
+    record proves the route never called it, which is the contract of a
+    disabled mailer (callers check ``enabled`` first).
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_invitation_mailer, get_sessionmaker
+
+        mailer = FakeInvitationMailer(enabled=False)
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+        app.dependency_overrides[get_invitation_mailer] = lambda: mailer
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_subjectless_body(), headers=_BEARER)
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json().get("invitation") == {"status": "disabled"}, resp.json()
+        assert mailer.sent_messages == [], "a disabled mailer MUST NOT be called"
+        insert_params = next(prm for sql, prm in spy.executions if "INSERT INTO users" in sql)
+        assert insert_params.get("claimed_at", "<missing>") is None, "flag off: no claim"
+        assert insert_params.get("recent_sends", "<missing>") == []
+    finally:
+        _cleanup()
+
+
+def test_post_users_response_carries_the_invitation_status() -> None:
+    """spec api-endpoints §Scenario: el alta informa el estado de la invitación.
+
+    No mailer override: the SHIPPED composition (flag off by default) answers
+    ``disabled``, next to every field the response always carried.
+    """
+    from mobeats_kb.api.dependencies import get_invitation_mailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    get_invitation_mailer.cache_clear()
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_subjectless_body(), headers=_BEARER)
+
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert set(body) == {"id", "email", "display_name", "status", "subject", "invitation"}
+        assert body["invitation"] == {"status": "disabled"}
+    finally:
+        get_invitation_mailer.cache_clear()
+        _cleanup()
+
+
+def test_post_users_a_database_error_recording_the_failure_still_returns_201() -> None:
+    """spec user-invitations §el-envio-es-best-effort-y-ocurre-despues-del-commit:
+    "Un error de base al registrar el fallo MUST loguearse y MUST NOT cambiar la
+    respuesta". The second session (the short one that records the failure) cannot
+    even open; the user exists, so the answer is still 201 ``failed``.
+    """
+    from mobeats_kb.ports.invitation_mailer_port import InvitationErrorCode, SendOutcome
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_invitation_mailer, get_sessionmaker
+
+        mailer = FakeInvitationMailer(outcome=SendOutcome.failed(InvitationErrorCode.TIMEOUT))
+        # 1) the email pre-check, 2) the actor's name, 3) the INSERT.
+        spy = _SpyConnection([[], [_Row(display_name="Martín Admin")], []])
+        sm = _make_sessionmaker(spy)
+        sm.side_effect = [sm.return_value, RuntimeError("database unavailable")]
+        app.dependency_overrides[get_sessionmaker] = lambda: sm
+        app.dependency_overrides[get_invitation_mailer] = lambda: mailer
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_subjectless_body(), headers=_BEARER)
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json().get("invitation") == {"status": "failed"}, resp.json()
+        assert sm.call_count == 2, "the failure MUST have been recorded in a second session"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
 # PATCH /users/{user_id} — asignar sujeto a una fila que YA existe
 #
 # POR QUE ESTE ENDPOINT ES LO QUE DESBLOQUEA LA PANTALLA DE USUARIOS

@@ -344,3 +344,169 @@ async def test_get_users_exposes_invitation_state_only_for_pending_users(
     }
     assert "invitation" in by_id[active] and by_id[active]["invitation"] is None, by_id[active]
     assert by_id[admin]["invitation"] is None
+
+
+# ---------------------------------------------------------------------------
+# POST /users — send after the commit, best-effort, never changes the 201
+# ---------------------------------------------------------------------------
+
+
+def _signup_body(email: str) -> dict[str, Any]:
+    return {"first_name": "Lucía", "last_name": "Pérez", "email": email, "is_admin": False}
+
+
+async def _user_id_by_email(owner_url: str, email: str) -> str | None:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            value = (
+                await conn.execute(sa.text("SELECT id FROM users WHERE email = :e"), {"e": email})
+            ).scalar_one_or_none()
+    finally:
+        await engine.dispose()
+    return None if value is None else str(value)
+
+
+async def test_post_users_with_a_failing_mailer_still_returns_201_with_invitation_failed(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un mailer que rechaza no convierte el alta en error.
+
+    The failed send is recorded AND counted: the signup claimed the row in its
+    ``INSERT`` (D4: failed sends count, the signup is 1 of 5).
+    """
+    from mobeats_kb.ports.invitation_mailer_port import InvitationErrorCode, SendOutcome
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    mailer = FakeInvitationMailer(outcome=SendOutcome.failed(InvitationErrorCode.TIMEOUT))
+    client = make_client(org, admin, mailer=mailer)
+    email = f"lucia.{uuid.uuid4().hex[:8]}@tekiio.com"
+
+    resp = client.post("/users", json=_signup_body(email), headers=_BEARER)
+
+    assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("invitation") == {"status": "failed"}, resp.json()
+    user_id = await _user_id_by_email(owner_url, email)
+    assert user_id is not None
+    row = await _read_invitation(owner_url, user_id)
+    assert row == _InvitationRow(
+        status="pending", last_sent_at=_NOW, recent_sends=(_NOW,), last_error="timeout"
+    ), row
+    assert len(mailer.sent_messages) == 1
+
+
+async def test_post_users_with_an_accepting_mailer_returns_201_sent_to_the_row_email(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: un envío aceptado se informa como sent.
+
+    The message goes to the email of the CREATED ROW, greets the new user by the
+    name the row stores and names the actor by THEIR row: nothing of the text
+    comes from anywhere but the database and the settings.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True, display_name="Martín Admin")
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+    email = f"lucia.{uuid.uuid4().hex[:8]}@tekiio.com"
+
+    resp = client.post("/users", json=_signup_body(email), headers=_BEARER)
+
+    assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+    assert resp.json().get("invitation") == {"status": "sent"}, resp.json()
+    assert [message.to for message in mailer.sent_messages] == [email]
+    text = mailer.sent_messages[0].text
+    assert text.startswith("Hola Lucía Pérez, Martín Admin te dio acceso"), text
+    assert get_settings().frontend_origin in text
+    user_id = await _user_id_by_email(owner_url, email)
+    assert user_id is not None
+    row = await _read_invitation(owner_url, user_id)
+    assert row is not None and row.last_error is None and row.last_sent_at == _NOW, row
+
+
+async def test_post_users_sends_only_after_the_row_is_committed(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: el mail sale cuando la fila ya está confirmada.
+
+    At the instant ``send`` is called the fake reads the row from ANOTHER
+    connection: inside the transaction that connection would see nothing.
+    """
+    from mobeats_kb.ports.invitation_mailer_port import InvitationMessage
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    seen_at_send: list[str | None] = []
+
+    async def _look_from_another_connection(message: InvitationMessage) -> None:
+        seen_at_send.append(await _user_id_by_email(owner_url, message.to))
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    mailer = FakeInvitationMailer(on_send=_look_from_another_connection)
+    client = make_client(org, admin, mailer=mailer)
+    email = f"lucia.{uuid.uuid4().hex[:8]}@tekiio.com"
+
+    resp = client.post("/users", json=_signup_body(email), headers=_BEARER)
+
+    assert resp.status_code == 201, resp.text
+    assert len(seen_at_send) == 1, "control: the mailer MUST have been called once"
+    assert seen_at_send[0] is not None, "the row MUST be committed before the mail leaves"
+    assert seen_at_send[0] == await _user_id_by_email(owner_url, email)
+
+
+async def test_a_stale_send_result_does_not_overwrite_a_later_claim(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec user-invitations §Scenario: el resultado de un envío viejo no pisa el de un
+    reclamo posterior.
+
+    The signup claims at ``T1``. While its send is in flight, a later claim at
+    ``T2`` lands (written here from another connection, as a resend would) and
+    clears the error. Then the ``T1`` send fails: recording it is guarded by
+    ``invitation_last_sent_at = T1``, so it touches nothing.
+    """
+    from mobeats_kb.ports.invitation_mailer_port import (
+        InvitationErrorCode,
+        InvitationMessage,
+        SendOutcome,
+    )
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    later = _NOW + timedelta(seconds=90)
+
+    async def _a_later_claim_lands(message: InvitationMessage) -> None:
+        await _owner_exec(
+            owner_url,
+            [
+                (
+                    "UPDATE users SET invitation_last_sent_at = :t2, "
+                    "invitation_recent_sends = array_append(invitation_recent_sends, :t2), "
+                    "invitation_last_error = NULL WHERE email = :e",
+                    {"t2": later, "e": message.to},
+                )
+            ],
+        )
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    mailer = FakeInvitationMailer(
+        outcome=SendOutcome.failed(InvitationErrorCode.REJECTED), on_send=_a_later_claim_lands
+    )
+    client = make_client(org, admin, mailer=mailer)
+    email = f"lucia.{uuid.uuid4().hex[:8]}@tekiio.com"
+
+    resp = client.post("/users", json=_signup_body(email), headers=_BEARER)
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json().get("invitation") == {"status": "failed"}, resp.json()
+    user_id = await _user_id_by_email(owner_url, email)
+    assert user_id is not None
+    row = await _read_invitation(owner_url, user_id)
+    assert row is not None
+    assert row.last_sent_at == later, f"control: the later claim MUST be in place: {row}"
+    assert row.recent_sends == (_NOW, later), row
+    assert row.last_error is None, "a stale send result MUST NOT overwrite a later claim"

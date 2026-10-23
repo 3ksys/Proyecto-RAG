@@ -85,6 +85,7 @@ from mobeats_kb.api.middleware.auth import get_current_access_profile, get_curre
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.users import (
     AssignUserSubjectRequest,
+    CreateUserInvitation,
     CreateUserRequest,
     CreateUserResponse,
     DeactivationRequest,
@@ -98,6 +99,11 @@ from mobeats_kb.api.schemas.users import (
     UserSubjectOut,
 )
 from mobeats_kb.api.settings import Settings, get_settings
+from mobeats_kb.api.user_invitations import (
+    ClaimedInvitation,
+    actor_display_name,
+    send_claimed_invitation,
+)
 from mobeats_kb.application.services.admin_role_audit import (
     log_admin_role_change,
     revocation_floor,
@@ -194,11 +200,16 @@ _SUBJECT_COHERENCE_SQL = text(
      WHERE lv.id = :level_id
     """
 )
+# The signup CLAIMS its invitation in the same INSERT when sending is on (D4):
+# `:claimed_at` and `:recent_sends = [claimed_at]`, so the first send counts as 1 of
+# 5 and starts the 60 s cooldown whatever its result. With sending off both are
+# empty: NULL and `{}`, the column defaults.
 _INSERT_USER_SQL = text(
     "INSERT INTO users (id, org_id, email, display_name, status, "
-    "is_admin, level_id, subarea_id) "
+    "is_admin, level_id, subarea_id, invitation_last_sent_at, invitation_recent_sends) "
     "VALUES (:id, :org_id, :email, :display_name, 'pending', "
-    ":is_admin, :level_id, :subarea_id)"
+    ":is_admin, :level_id, :subarea_id, CAST(:claimed_at AS timestamptz), "
+    "CAST(:recent_sends AS timestamptz[]))"
 )
 # PR2b: SALIO `_INSERT_ORG_GRANT_SQL`.
 #
@@ -759,6 +770,7 @@ async def create_user(
     claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     settings: Settings = Depends(get_settings),
+    mailer: InvitationMailerPort = Depends(get_invitation_mailer),
 ) -> CreateUserResponse:
     """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin.
 
@@ -797,6 +809,14 @@ async def create_user(
     corriera despues, un email fuera de dominio que ya tiene fila responderia
     409 y uno que no la tiene 422 -- un oraculo de existencia. Antes, los dos
     reciben el mismo 422. La regla no toca filas existentes.
+
+    LA INVITACION SALE DESPUES DEL COMMIT Y NUNCA CAMBIA EL 201 (D7)
+    -----------------------------------------------------------------
+    Con el envio prendido, el ``INSERT`` reclama (cuenta como 1 de 5); despues
+    del commit se envia y un fallo se registra en una transaccion corta
+    (``api/user_invitations.py``). La respuesta lleva
+    ``invitation.status`` en ``sent``/``failed``/``disabled``: el usuario ya
+    existe, asi que ningun resultado del envio lo convierte en error.
     """
     if not allowed_email_domain(body.email, settings.google_workspace_hds):
         raise UserManagementError(
@@ -807,6 +827,8 @@ async def create_user(
     display_name = f"{body.first_name.strip()} {body.last_name.strip()}"
     user_id = str(uuid.uuid4())
     subject = UserSubjectOut(is_admin=True)
+    claimed_at = invitation_now() if mailer.enabled else None
+    inviter_name = ""
     try:
         async with sm() as session, session.begin():
             conn = await session.connection()
@@ -834,6 +856,9 @@ async def create_user(
             if existing is not None:
                 raise HTTPException(409, detail=_DUPLICATE_EMAIL_DETAIL)
 
+            if claimed_at is not None:
+                inviter_name = await actor_display_name(conn, claims.sub)
+
             await conn.execute(
                 _INSERT_USER_SQL,
                 {
@@ -844,6 +869,8 @@ async def create_user(
                     "is_admin": body.is_admin,
                     "level_id": body.level_id,
                     "subarea_id": body.subarea_id,
+                    "claimed_at": claimed_at,
+                    "recent_sends": [] if claimed_at is None else [claimed_at],
                 },
             )
     except IntegrityError as exc:
@@ -867,12 +894,32 @@ async def create_user(
             via="post_users",
         )
 
+    invitation_status: Literal["sent", "failed", "disabled"] = "disabled"
+    if claimed_at is not None:
+        # The transaction committed: the row exists for anyone who looks.
+        outcome = await send_claimed_invitation(
+            mailer=mailer,
+            sm=sm,
+            claims=claims,
+            claim=ClaimedInvitation(
+                user_id=user_id,
+                email=body.email,
+                recipient_name=display_name,
+                claimed_at=claimed_at,
+            ),
+            inviter_name=inviter_name,
+            app_url=settings.frontend_origin,
+            via="post_users",
+        )
+        invitation_status = outcome.status
+
     return CreateUserResponse(
         id=user_id,
         email=body.email,
         display_name=display_name,
         status="pending",
         subject=subject,
+        invitation=CreateUserInvitation(status=invitation_status),
     )
 
 
