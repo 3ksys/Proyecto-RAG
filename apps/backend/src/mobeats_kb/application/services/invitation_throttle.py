@@ -1,0 +1,77 @@
+"""Invitation resend throttle, pure part (usuarios-invitacion-y-borrado, D4).
+
+Spec: ``user-invitations`` §el-reenvio-se-limita-por-ventana-deslizante.
+
+The AUTHORITATIVE check is the claim SQL of D4 — one conditional ``UPDATE`` on the
+locked row, so two concurrent resends claim exactly once. These functions encode the
+SAME boundaries for the two things the SQL cannot answer by itself: how long the
+caller must wait when the claim was refused (``retry_after``, for the 429's
+``retry_after_seconds`` and ``Retry-After``), and which sends a claim keeps
+(``sends_after_claim``). Any change to a boundary here MUST be mirrored in the SQL,
+and the reverse.
+
+Boundaries:
+
+- cooldown: claimable when ``last_sent_at <= now - 60 s``; exactly 60 s is allowed.
+- window: a send counts while ``sent_at > now - 24 h``; claimable while fewer than
+  ``5`` count. Failed sends count too (D4: the limit is anti-abuse).
+
+``now`` comes from the app clock, like ``revocation_floor``, never from Postgres.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from mobeats_kb.application.services.user_management_errors import UserManagementErrorCode
+
+INVITATION_COOLDOWN = timedelta(seconds=60)
+INVITATION_WINDOW = timedelta(hours=24)
+INVITATION_MAX_SENDS_PER_WINDOW = 5
+
+
+def _sends_in_window(now: datetime, recent_sends: Sequence[datetime]) -> list[datetime]:
+    return sorted(s for s in recent_sends if s > now - INVITATION_WINDOW)
+
+
+def _whole_seconds_until(now: datetime, moment: datetime) -> int:
+    """Seconds to wait until ``moment``, rounded UP: retrying at the floor is refused."""
+    return max(1, math.ceil((moment - now).total_seconds()))
+
+
+def sends_after_claim(now: datetime, recent_sends: Sequence[datetime]) -> tuple[datetime, ...]:
+    """The send list a claim at ``now`` leaves: the last 24 h, oldest first, plus ``now``."""
+    return (*_sends_in_window(now, recent_sends), now)
+
+
+def retry_after(
+    now: datetime, last_sent_at: datetime | None, recent_sends: Sequence[datetime]
+) -> tuple[UserManagementErrorCode, int] | None:
+    """``None`` when a send at ``now`` is allowed; otherwise the limit and the wait.
+
+    When BOTH limits refuse, the longer wait wins (ties go to the daily limit):
+    retrying after the shorter one would be refused again by the other.
+    """
+    refusals: list[tuple[int, UserManagementErrorCode]] = []
+
+    window = _sends_in_window(now, recent_sends)
+    if len(window) >= INVITATION_MAX_SENDS_PER_WINDOW:
+        frees_at = window[-INVITATION_MAX_SENDS_PER_WINDOW] + INVITATION_WINDOW
+        refusals.append(
+            (_whole_seconds_until(now, frees_at), UserManagementErrorCode.INVITATION_DAILY_LIMIT)
+        )
+
+    if last_sent_at is not None and last_sent_at > now - INVITATION_COOLDOWN:
+        refusals.append(
+            (
+                _whole_seconds_until(now, last_sent_at + INVITATION_COOLDOWN),
+                UserManagementErrorCode.INVITATION_COOLDOWN,
+            )
+        )
+
+    if not refusals:
+        return None
+    seconds, code = max(refusals, key=lambda refusal: refusal[0])
+    return code, seconds
