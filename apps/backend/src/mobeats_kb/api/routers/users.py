@@ -1,10 +1,11 @@
-"""Router for the five ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
+"""Router for the ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
 
-    GET   /users                  — admin management listing (require_org)
-    POST  /users                  — create a pending user with its subject (require_org)
-    PATCH /users/{user_id}        — assign/clear the subject of an existing row (require_org)
-    PUT   /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
-    GET   /users/directory        — recipient picker (authenticated only, R10)
+    GET    /users                  — admin management listing (require_org)
+    POST   /users                  — create a pending user with its subject (require_org)
+    PATCH  /users/{user_id}        — assign/clear the subject of an existing row (require_org)
+    PUT    /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
+    DELETE /users/{user_id}        — delete a PENDING user only (require_org)
+    GET    /users/directory        — recipient picker (authenticated only, R10)
 
 ``PUT /users/{user_id}/admin`` NO USA ``require_org``, Y TAMPOCO ES UN DESCUIDO
 ------------------------------------------------------------------------------
@@ -71,7 +72,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
@@ -88,6 +89,7 @@ from mobeats_kb.api.schemas.users import (
     SetAdminRoleRequest,
     UserDirectoryItem,
     UserManagementItem,
+    UserManagementProblem,
     UserSubjectOut,
 )
 from mobeats_kb.api.settings import Settings, get_settings
@@ -367,6 +369,91 @@ async def apply_admin_role_change(
         before_is_admin=before_is_admin,
         before_level_id=before_level_id,
         before_subarea_id=before_subarea_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# DELETE /users/{user_id} — cancelar la invitacion de un `pending`
+# (usuarios-invitacion-y-borrado D2/D5)
+# ---------------------------------------------------------------------------
+#
+# DOS GUARDAS SOBRE EL MISMO HECHO, Y NINGUNA SOBRA. El `SELECT ... FOR UPDATE`
+# bloquea la fila ANTES de decidir: si el primer login la retiene, el DELETE
+# espera, re-lee un `active` y da 409. El `DELETE ... WHERE status = 'pending'`
+# es la segunda: aunque alguien quitara el lock, un `active` no se borra nunca.
+# Quitar una sola puede ser indistinguible desde afuera; quitar las dos borra
+# usuarios activos (mutantes M5-M7).
+#
+# Solo `status`: el chequeo de estado no necesita mas, y la respuesta es 204.
+_SELECT_USER_STATUS_FOR_UPDATE_SQL = text("SELECT status FROM users WHERE id = :id FOR UPDATE")
+_DELETE_PENDING_USER_SQL = text("DELETE FROM users WHERE id = :id AND status = 'pending'")
+#: SQLSTATE de una FK que impide el borrado (`foreign_key_violation`).
+_FOREIGN_KEY_VIOLATION = "23503"
+
+
+@dataclass(frozen=True)
+class LifecycleOutcome:
+    """What a lifecycle core returns: the statuses for the audit line, and the row.
+
+    ``after_status`` is ``"absent"`` after a delete. ``row`` is the listing shape
+    the deactivation answers with; a delete answers 204 and carries none.
+    """
+
+    target_id: str
+    before_status: str
+    after_status: str
+    changed: bool
+    row: UserManagementItem | None = None
+
+
+def _forbid_self_action(*, target_id: str, actor_id: str) -> None:
+    """422 ``self_action_forbidden`` if the target is the caller. FIRST check, before SQL.
+
+    Nobody deletes, deactivates or reactivates themselves: the first two would
+    lock the caller out mid-request, and reactivating oneself is meaningless.
+    """
+    if target_id.lower() == actor_id.lower():
+        raise UserManagementError(UserManagementErrorCode.SELF_ACTION_FORBIDDEN)
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    orig = exc.orig
+    state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return None if state is None else str(state)
+
+
+async def delete_pending_user(
+    conn: AsyncConnection, *, target_id: str, actor_id: str
+) -> LifecycleOutcome:
+    """El nucleo transaccional del borrado de un ``pending``. NO hace commit.
+
+    Mismo molde que ``apply_admin_role_change``: el llamador abre la transaccion
+    y pone el GUC; esta funcion verifica, bloquea y borra. Sin commit adentro
+    para que el handler audite DESPUES de confirmar, y para que el test de la
+    carrera pueda dejar la transaccion abierta con el lock tomado.
+
+    Orden: self (422) -> existe (404) -> estado (409). Un ``pending`` nunca
+    inicio sesion, asi que no tiene datos propios; si igual una FK lo
+    referencia, es 409 ``user_referenced`` -- nunca 500 ni cascada.
+    """
+    _forbid_self_action(target_id=target_id, actor_id=actor_id)
+    target = (await conn.execute(_SELECT_USER_STATUS_FOR_UPDATE_SQL, {"id": target_id})).first()
+    if target is None:
+        # Inexistente o de otra organizacion (RLS): el mismo 404, sin `code`.
+        raise HTTPException(404, detail="No such user.")
+    if str(target.status) != "pending":
+        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+    try:
+        deleted = await conn.execute(_DELETE_PENDING_USER_SQL, {"id": target_id})
+    except IntegrityError as exc:
+        if _sqlstate(exc) == _FOREIGN_KEY_VIOLATION:
+            raise UserManagementError(UserManagementErrorCode.USER_REFERENCED) from exc
+        raise
+    if deleted.rowcount != 1:
+        # Inalcanzable mientras el lock de arriba exista: es la segunda guarda.
+        raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
+    return LifecycleOutcome(
+        target_id=target_id, before_status="pending", after_status="absent", changed=True
     )
 
 
@@ -891,6 +978,54 @@ async def set_admin_role(
             via="put_admin_role",
         )
     return outcome.row
+
+
+_LIFECYCLE_RESPONSES: dict[int | str, dict[str, object]] = {
+    **_AUTH_RESPONSES,
+    404: {"model": ProblemDetail, "description": "No such user for this organization"},
+}
+
+
+@router.delete(
+    "/users/{user_id}",
+    status_code=204,
+    summary="Delete a pending user (cancel the invitation); active/inactive users are deactivated",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        409: {
+            "model": UserManagementProblem,
+            "description": "The user is not pending (user_not_pending), or a foreign key "
+            "references it (user_referenced)",
+        },
+        422: {
+            "model": UserManagementProblem,
+            "description": "The target is the caller (self_action_forbidden), or a user_id "
+            "that is not a UUID",
+        },
+    },
+)
+async def delete_user(
+    user_id: uuid.UUID,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> Response:
+    """spec api-endpoints §delete-users-elimina-solo-un-usuario-pending.
+
+    Borra FISICAMENTE la fila, y solo si esta ``pending``: es cancelar una
+    invitacion. Un ``active`` o ``inactive`` no se borra por API, se desactiva
+    (``PUT /users/{user_id}/deactivation``). Borrar un ``pending`` NO bloquea su
+    ingreso si el self-service esta activo: es declarado, no un defecto
+    (``identity-provisioning §borrar-un-pending-no-bloquea-su-login-con-self-service``).
+
+    Figura en ``DESTRUCTIVE_ROUTE_INVENTORY`` con contencion por CAPACIDAD.
+    ``user_id`` es ``uuid.UUID`` para que un id mal formado sea 422 en el borde.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        await delete_pending_user(conn, target_id=str(user_id), actor_id=claims.sub)
+    return Response(status_code=204)
 
 
 @router.get(

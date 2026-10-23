@@ -27,8 +27,9 @@ counts another test's Admins.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock
@@ -36,14 +37,27 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.domain.value_objects.access import ADMIN_PERMISSION_KEYS
+from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+    PostgresIdentityAdapter,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
-from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
+from mobeats_kb.ports.identity_port import (
+    AccessProfile,
+    IdentityResolutionError,
+    ResolvedIdentity,
+)
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -58,6 +72,10 @@ _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"
 _APP_USER = "mobeats_app"
 _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
+_IDENTITY_USER = "mobeats_identity"
+_IDENTITY_PASSWORD = "mobeats_identity_dev"  # noqa: S105 - throwaway test container credential
+#: Far in the future: a resolution expected to succeed must not trip any floor.
+_FRESH_IAT = 4_000_000_000
 
 _BEARER = {"Authorization": "Bearer some.valid.token"}
 #: Seeded users start with an OLD floor, so a moved floor is visible. The column
@@ -92,6 +110,25 @@ def owner_url(lifecycle_pg_container: PostgresEndpoint) -> str:
 @pytest.fixture(scope="module")
 def app_url(lifecycle_pg_container: PostgresEndpoint) -> str:
     return lifecycle_pg_container.async_url(_APP_USER, _APP_PASSWORD)
+
+
+@pytest.fixture(scope="module")
+def identity_url(lifecycle_pg_container: PostgresEndpoint) -> str:
+    return lifecycle_pg_container.async_url(_IDENTITY_USER, _IDENTITY_PASSWORD)
+
+
+@pytest.fixture
+async def identity_adapter(
+    app_url: str, identity_url: str
+) -> AsyncIterator[PostgresIdentityAdapter]:
+    identity_engine = create_async_engine(identity_url, poolclass=sa.pool.NullPool)
+    app_engine = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    yield PostgresIdentityAdapter(
+        identity_sessionmaker=async_sessionmaker(identity_engine, expire_on_commit=False),
+        app_sessionmaker=async_sessionmaker(app_engine, expire_on_commit=False),
+    )
+    await identity_engine.dispose()
+    await app_engine.dispose()
 
 
 # ---------------------------------------------------------------------------
@@ -334,3 +371,314 @@ async def test_post_users_domain_check_runs_before_the_duplicate_check(
         )
         == 0
     )
+
+
+# ---------------------------------------------------------------------------
+# DELETE /users/{user_id} — only a pending user, under a row lock
+# ---------------------------------------------------------------------------
+
+
+def _delete(client: TestClient, user_id: str) -> Any:
+    return client.delete(f"/users/{user_id}", headers=_BEARER)
+
+
+async def test_delete_users_removes_a_pending_user_with_204(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: borrar un pending devuelve 204 y la fila desaparece."""
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(owner_url, org, status="pending")
+    bystander = await _add_user(owner_url, org, status="pending")
+    client = make_client(org, admin)
+
+    resp = _delete(client, pending)
+
+    assert resp.status_code == 204, f"Expected 204, got {resp.status_code}: {resp.text}"
+    assert resp.content == b""
+    assert await _read_user(owner_url, pending) is None, "the row MUST be gone"
+    assert await _read_user(owner_url, bystander) is not None, "ONE row, never another"
+
+
+async def test_delete_users_on_a_non_pending_user_returns_409_and_keeps_the_row(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: un active o un inactive no se borra.
+
+    Both rows carry an ``idp_subject``: they logged in, so they may own data.
+    """
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    active = await _add_user(owner_url, org, status="active")
+    inactive = await _add_user(owner_url, org, status="inactive")
+    before = {uid: await _read_user(owner_url, uid) for uid in (active, inactive)}
+    client = make_client(org, admin)
+
+    for target in (active, inactive):
+        resp = _delete(client, target)
+        assert resp.status_code == 409, f"{target}: {resp.status_code}: {resp.text}"
+        assert resp.json()["code"] == "user_not_pending", resp.text
+        assert await _read_user(owner_url, target) == before[target]
+
+
+async def test_delete_users_on_self_returns_422(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: nadie se borra a sí mismo.
+
+    The caller's OWN row is ``pending`` on purpose: every other check would
+    let the delete through, so only the self check stands between the caller
+    and a 204 on themselves.
+    """
+    org = await _new_org(owner_url)
+    caller = await _add_user(owner_url, org, status="pending")
+    before = await _read_user(owner_url, caller)
+    client = make_client(org, caller)
+
+    resp = _delete(client, caller)
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert resp.json()["code"] == "self_action_forbidden", resp.text
+    assert await _read_user(owner_url, caller) == before
+
+
+async def test_delete_users_rejects_without_permission_unknown_cross_org_and_non_uuid_ids(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: sin permiso, id inexistente, de otra org o no UUID.
+
+    403; then 404 and 404 with the SAME body (no cross-tenant existence
+    oracle); then 422 at the edge. Nothing is written in any case.
+    """
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    member = await _add_user(owner_url, org)
+    pending = await _add_user(owner_url, org, status="pending")
+    foreign_org = await _new_org(owner_url)
+    foreign_pending = await _add_user(owner_url, foreign_org, status="pending")
+
+    without_key = make_client(org, member, AccessProfile(is_admin=False))
+    forbidden = _delete(without_key, pending)
+    assert forbidden.status_code == 403, f"{forbidden.status_code}: {forbidden.text}"
+
+    client = make_client(org, admin)
+    unknown = _delete(client, str(uuid.uuid4()))
+    foreign = _delete(client, foreign_pending)
+    malformed = client.delete("/users/not-a-uuid", headers=_BEARER)
+
+    assert unknown.status_code == 404, f"unknown: {unknown.status_code}: {unknown.text}"
+    assert foreign.status_code == 404, f"foreign: {foreign.status_code}: {foreign.text}"
+    assert {k: v for k, v in foreign.json().items() if k != "instance"} == {
+        k: v for k, v in unknown.json().items() if k != "instance"
+    }, "no existence oracle across organizations"
+    assert "code" not in foreign.json(), "a 404 carries no code"
+    assert malformed.status_code == 422, f"malformed: {malformed.status_code}: {malformed.text}"
+    assert await _read_user(owner_url, pending) is not None
+    assert await _read_user(owner_url, foreign_pending) is not None
+
+
+async def test_delete_users_referenced_by_a_foreign_key_returns_409_not_500(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: una FK que referencia la fila es 409, no 500.
+
+    A ``pending`` never logged in, so nothing of its own references it; the
+    row is planted by hand through ``conversations.shared_by_user_id``, whose
+    foreign key declares no ``ON DELETE``. The delete MUST neither cascade nor
+    crash.
+    """
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(owner_url, org, status="pending")
+    await _owner_exec(
+        owner_url,
+        [
+            (
+                "INSERT INTO conversations (id, org_id, owner_user_id, title, shared_by_user_id) "
+                "VALUES (:id, :o, :owner, 'compartida', :by)",
+                {"id": str(uuid.uuid4()), "o": org.org_id, "owner": admin, "by": pending},
+            )
+        ],
+    )
+    client = make_client(org, admin)
+
+    resp = _delete(client, pending)
+
+    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    assert resp.json()["code"] == "user_referenced", resp.text
+    assert await _read_user(owner_url, pending) is not None, "the row MUST survive"
+
+
+# ---------------------------------------------------------------------------
+# Concurrency: two real mobeats_app connections
+# ---------------------------------------------------------------------------
+
+
+def _claims_for(org: _Org, sub: str) -> Claims:
+    return Claims(
+        sub=sub, org_id=org.org_id, project_ids=(), roles={}, jti="jti-race", exp=9_999_999_999
+    )
+
+
+async def _assert_is_the_app_role_under_rls(conn: AsyncConnection) -> None:
+    row = (
+        await conn.execute(
+            sa.text(
+                "SELECT current_user AS who, r.rolsuper, r.rolbypassrls "
+                "FROM pg_roles r WHERE r.rolname = current_user"
+            )
+        )
+    ).one()
+    assert row.who == _APP_USER, f"the concurrency test MUST run as {_APP_USER}, got {row.who}"
+    assert row.rolsuper is False and row.rolbypassrls is False
+
+
+def _activity_observer(owner_url: str) -> AsyncEngine:
+    """``AUTOCOMMIT``: each poll reads ``pg_stat_activity`` as it is NOW (see
+    ``test_users_admin_role.py`` for the frozen-snapshot failure this avoids)."""
+    return create_async_engine(owner_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT")
+
+
+async def _wait_until_another_app_backend_waits_on_a_lock(
+    owner_url: str, *, not_pid: int, timeout_s: float = 15.0
+) -> str | None:
+    """``None`` once some ``mobeats_app`` backend other than ``not_pid`` waits on a
+    lock; on timeout, a snapshot of the other backends (the caller fails with it)."""
+    engine = _activity_observer(owner_url)
+    try:
+        async with engine.connect() as conn:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                waiting = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE usename = :app AND pid <> :pid AND wait_event_type = 'Lock'"
+                        ),
+                        {"app": _APP_USER, "pid": not_pid},
+                    )
+                ).scalar_one()
+                if int(waiting) > 0:
+                    return None
+                await asyncio.sleep(0.05)
+            others = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT pid, state, wait_event_type, wait_event, left(query, 80) "
+                        "FROM pg_stat_activity WHERE usename = :app AND pid <> :pid"
+                    ),
+                    {"app": _APP_USER, "pid": not_pid},
+                )
+            ).all()
+            return f"other {_APP_USER} backends after {timeout_s}s: {[tuple(r) for r in others]}"
+    finally:
+        await engine.dispose()
+
+
+async def _open_app_connection(engine: AsyncEngine) -> tuple[AsyncConnection, int]:
+    conn = await engine.connect()
+    await _assert_is_the_app_role_under_rls(conn)
+    pid = int((await conn.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one())
+    await conn.commit()
+    return conn, pid
+
+
+async def test_delete_users_racing_the_first_login_never_deletes_an_active_user(
+    owner_url: str,
+    app_url: str,
+    make_client: _ClientFactory,
+    identity_adapter: PostgresIdentityAdapter,
+) -> None:
+    """spec api-endpoints §Scenario: la activación que gana la carrera impide el borrado.
+
+    ORDER 1 — the first login holds the row: T1 runs the REAL activation
+    (``_activate_pending``) and stays open; the ``DELETE`` (real route) is sent
+    and the test waits until Postgres reports it waiting on a lock; T1 commits.
+    The delete MUST re-read an ``active`` row and answer 409.
+
+    ORDER 2 — the delete holds the row: T1 runs ``delete_pending_user`` and
+    stays open; the REAL login (``resolve``) is started and waits on the
+    activation's ``UPDATE``; T1 commits. The activation affects zero rows, the
+    re-read finds nothing, and the login is a 401.
+    """
+    from mobeats_kb.api.routers.users import delete_pending_user
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    client = make_client(org, admin)
+
+    # ORDER 1 — activation first.
+    first_login = await _add_user(owner_url, org, status="pending")
+    engine_1 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    try:
+        conn_1, pid_1 = await _open_app_connection(engine_1)
+        try:
+            trans_1 = await conn_1.begin()
+            await set_tenant_guc(conn_1, _claims_for(org, first_login))
+            activated = await identity_adapter._activate_pending(  # noqa: SLF001
+                conn_1, first_login, "sub-race-winner"
+            )
+            assert activated == "active"
+
+            delete = asyncio.create_task(asyncio.to_thread(_delete, client, first_login))
+            never_waited = await _wait_until_another_app_backend_waits_on_a_lock(
+                owner_url, not_pid=pid_1
+            )
+            if never_waited is not None:
+                await trans_1.rollback()
+                late = await asyncio.wait_for(delete, timeout=15)
+                raise AssertionError(
+                    f"the DELETE never waited on the row lock; it answered "
+                    f"{late.status_code}: {late.text}; {never_waited}"
+                )
+            await trans_1.commit()
+            resp = await asyncio.wait_for(delete, timeout=15)
+        finally:
+            await conn_1.close()
+    finally:
+        await engine_1.dispose()
+
+    assert resp.status_code == 409, f"order 1: {resp.status_code}: {resp.text}"
+    assert resp.json()["code"] == "user_not_pending", resp.text
+    winner = await _read_user(owner_url, first_login)
+    assert winner is not None and winner.status == "active", winner
+
+    # ORDER 2 — delete first.
+    doomed_email = f"doomed.{uuid.uuid4().hex[:8]}@ciclo.test"
+    doomed = await _add_user(owner_url, org, status="pending", email=doomed_email)
+    engine_1 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    try:
+        conn_1, pid_1 = await _open_app_connection(engine_1)
+        try:
+            trans_1 = await conn_1.begin()
+            await set_tenant_guc(conn_1, _claims_for(org, admin))
+            await delete_pending_user(conn_1, target_id=doomed, actor_id=admin)
+
+            async def _login() -> str:
+                try:
+                    await identity_adapter.resolve(
+                        email=doomed_email, sub="sub-race-loser", iat=_FRESH_IAT
+                    )
+                except IdentityResolutionError:
+                    return "401"
+                return "200"
+
+            login = asyncio.create_task(_login())
+            never_waited = await _wait_until_another_app_backend_waits_on_a_lock(
+                owner_url, not_pid=pid_1
+            )
+            if never_waited is not None:
+                await trans_1.rollback()
+                raise AssertionError(
+                    f"the login never waited on the row lock: "
+                    f"{await asyncio.wait_for(login, timeout=15)}; {never_waited}"
+                )
+            await trans_1.commit()
+            outcome = await asyncio.wait_for(login, timeout=15)
+        finally:
+            await conn_1.close()
+    finally:
+        await engine_1.dispose()
+
+    assert outcome == "401", f"order 2: the login MUST be refused, got {outcome}"
+    assert await _read_user(owner_url, doomed) is None, "the delete won: no row"
