@@ -353,6 +353,19 @@ el piso). Suite completa una vez en gates.
 N/A — sin shell, subprocesos, automatización de VCS/PR ni clasificación de ejecutables. Las rutas HTTP
 nuevas se cubren con el inventario destructivo, RBAC y 4R.
 
+## Riesgos aceptados
+
+- **Borrar y volver a crear un `pending` reinicia el cupo de reenvíos (review 4R, RISK-002; aceptado
+  por el usuario el 2026-10-23).** El límite de 5 envíos por 24 h vive en la fila (D4): `DELETE
+  /users/{id}` la borra y un `POST /users` con el mismo email crea otra con la lista vacía, así que
+  esa dirección puede recibir más de 5 invitaciones en 24 h. Se acepta sin código porque: (1) las
+  dos rutas exigen `crear_editar_desactivar_usuarios`, o sea, un Admin; (2) queda auditado por id: el
+  borrado en `user_lifecycle_changed` (`action=deleted`) y cada envío —también el del alta— en
+  `invitation_sent` (`via=post_users` o `resend`), con `actor_id` y `target_id`, así que el abuso
+  es atribuible (el alta en sí no tiene línea propia, pero sin envío no hay abuso que atribuir); (3) mitigarlo exigiría un historial de envíos **por dirección** que sobreviva al
+  borrado de la fila, y eso es guardar emails fuera de `users`, justo lo que D4 y la regla de logs
+  sin emails evitan.
+
 ## Migración / Rollout
 
 Se embarca inerte. Rollback: flag `false` → `NullInvitationMailer`; variables SES vacías → `terraform
