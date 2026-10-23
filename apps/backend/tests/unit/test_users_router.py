@@ -1243,6 +1243,58 @@ def test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type() -> N
 
 
 # ---------------------------------------------------------------------------
+# PUT /users/{user_id}/deactivation — the body is strict (usuarios-invitacion-y-borrado D5)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"deactivated": "true"}, id="string-not-bool"),
+        pytest.param({"deactivated": 1}, id="int-not-bool"),
+        pytest.param({}, id="missing"),
+        pytest.param({"deactivated": True, "status": "active"}, id="extra-field"),
+    ],
+)
+def test_deactivation_body_rejects_non_bool_missing_and_extra_fields(body: dict[str, Any]) -> None:
+    """spec api-endpoints §put-users-deactivation-desactiva-y-reactiva, Scenario: el
+    cuerpo es estricto.
+
+    ``StrictBool``: a plain ``bool`` coerces ``"true"`` and ``1``, so a client
+    sending the wrong JSON type would cut somebody's access by accident. No
+    default: ``{}`` MUST NOT mean either state. ``extra="forbid"``: a ``status``
+    sent along is a 422, never a field silently dropped. The sessionmaker fails
+    if opened, so "no write" is checked, not assumed.
+
+    Control first: a VALID body on the same route reaches the database, so the
+    422 below cannot come from a route that does not exist.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+        client = TestClient(app, raise_server_exceptions=False)
+
+        control = client.put(
+            f"/users/{_USER_A_ID}/deactivation", json={"deactivated": True}, headers=_BEARER
+        )
+        assert control.status_code == 500, (
+            f"control: a valid body MUST reach the (failing) session, got "
+            f"{control.status_code}: {control.text}"
+        )
+        must_not_open.reset_mock()
+
+        resp = client.put(f"/users/{_USER_A_ID}/deactivation", json=body, headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        must_not_open.assert_not_called()
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
 # GET /users/directory — recipient picker, authenticated only (R10)
 # ---------------------------------------------------------------------------
 

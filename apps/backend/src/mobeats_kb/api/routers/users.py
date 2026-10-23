@@ -5,6 +5,7 @@
     PATCH  /users/{user_id}        — assign/clear the subject of an existing row (require_org)
     PUT    /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
     DELETE /users/{user_id}        — delete a PENDING user only (require_org)
+    PUT    /users/{user_id}/deactivation — deactivate / reactivate (require_org)
     GET    /users/directory        — recipient picker (authenticated only, R10)
 
 ``PUT /users/{user_id}/admin`` NO USA ``require_org``, Y TAMPOCO ES UN DESCUIDO
@@ -84,6 +85,7 @@ from mobeats_kb.api.schemas.users import (
     AssignUserSubjectRequest,
     CreateUserRequest,
     CreateUserResponse,
+    DeactivationRequest,
     ListUsersDirectoryResponse,
     ListUsersResponse,
     SetAdminRoleRequest,
@@ -395,15 +397,20 @@ _FOREIGN_KEY_VIOLATION = "23503"
 class LifecycleOutcome:
     """What a lifecycle core returns: the statuses for the audit line, and the row.
 
-    ``after_status`` is ``"absent"`` after a delete. ``row`` is the listing shape
-    the deactivation answers with; a delete answers 204 and carries none.
+    ``after_status`` is ``"absent"`` after a delete, which answers 204.
     """
 
     target_id: str
     before_status: str
     after_status: str
     changed: bool
-    row: UserManagementItem | None = None
+
+
+@dataclass(frozen=True)
+class DeactivationOutcome(LifecycleOutcome):
+    """A ``LifecycleOutcome`` plus the row, in the listing shape the route answers."""
+
+    row: UserManagementItem
 
 
 def _forbid_self_action(*, target_id: str, actor_id: str) -> None:
@@ -454,6 +461,91 @@ async def delete_pending_user(
         raise UserManagementError(UserManagementErrorCode.USER_NOT_PENDING)
     return LifecycleOutcome(
         target_id=target_id, before_status="pending", after_status="absent", changed=True
+    )
+
+
+# ---------------------------------------------------------------------------
+# PUT /users/{user_id}/deactivation — desactivar y reactivar (D2/D5)
+# ---------------------------------------------------------------------------
+#
+# DESACTIVAR sube el piso con `revocation_floor()` (reloj de la app, segundo
+# siguiente) y NUNCA con `now()` de la base: el `iat` lo pone el proceso, y el
+# piso de `PUT /users/{id}/admin` es el mismo (design C1). `status = 'inactive'`
+# ya corta el proximo request por si solo; el piso es lo que mantiene muerto un
+# token viejo DESPUES de reactivar.
+_DEACTIVATE_USER_SQL = text(
+    "UPDATE users SET status = 'inactive', tokens_valid_from = :floor WHERE id = :id "
+    "RETURNING status"
+)
+# REACTIVAR vuelve a `pending` a quien nunca inicio sesion: `active` sin
+# `idp_subject` viola `users_active_requires_idp_subject` (un 500), y ademas es
+# la verdad -- nunca entro. Su primer login lo activa por el camino de siempre.
+# `tokens_valid_from` NO se nombra: el piso nunca baja.
+_REACTIVATE_USER_SQL = text(
+    "UPDATE users SET status = CASE WHEN idp_subject IS NULL THEN 'pending' ELSE 'active' END "
+    "WHERE id = :id RETURNING status"
+)
+
+
+async def apply_deactivation_change(
+    conn: AsyncConnection, *, target_id: str, actor_id: str, deactivate: bool
+) -> DeactivationOutcome:
+    """El nucleo transaccional de desactivar/reactivar. NO hace commit.
+
+    ORDEN DE LOCKS: el conjunto de Admins activos PRIMERO y el objetivo DESPUES,
+    el mismo orden que ``apply_admin_role_change``. Con el orden inverso, una
+    desactivacion y un cambio de rol sobre el mismo usuario se bloquean en
+    cruz (deadlock): uno tendria el objetivo esperando el conjunto, el otro el
+    conjunto esperando el objetivo.
+
+    Orden de verificaciones: self (422) -> existe (404) -> no-op (200 sin
+    escritura, sin piso, sin auditoria) -> ultimo Admin activo (409). La guarda
+    solo aplica a desactivar a un Admin ``active``: un ``pending`` no cuenta
+    como Admin activo (igual que en el cambio de rol).
+    """
+    _forbid_self_action(target_id=target_id, actor_id=actor_id)
+    active_admin_ids = [str(row.id) for row in (await conn.execute(_LOCK_ACTIVE_ADMINS_SQL)).all()]
+    target = (await conn.execute(_SELECT_USER_FOR_UPDATE_SQL, {"id": target_id})).first()
+    if target is None:
+        raise HTTPException(404, detail="No such user.")
+
+    current = UserManagementItem(
+        id=str(target.id),
+        email=str(target.email),
+        display_name=str(target.display_name),
+        status=str(target.status),
+        subject=_subject_of(target),
+    )
+    before_status = current.status
+    if (before_status == "inactive") == deactivate:
+        # Ya en el estado pedido: ni escritura, ni piso, ni log.
+        return DeactivationOutcome(
+            target_id=current.id,
+            before_status=before_status,
+            after_status=before_status,
+            changed=False,
+            row=current,
+        )
+
+    if deactivate:
+        if bool(target.is_admin) and before_status == "active":
+            others = [admin_id for admin_id in active_admin_ids if admin_id != current.id]
+            if not others:
+                raise UserManagementError(UserManagementErrorCode.LAST_ACTIVE_ADMIN)
+        after_status = (
+            await conn.execute(
+                _DEACTIVATE_USER_SQL, {"id": current.id, "floor": revocation_floor()}
+            )
+        ).scalar_one()
+    else:
+        after_status = (await conn.execute(_REACTIVATE_USER_SQL, {"id": current.id})).scalar_one()
+
+    return DeactivationOutcome(
+        target_id=current.id,
+        before_status=before_status,
+        after_status=str(after_status),
+        changed=True,
+        row=current.model_copy(update={"status": str(after_status)}),
     )
 
 
@@ -1026,6 +1118,46 @@ async def delete_user(
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         await delete_pending_user(conn, target_id=str(user_id), actor_id=claims.sub)
     return Response(status_code=204)
+
+
+@router.put(
+    "/users/{user_id}/deactivation",
+    response_model=UserManagementItem,
+    summary="Deactivate a user (cutting its sessions) or reactivate it",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        409: {
+            "model": UserManagementProblem,
+            "description": "Deactivating would leave no active Admin (last_active_admin)",
+        },
+        422: {
+            "model": UserManagementProblem,
+            "description": "The target is the caller (self_action_forbidden), an invalid body, "
+            "or a user_id that is not a UUID",
+        },
+    },
+)
+async def set_user_deactivation(
+    user_id: uuid.UUID,
+    body: DeactivationRequest,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> UserManagementItem:
+    """spec api-endpoints §put-users-deactivation-desactiva-y-reactiva.
+
+    Una ruta propia y no ``PATCH /users/{id}`` con ``status``: el ``PATCH``
+    garantiza por construccion que no nombra ``status`` (design D5). Responde la
+    fila con la MISMA forma que ``GET /users``. Pedir el estado actual es un
+    no-op idempotente: 200 sin escritura.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        outcome = await apply_deactivation_change(
+            conn, target_id=str(user_id), actor_id=claims.sub, deactivate=body.deactivated
+        )
+    return outcome.row
 
 
 @router.get(

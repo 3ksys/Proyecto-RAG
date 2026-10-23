@@ -27,6 +27,7 @@ counts another test's Admins.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -682,3 +683,404 @@ async def test_delete_users_racing_the_first_login_never_deletes_an_active_user(
 
     assert outcome == "401", f"order 2: the login MUST be refused, got {outcome}"
     assert await _read_user(owner_url, doomed) is None, "the delete won: no row"
+
+
+# ---------------------------------------------------------------------------
+# Audit capture: the REAL root logger, never caplog (molde test_users_admin_role.py)
+# ---------------------------------------------------------------------------
+
+_AUDIT_MARKER = "user_lifecycle_changed:"
+
+
+def _audit_fields(line: str) -> dict[str, str]:
+    payload = line.split(_AUDIT_MARKER, 1)[1]
+    return dict(pair.split("=", 1) for pair in payload.split())
+
+
+class _Audit:
+    """Real logging, configured INSIDE the test body by ``start()``.
+
+    ``configure_logging`` binds its handler to the ``sys.stdout`` of the moment,
+    and pytest swaps a different capture stream in for the call phase than the
+    one active during fixture setup: configured in a fixture, every line would
+    go to a stream ``capsys`` no longer reads, and the negative tests would pass
+    for the wrong reason. ``caplog`` is not used because it installs its own
+    handler at level 0, so a ``.info`` -> ``.debug`` mutant would survive.
+    """
+
+    def __init__(self, capsys: pytest.CaptureFixture[str]) -> None:
+        self._capsys = capsys
+
+    def start(self) -> None:
+        from mobeats_kb.api.logging_config import (
+            _reset_log_configured_for_tests,
+            configure_logging,
+        )
+
+        root = logging.getLogger()
+        root.handlers.clear()
+        root.setLevel(logging.WARNING)
+        _reset_log_configured_for_tests()
+        configure_logging("INFO")
+        # Positive control: the capture path MUST work, or an empty result
+        # would prove nothing about the code.
+        logging.getLogger("mobeats_kb.audit").info("audit-capture-control")
+        assert "audit-capture-control" in self._capsys.readouterr().out, (
+            "the audit capture is blind: configure_logging's handler does not reach capsys"
+        )
+
+    def lines(self) -> list[str]:
+        return [
+            line for line in self._capsys.readouterr().out.splitlines() if _AUDIT_MARKER in line
+        ]
+
+
+@pytest.fixture
+def audit(capsys: pytest.CaptureFixture[str]) -> Iterator[_Audit]:
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        yield _Audit(capsys)
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+# ---------------------------------------------------------------------------
+# PUT /users/{user_id}/deactivation — deactivate and reactivate
+# ---------------------------------------------------------------------------
+
+#: The app's clock, frozen with a fraction (design N1 of asignar-rol-administrador). 2027-01-15.
+_FROZEN_APP_CLOCK = 1_800_000_000.4
+_LISTING_KEYS = {"id", "email", "display_name", "status", "subject"}
+
+
+def _set_deactivated(client: TestClient, user_id: str, *, deactivated: bool) -> Any:
+    return client.put(
+        f"/users/{user_id}/deactivation", json={"deactivated": deactivated}, headers=_BEARER
+    )
+
+
+async def _token_passes(adapter: PostgresIdentityAdapter, user_id: str, iat: int) -> bool:
+    """True if a session token of ``user_id`` with this ``iat`` survives resolution.
+
+    ``IdentityResolutionError`` is what ``get_current_claims`` maps to 401.
+    """
+    try:
+        await adapter.resolve_by_user_id(user_id=user_id, iat=iat)
+    except IdentityResolutionError:
+        return False
+    return True
+
+
+async def test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next(
+    owner_url: str,
+    make_client: _ClientFactory,
+    identity_adapter: PostgresIdentityAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """spec api-endpoints §Scenario: desactivar un active corta su sesión.
+
+    With the APP clock frozen at ``X.4`` the floor MUST be exactly ``X+1``: the
+    shared ``revocation_floor()``, never Postgres' ``now()`` (design C1) — frozen
+    in 2027, a floor taken from the database clock would land in the present.
+    """
+    from datetime import UTC, datetime
+
+    from mobeats_kb.application.services import admin_role_audit
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    member = await _add_user(owner_url, org)
+    old_iat = int(time.time()) - 60
+    assert await _token_passes(identity_adapter, member, old_iat), "control: passes today"
+    monkeypatch.setattr(admin_role_audit, "_app_clock", lambda: _FROZEN_APP_CLOCK)
+    client = make_client(org, admin)
+
+    resp = _set_deactivated(client, member, deactivated=True)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+    assert set(body) == _LISTING_KEYS
+    assert body["id"] == member and body["status"] == "inactive", body
+    row = await _read_user(owner_url, member)
+    assert row is not None and row.status == "inactive"
+    assert row.tokens_valid_from == datetime.fromtimestamp(1_800_000_001, tz=UTC), (
+        row.tokens_valid_from
+    )
+    assert not await _token_passes(identity_adapter, member, old_iat), "the next request is 401"
+    assert not await _token_passes(identity_adapter, member, _FRESH_IAT), (
+        "and it is the status that refuses it, whatever the iat"
+    )
+
+
+async def test_deactivation_of_a_pending_user_leaves_it_inactive(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: desactivar un pending lo deja inactive."""
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(owner_url, org, status="pending")
+    client = make_client(org, admin)
+
+    resp = _set_deactivated(client, pending, deactivated=True)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert resp.json()["status"] == "inactive"
+    row = await _read_user(owner_url, pending)
+    assert row is not None and row.status == "inactive" and row.idp_subject is None, row
+
+
+async def test_reactivation_returns_pending_without_idp_subject_and_active_with_it(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: reactivar devuelve a pending a quien nunca entró y
+    a active a quien sí.
+
+    ``active`` without ``idp_subject`` violates
+    ``users_active_requires_idp_subject`` — so "always active" is not merely
+    wrong, it is a 500. The floor never goes down.
+    """
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    never_logged = await _add_user(owner_url, org, status="inactive", idp_subject=False)
+    logged = await _add_user(owner_url, org, status="inactive", idp_subject=True)
+    before = {uid: await _read_user(owner_url, uid) for uid in (never_logged, logged)}
+    client = make_client(org, admin)
+
+    first = _set_deactivated(client, never_logged, deactivated=False)
+    second = _set_deactivated(client, logged, deactivated=False)
+
+    assert first.status_code == 200, f"never logged: {first.status_code}: {first.text}"
+    assert second.status_code == 200, f"logged: {second.status_code}: {second.text}"
+    assert first.json()["status"] == "pending"
+    assert second.json()["status"] == "active"
+    for uid, expected in ((never_logged, "pending"), (logged, "active")):
+        row = await _read_user(owner_url, uid)
+        prior = before[uid]
+        assert row is not None and prior is not None
+        assert row.status == expected, row
+        assert row.tokens_valid_from == prior.tokens_valid_from, "the floor MUST NOT move"
+
+
+async def test_deactivation_to_the_current_state_is_a_noop_without_floor_or_audit(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """spec api-endpoints §Scenario: pedir el estado actual es un no-op.
+
+    Three no-ops: deactivating an ``inactive``, reactivating an ``active`` and
+    reactivating a ``pending``. Each answers 200 with the current row, writes
+    nothing (the floor stays put) and emits no audit line.
+    """
+    audit.start()
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    inactive = await _add_user(owner_url, org, status="inactive")
+    active = await _add_user(owner_url, org)
+    pending = await _add_user(owner_url, org, status="pending")
+    before = {uid: await _read_user(owner_url, uid) for uid in (inactive, active, pending)}
+    client = make_client(org, admin)
+
+    answers = {
+        inactive: _set_deactivated(client, inactive, deactivated=True),
+        active: _set_deactivated(client, active, deactivated=False),
+        pending: _set_deactivated(client, pending, deactivated=False),
+    }
+
+    for uid, resp in answers.items():
+        prior = before[uid]
+        assert prior is not None
+        assert resp.status_code == 200, f"{uid}: {resp.status_code}: {resp.text}"
+        assert resp.json()["status"] == prior.status, resp.text
+        assert await _read_user(owner_url, uid) == prior, "a no-op MUST NOT write"
+    assert audit.lines() == [], "a no-op MUST NOT emit the audit line"
+
+
+async def test_deactivation_on_self_returns_422(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: nadie se desactiva a sí mismo.
+
+    The caller is NOT the last active Admin (another one exists), so the last-
+    Admin guard cannot be what answers: only the self check does.
+    """
+    org = await _new_org(owner_url)
+    caller = await _add_user(owner_url, org, is_admin=True)
+    await _add_user(owner_url, org, is_admin=True)
+    before = await _read_user(owner_url, caller)
+    client = make_client(org, caller)
+
+    resp = _set_deactivated(client, caller, deactivated=True)
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert resp.json()["code"] == "self_action_forbidden", resp.text
+    assert await _read_user(owner_url, caller) == before
+
+
+async def test_deactivation_without_permission_returns_403(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: sin permiso, 403."""
+    org = await _new_org(owner_url)
+    member = await _add_user(owner_url, org)
+    target = await _add_user(owner_url, org)
+    before = await _read_user(owner_url, target)
+    client = make_client(org, member, AccessProfile(is_admin=False))
+
+    resp = _set_deactivated(client, target, deactivated=True)
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert await _read_user(owner_url, target) == before
+
+
+async def _count_active_admins(owner_url: str, org: _Org) -> int:
+    value = await _owner_scalar(
+        owner_url,
+        "SELECT count(*) FROM users WHERE org_id = :o AND is_admin AND status = 'active'",
+        {"o": org.org_id},
+    )
+    return int(value)
+
+
+async def test_concurrent_deactivation_of_the_two_last_admins_leaves_one_active(
+    owner_url: str, app_url: str
+) -> None:
+    """spec api-endpoints §Scenario: no se desactiva al último Admin activo, ni en carrera.
+
+    The actor is a Member — neither of the two Admins — so the self check can
+    never be what refuses one of them: only the guard can. T1 deactivates A and
+    stays OPEN; T2 deactivates B and is observed waiting on a lock; T1 commits.
+    Under READ COMMITTED, T2's ``FOR UPDATE`` re-reads the Admin set without A
+    and counts no other active Admin: 409.
+    """
+    from mobeats_kb.api.routers.users import apply_deactivation_change
+    from mobeats_kb.application.services.user_management_errors import UserManagementError
+
+    org = await _new_org(owner_url)
+    admin_a = await _add_user(owner_url, org, is_admin=True)
+    admin_b = await _add_user(owner_url, org, is_admin=True)
+    actor = await _add_user(owner_url, org)
+
+    engine_1 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    engine_2 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    outcomes: list[str] = []
+    try:
+        conn_1, pid_1 = await _open_app_connection(engine_1)
+        conn_2, _pid_2 = await _open_app_connection(engine_2)
+        try:
+
+            async def _second() -> str:
+                async with conn_2.begin():
+                    await set_tenant_guc(conn_2, _claims_for(org, actor))
+                    try:
+                        await apply_deactivation_change(
+                            conn_2, target_id=admin_b, actor_id=actor, deactivate=True
+                        )
+                    except UserManagementError as exc:
+                        return exc.code.value
+                    return "200"
+
+            trans_1 = await conn_1.begin()
+            await set_tenant_guc(conn_1, _claims_for(org, actor))
+            first = await apply_deactivation_change(
+                conn_1, target_id=admin_a, actor_id=actor, deactivate=True
+            )
+            assert first.changed is True
+            outcomes.append("200")
+
+            second = asyncio.create_task(_second())
+            never_waited = await _wait_until_another_app_backend_waits_on_a_lock(
+                owner_url, not_pid=pid_1
+            )
+            if never_waited is not None:
+                await trans_1.rollback()
+                raise AssertionError(
+                    f"T2 never waited on a lock: {await asyncio.wait_for(second, 15)}; "
+                    f"{never_waited}"
+                )
+            await trans_1.commit()
+            outcomes.append(await asyncio.wait_for(second, timeout=15))
+        finally:
+            await conn_1.close()
+            await conn_2.close()
+    finally:
+        await engine_1.dispose()
+        await engine_2.dispose()
+
+    assert sorted(outcomes) == ["200", "last_active_admin"], outcomes
+    assert await _count_active_admins(owner_url, org) == 1
+
+
+async def test_deactivation_and_admin_role_change_take_locks_in_the_same_order(
+    owner_url: str, app_url: str
+) -> None:
+    """spec api-endpoints §Scenario: desactivar y cambiar el rol en paralelo no producen
+    deadlock.
+
+    T1 is ``PUT /users/{id}/admin`` caught between its two locks: it holds the
+    active-Admin set (the first statement of ``apply_admin_role_change``) and
+    has not yet locked the target. T2 deactivates that same target and is
+    observed waiting. Then T1 runs the real ``apply_admin_role_change``, which
+    locks the target, and commits.
+
+    Same order (Admins, then target): T2 is queued on the Admin set and never
+    holds the target, so T1 gets it and both finish. Reversed order in T2
+    (target first): T2 holds the target and waits on the Admin set while T1
+    waits on the target — Postgres aborts one with a deadlock error.
+    """
+    from mobeats_kb.api.routers.users import (
+        _LOCK_ACTIVE_ADMINS_SQL,
+        apply_admin_role_change,
+        apply_deactivation_change,
+    )
+
+    org = await _new_org(owner_url)
+    actor = await _add_user(owner_url, org, is_admin=True)
+    await _add_user(owner_url, org, is_admin=True)
+    target = await _add_user(owner_url, org)
+
+    engine_1 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    engine_2 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    try:
+        conn_1, pid_1 = await _open_app_connection(engine_1)
+        conn_2, _pid_2 = await _open_app_connection(engine_2)
+        try:
+
+            async def _deactivate() -> str:
+                async with conn_2.begin():
+                    await set_tenant_guc(conn_2, _claims_for(org, actor))
+                    outcome = await apply_deactivation_change(
+                        conn_2, target_id=target, actor_id=actor, deactivate=True
+                    )
+                    return outcome.after_status
+
+            trans_1 = await conn_1.begin()
+            await set_tenant_guc(conn_1, _claims_for(org, actor))
+            await conn_1.execute(_LOCK_ACTIVE_ADMINS_SQL)
+
+            second = asyncio.create_task(_deactivate())
+            never_waited = await _wait_until_another_app_backend_waits_on_a_lock(
+                owner_url, not_pid=pid_1
+            )
+            if never_waited is not None:
+                await trans_1.rollback()
+                raise AssertionError(f"T2 never waited on a lock; {never_waited}")
+            # No deadlock_timeout games: Postgres detects a cycle in ~1 s and
+            # raises in ONE of the two sessions; the bounded wait keeps a
+            # regression from hanging the suite.
+            promoted = await asyncio.wait_for(
+                apply_admin_role_change(conn_1, target_id=target, make_admin=True), timeout=15
+            )
+            assert promoted.changed is True
+            await trans_1.commit()
+            after_status = await asyncio.wait_for(second, timeout=15)
+        finally:
+            await conn_1.close()
+            await conn_2.close()
+    finally:
+        await engine_1.dispose()
+        await engine_2.dispose()
+
+    assert after_status == "inactive", after_status
+    row = await _read_user(owner_url, target)
+    assert row is not None and row.is_admin is True and row.status == "inactive", row

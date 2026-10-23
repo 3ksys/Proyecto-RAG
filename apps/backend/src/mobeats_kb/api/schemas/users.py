@@ -314,6 +314,24 @@ class SetAdminRoleRequest(BaseModel):
     is_admin: StrictBool
 
 
+class DeactivationRequest(BaseModel):
+    """Body for ``PUT /users/{user_id}/deactivation`` (usuarios-invitacion-y-borrado D5).
+
+    Same mould as ``SetAdminRoleRequest``, and for the same three reasons:
+
+    - REQUIRED, no default: with a default, ``{}`` would silently pick a state
+      — for this route, cutting somebody's access or giving it back.
+    - ``StrictBool``: plain ``bool`` coerces ``"true"`` and ``1``.
+    - ``extra="forbid"``: a ``status`` sent along is a 422, never dropped while
+      the client believes it chose the resulting state. The resulting state is
+      NOT the client's to choose: a never-logged-in user returns to ``pending``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    deactivated: StrictBool
+
+
 class UserManagementProblem(ProblemDetail):
     """The problem body of a ``UserManagementError`` (usuarios-invitacion-y-borrado D3).
 
