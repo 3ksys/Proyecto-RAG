@@ -17,6 +17,7 @@ Este directorio contiene las guías de setup del entorno de desarrollo y CI.
 | `opensearch-index-mapping-drift-runbook.md` | Detectar y reparar un índice BM25 cuyo mapping quedó viejo (la mitad léxica del RAG deja de aportar sin fallar) |
 | `unclassified-collections-runbook.md` | Detectar y clasificar las colecciones que quedaron sin `sensitivity` tras el eje de acceso MVP1 (su corpus es invisible para todos, sin ningún error) |
 | `consulta-multi-area-coleccion-deploy-runbook.md` | Deploy de la migración `a6b7c8d9e0f1` (alcance por selección): medir el backfill antes, ventana avisada, **fix forward** y nunca volver a la imagen anterior, límites del downgrade |
+| `invitaciones-ses-runbook.md` | Encender el envío de invitaciones por SES en dev (checklist SES, variables `ses_*` de Terraform antes del flag del chart, verificación con un envío real, rollback = flag apagado) |
 | `reset-dev-runbook.md` | Vaciar y resembrar `dev` de punta a punta (dos jobs manuales del pipeline; el vaciado es irreversible y pide confirmación tipeada) |
 
 ## Referencias
