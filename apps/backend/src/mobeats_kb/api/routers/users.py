@@ -100,6 +100,7 @@ from mobeats_kb.application.services.admin_role_audit import (
     revocation_floor,
 )
 from mobeats_kb.application.services.email_domain import allowed_email_domain, sorted_domains
+from mobeats_kb.application.services.user_lifecycle_audit import log_user_lifecycle_change
 from mobeats_kb.application.services.user_management_errors import (
     UserManagementError,
     UserManagementErrorCode,
@@ -1116,7 +1117,16 @@ async def delete_user(
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
-        await delete_pending_user(conn, target_id=str(user_id), actor_id=claims.sub)
+        outcome = await delete_pending_user(conn, target_id=str(user_id), actor_id=claims.sub)
+    # Ya fuera de `session.begin()`: la transaccion confirmo.
+    log_user_lifecycle_change(
+        org_id=claims.org_id,
+        actor_id=claims.sub,
+        target_id=outcome.target_id,
+        action="deleted",
+        before_status=outcome.before_status,
+        after_status=outcome.after_status,
+    )
     return Response(status_code=204)
 
 
@@ -1156,6 +1166,16 @@ async def set_user_deactivation(
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         outcome = await apply_deactivation_change(
             conn, target_id=str(user_id), actor_id=claims.sub, deactivate=body.deactivated
+        )
+    if outcome.changed:
+        # Ya fuera de `session.begin()`: la transaccion confirmo. Un no-op no se audita.
+        log_user_lifecycle_change(
+            org_id=claims.org_id,
+            actor_id=claims.sub,
+            target_id=outcome.target_id,
+            action="deactivated" if body.deactivated else "reactivated",
+            before_status=outcome.before_status,
+            after_status=outcome.after_status,
         )
     return outcome.row
 

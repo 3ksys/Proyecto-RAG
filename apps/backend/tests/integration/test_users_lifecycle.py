@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -697,6 +698,42 @@ def _audit_fields(line: str) -> dict[str, str]:
     return dict(pair.split("=", 1) for pair in payload.split())
 
 
+async def _committed_status(owner_url: str, user_id: str) -> str:
+    """The status ANOTHER connection sees right now; ``absent`` if there is no row."""
+    value = await _owner_scalar(
+        owner_url, "SELECT status FROM users WHERE id = :id", {"id": user_id}
+    )
+    return "absent" if value is None else str(value)
+
+
+class _CommittedStateProbe(logging.Handler):
+    """At the instant the audit line is emitted, read the target from ANOTHER connection.
+
+    If the line were emitted inside the transaction, the other connection would
+    still see the old status (or the deleted row): that is how "after the
+    commit" is verified rather than assumed. The read runs in its own thread and
+    event loop because ``emit`` is called from inside the app's loop.
+    """
+
+    def __init__(self, owner_url: str) -> None:
+        super().__init__(level=logging.INFO)
+        self._owner_url = owner_url
+        self.seen: list[tuple[str, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if _AUDIT_MARKER not in message:
+            return
+        target = _audit_fields(message)["target_id"]
+        box: list[str] = []
+        reader = threading.Thread(
+            target=lambda: box.append(asyncio.run(_committed_status(self._owner_url, target)))
+        )
+        reader.start()
+        reader.join(timeout=15)
+        self.seen.append((target, box[0] if box else "timeout"))
+
+
 class _Audit:
     """Real logging, configured INSIDE the test body by ``start()``.
 
@@ -728,6 +765,11 @@ class _Audit:
         assert "audit-capture-control" in self._capsys.readouterr().out, (
             "the audit capture is blind: configure_logging's handler does not reach capsys"
         )
+
+    def attach_probe(self, owner_url: str) -> _CommittedStateProbe:
+        probe = _CommittedStateProbe(owner_url)
+        logging.getLogger().addHandler(probe)
+        return probe
 
     def lines(self) -> list[str]:
         return [
@@ -1084,3 +1126,93 @@ async def test_deactivation_and_admin_role_change_take_locks_in_the_same_order(
     assert after_status == "inactive", after_status
     row = await _read_user(owner_url, target)
     assert row is not None and row.is_admin is True and row.status == "inactive", row
+
+
+# ---------------------------------------------------------------------------
+# Audit of the lifecycle (mobeats_kb.audit, INFO, after the commit, ids only)
+# ---------------------------------------------------------------------------
+
+
+async def test_user_lifecycle_audit_lines_carry_ids_and_statuses_only(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """spec api-endpoints §Scenario: cada acción efectiva emite una línea con ids.
+
+    Delete a ``pending``, deactivate an ``active`` and reactivate it: exactly
+    three INFO lines on ``mobeats_kb.audit``, each with exactly the six keys,
+    and none with an email. ``probe.seen`` proves "after the commit": at the
+    instant each line was emitted, another connection already saw the new
+    status (``absent`` for the delete).
+    """
+    audit.start()
+    probe = audit.attach_probe(owner_url)
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(owner_url, org, status="pending")
+    active = await _add_user(owner_url, org)
+    client = make_client(org, admin)
+
+    assert _delete(client, pending).status_code == 204
+    assert _set_deactivated(client, active, deactivated=True).status_code == 200
+    assert _set_deactivated(client, active, deactivated=False).status_code == 200
+
+    lines = audit.lines()
+    assert len(lines) == 3, lines
+    for line in lines:
+        assert " INFO mobeats_kb.audit " in line, line
+        assert "@" not in line, f"the audit line MUST carry ids only, never an email: {line}"
+    common = {"org_id": org.org_id, "actor_id": admin}
+    assert [_audit_fields(line) for line in lines] == [
+        {
+            **common,
+            "target_id": pending,
+            "action": "deleted",
+            "before_status": "pending",
+            "after_status": "absent",
+        },
+        {
+            **common,
+            "target_id": active,
+            "action": "deactivated",
+            "before_status": "active",
+            "after_status": "inactive",
+        },
+        {
+            **common,
+            "target_id": active,
+            "action": "reactivated",
+            "before_status": "inactive",
+            "after_status": "active",
+        },
+    ]
+    assert probe.seen == [(pending, "absent"), (active, "inactive"), (active, "active")], (
+        f"each line MUST be emitted after the commit, got {probe.seen}"
+    )
+
+
+async def test_rejected_lifecycle_actions_emit_no_audit_line(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """spec api-endpoints §Scenario: un rechazo no se audita.
+
+    Deleting an ``active`` (409) and deactivating oneself (422), plus an
+    unknown id (404) for both routes: no ``user_lifecycle_changed`` line.
+    The control at the end — an effective delete — proves the capture sees a
+    line when there is one.
+    """
+    audit.start()
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    await _add_user(owner_url, org, is_admin=True)
+    active = await _add_user(owner_url, org)
+    client = make_client(org, admin)
+
+    assert _delete(client, active).status_code == 409
+    assert _set_deactivated(client, admin, deactivated=True).status_code == 422
+    assert _delete(client, str(uuid.uuid4())).status_code == 404
+    assert _set_deactivated(client, str(uuid.uuid4()), deactivated=True).status_code == 404
+    assert audit.lines() == [], "a rejected action MUST NOT emit the audit line"
+
+    pending = await _add_user(owner_url, org, status="pending")
+    assert _delete(client, pending).status_code == 204
+    assert len(audit.lines()) == 1, "control: an effective action IS audited"
