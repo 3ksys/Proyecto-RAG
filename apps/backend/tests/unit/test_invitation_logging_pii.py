@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import DBAPIError
 
 from mobeats_kb.api.dependencies import (
     get_auth_port,
@@ -91,6 +92,20 @@ class _ScriptedConnection:
         if "SELECT display_name FROM users" in sql:
             return _Result([_Row(display_name="Martín Admin")])
         return _Result([])
+
+
+class _UnrecordableConnection(_ScriptedConnection):
+    """The short transaction that records the failure dies, and the driver's message
+    carries the row, email included — what a Postgres constraint error does."""
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _Result:
+        if str(statement).startswith("UPDATE users SET invitation_last_error"):
+            raise DBAPIError(
+                str(statement),
+                parameters,
+                Exception(f"new row violates check constraint; Failing row contains ({_EMAIL})"),
+            )
+        return await super().execute(statement, parameters)
 
 
 def _sessionmaker(conn: _ScriptedConnection) -> MagicMock:
@@ -206,12 +221,10 @@ def _start_real_logging() -> _RootText:
     return handler
 
 
-@pytest.mark.usefixtures("restore_root_logger")
-def test_invitation_logs_never_contain_the_email_on_the_real_root_logger(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """spec user-invitations §Scenario: alta, reenvío y fallo de SES no filtran el email."""
-    root_text = _start_real_logging()
+def _signup_then_resend(
+    monkeypatch: pytest.MonkeyPatch, connection: type[_ScriptedConnection]
+) -> tuple[Any, Any]:
+    """``POST /users`` then a resend, both through the REAL SES adapter that fails."""
     target_id = str(uuid.uuid4())
     monkeypatch.setattr(ses_invitation_mailer.aioboto3, "Session", lambda: _Session())
     mailer = SesInvitationMailer(
@@ -226,9 +239,7 @@ def test_invitation_logs_never_contain_the_email_on_the_real_root_logger(
     )
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_identity_resolver] = lambda: _Resolver()
-    app.dependency_overrides[get_sessionmaker] = lambda: _sessionmaker(
-        _ScriptedConnection(target_id)
-    )
+    app.dependency_overrides[get_sessionmaker] = lambda: _sessionmaker(connection(target_id))
     app.dependency_overrides[get_invitation_mailer] = lambda: mailer
     try:
         client = TestClient(app, raise_server_exceptions=False)
@@ -240,6 +251,16 @@ def test_invitation_logs_never_contain_the_email_on_the_real_root_logger(
         resend = client.post(f"/users/{target_id}/invitation", headers=_BEARER)
     finally:
         app.dependency_overrides.clear()
+    return signup, resend
+
+
+@pytest.mark.usefixtures("restore_root_logger")
+def test_invitation_logs_never_contain_the_email_on_the_real_root_logger(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """spec user-invitations §Scenario: alta, reenvío y fallo de SES no filtran el email."""
+    root_text = _start_real_logging()
+    signup, resend = _signup_then_resend(monkeypatch, _ScriptedConnection)
 
     assert signup.status_code == 201, signup.text
     assert signup.json()["invitation"] == {"status": "failed"}
@@ -257,3 +278,33 @@ def test_invitation_logs_never_contain_the_email_on_the_real_root_logger(
 
     leaked = [line for line in lines if _EMAIL in line or _LOCAL_PART in line]
     assert leaked == [], f"invitation logs MUST NOT carry the email or its local part: {leaked}"
+
+
+@pytest.mark.usefixtures("restore_root_logger")
+def test_unrecorded_invitation_failure_logs_never_contain_the_email(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """spec user-invitations §los-registros-de-invitacion-nunca-contienen-emails.
+
+    The second WARNING of the path: SES failed AND recording that failure failed.
+    The database error's message carries the row, so the line names its class only.
+    """
+    root_text = _start_real_logging()
+    signup, resend = _signup_then_resend(monkeypatch, _UnrecordableConnection)
+
+    # Best-effort by contract: an unrecorded failure changes nothing in the response.
+    assert signup.status_code == 201, signup.text
+    assert signup.json()["invitation"] == {"status": "failed"}
+    assert resend.status_code == 200, resend.text
+    assert resend.json() == {"status": "failed", "error": "rejected"}
+
+    printed = capsys.readouterr().out.splitlines()
+    lines = root_text.lines + printed
+    # Positive control: both records failed and were logged.
+    not_recorded = [line for line in root_text.lines if "invitation_failure_not_recorded" in line]
+    assert len(not_recorded) == 2, root_text.lines
+
+    leaked = [line for line in lines if _EMAIL in line or _LOCAL_PART in line]
+    assert leaked == [], f"invitation logs MUST NOT carry the email or its local part: {leaked}"
+    # What the line carries instead: the exception CLASS.
+    assert all("exception=DBAPIError" in line for line in not_recorded), not_recorded
