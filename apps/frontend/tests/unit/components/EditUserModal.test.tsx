@@ -935,4 +935,49 @@ describe("EditUserModal — un resultado tardío no toca el modal reabierto", ()
       }
     }
   });
+
+  // `handleSubmit` (asignar acceso) tiene el mismo par de guardas que las otras
+  // cuatro acciones; el test de arriba no la recorre. Sin la guarda de éxito, un
+  // guardado viejo cierra el modal reabierto; sin la del error, le pinta su alerta.
+  it("test_edit_user_modal_late_subject_assignment_after_close_does_not_touch_the_reopened_modal", async () => {
+    const other = target({
+      id: "user-2",
+      display_name: "Martín Gómez",
+      email: "martin.gomez@tekiio.com",
+      status: "pending",
+      subject: EMPTY_SUBJECT,
+    });
+
+    for (const settle of ["resolve", "reject"] as const) {
+      const user = userEvent.setup();
+      const inFlight = deferred<void>();
+      const onAssignSubject = vi.fn().mockReturnValue(inFlight.promise);
+      const onOpenChange = vi.fn();
+      const props = { areas: AREAS, onOpenChange, onAssignSubject };
+      const { rerender, unmount } = render(<EditUserModal open user={PENDING_TARGET} {...props} />);
+
+      await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+      await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+      await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+      expect(onAssignSubject, settle).toHaveBeenCalledTimes(1);
+
+      // Se cierra, se reabre sobre OTRO usuario, y recién entonces llega la respuesta.
+      rerender(<EditUserModal open={false} user={PENDING_TARGET} {...props} />);
+      rerender(<EditUserModal open user={other} {...props} />);
+      if (settle === "resolve") {
+        inFlight.resolve();
+      } else {
+        inFlight.reject(new Error("No tenés permisos para asignar acceso."));
+      }
+      await inFlight.promise.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Ni cierre ni alerta del guardado viejo; el modal reabierto sigue usable.
+      expect(onOpenChange, settle).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert"), settle).not.toBeInTheDocument();
+      expect(screen.getByText("martin.gomez@tekiio.com"), settle).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /cancelar/i }), settle).toBeEnabled();
+      unmount();
+    }
+  });
 });
