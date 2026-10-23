@@ -1,6 +1,6 @@
 # Apply progress — `usuarios-invitacion-y-borrado`
 
-Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b, B3, B4 y gates pendientes.
+Carril **Grande**. Lotes: B1 hecho (1.0-1.8, 9/9); B2a hecho (2.1-2.7, 7/7); B2b hecho (3.0-3.6, 7/7); B3, B4 y gates pendientes.
 Mismo contenido que las secciones "Evidencia B1" y "Evidencia B2a" de `tasks.md`; Engram `sdd/usuarios-invitacion-y-borrado/apply-progress`.
 
 ## B1 — migración, errores, dominio y ciclo de vida (apply, 2026-10-23)
@@ -138,3 +138,96 @@ passed**, rc=0.
    `test_invitation_message_strips_the_names_it_keeps`,
    `test_retry_after_reports_the_longer_wait_when_both_limits_apply`,
    `test_ses_mailer_encodes_a_non_ascii_sender_name`.
+
+## B2b — invitación por HTTP (3.0-3.6, 7/7 hechas)
+
+Commits: `37dc660e`, `5029b728`, `fa6290b8`, `88a9d55b`, `5aeaaf32`.
+
+#### Evidencia B2b (apply, 2026-10-23)
+
+Modo Strict TDD. Todo RED fue un fallo por aserción (rc=1), nunca error de colección. Integración
+siempre con `KB_REQUIRE_INTEGRATION=1` (0 skipped) y `docker version` = 28.1.1. El reloj de la app
+(`invitation_throttle._app_clock`) está congelado en 2027 en `test_users_invitation.py`, así que un
+instante tomado de `now()` de Postgres se notaría.
+
+| Unidad | Test | RED (rc, motivo por aserción) | GREEN (rc) | Commit |
+|---|---|---|---|---|
+| 3.0 | — (`docker version` = 28.1.1; árbol limpio en `00371470`) | n/a | n/a | — |
+| 3.1 | `test_get_users_reports_invitations_enabled_from_the_flag` (×2) | 1 — `assert '<missing>' is False` / `is True` | 0 | `37dc660e` |
+| 3.1 | `test_get_users_exposes_invitation_state_only_for_pending_users` (integ.) | 1 — `assert False` (`isinstance(invitation, dict)`, clave ausente) | 0 | `37dc660e` |
+| 3.1 | `test_reactivation_returns_pending_without_idp_subject_and_active_with_it` (aserción nueva: un ex-`pending` reactivado lleva `invitation`) | 1 — `assert '<missing>' == {'last_error': None, …}` | 0 | `37dc660e` |
+| 3.1 | `_LISTING_KEYS` += `invitation` en `test_deactivation_of_an_active_user_moves_the_floor_and_returns_401_next` y `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape` | 1 — `assert {…'subject'} == {…'subject', 'invitation'}` | 0 | `37dc660e` |
+| 3.1 | Regresión: `test_get_users_management_returns_subject_and_status`, `test_get_users_management_without_permission_returns_403` | verdes sin cambios | 0 | `37dc660e` |
+| 3.2 | `test_post_users_with_the_flag_off_reports_disabled_and_never_sends` | 1 — `assert None == {'status': 'disabled'}` | 0 | `5029b728` |
+| 3.2 | `test_post_users_response_carries_the_invitation_status` | 1 — `assert {…5 claves} == {…, 'invitation'}` | 0 | `5029b728` |
+| 3.2 | `test_post_users_a_database_error_recording_the_failure_still_returns_201` (extra: escenario sin test nombrado de la spec) | 1 — `assert None == {'status': 'failed'}` | 0 | `5029b728` |
+| 3.2 | `test_post_users_with_a_failing_mailer_still_returns_201_with_invitation_failed` (integ.) | 1 — `assert None == {'status': 'failed'}` | 0 | `5029b728` |
+| 3.2 | `test_post_users_with_an_accepting_mailer_returns_201_sent_to_the_row_email` (integ.) | 1 — `assert None == {'status': 'sent'}` | 0 | `5029b728` |
+| 3.2 | `test_post_users_sends_only_after_the_row_is_committed` (integ.) | 1 — `control: the mailer MUST have been called once` (`assert 0 == 1`) | 0 | `5029b728` |
+| 3.2 | `test_a_stale_send_result_does_not_overwrite_a_later_claim` (integ.) | 1 — `assert None == {'status': 'failed'}` | 0 | `5029b728` |
+| 3.3 | `test_resend_invitation_with_the_flag_off_returns_409_and_claims_nothing` | 1 — `assert 404 == 409` (ruta inexistente) | 0 | `fa6290b8` |
+| 3.3 | `test_resend_invitation_without_permission_or_cross_org_sends_nothing` | 1 — `assert 404 == 403` | 0 | `fa6290b8` |
+| 3.3 | `test_resend_invitation_sends_to_the_email_of_the_row` | 1 — `assert 404 == 200` | 0 | `fa6290b8` |
+| 3.3 | `test_resend_invitation_ignores_any_recipient_in_the_request` | 1 — `assert 404 == 200` | 0 | `fa6290b8` |
+| 3.3 | `test_resend_invitation_to_a_non_pending_user_returns_409_and_sends_nothing` | 1 — `assert 404 == 409` | 0 | `fa6290b8` |
+| 3.3 | `test_resend_invitation_outside_the_workspace_domains_returns_422_and_keeps_the_row` | 1 — `assert 404 == 422` | 0 | `fa6290b8` |
+| 3.3 | `test_resend_invitation_failure_exposes_only_the_closed_code` | 1 — `assert 404 == 200` | 0 | `fa6290b8` |
+| 3.4 | `test_second_resend_within_60_seconds_returns_429_cooldown` | 1 — reclamo incondicional de 3.3: `assert 200 == 429` | 0 | `88a9d55b` |
+| 3.4 | `test_sixth_send_within_24_hours_counting_the_signup_and_failures_returns_429` | 1 — `assert 500 == 429` (el 6.º envío violaba `users_invitation_recent_sends_max_check`) | 0 | `88a9d55b` |
+| 3.4 | `test_two_concurrent_resends_claim_exactly_once` (dos sesiones; T1 retiene el lock) | 1 — `part 1: assert 200 == 429` | 0 | `88a9d55b` |
+| 3.5 | `test_invitation_sent_audit_line_carries_ids_and_outcome_only` (integ.) | 1 — `assert 0 == 1` (ninguna línea `invitation_sent`). **Nota**: el primer RED se observó con la captura configurada en el fixture (ciega por el cambio de stream de capsys); se corrigió el arnés y el RED se re-observó válido quitando solo la llamada a `log_invitation_sent` (sha256 `a8ad07828bc9…` igual antes/después, restaurado con `cp`) | 0 | `5aeaaf32` |
+| 3.5 | `test_invitation_logs_never_contain_the_email_on_the_real_root_logger` (unit) | 1 — control positivo `assert 0 == 2` (faltaban las dos líneas `invitation_sent`; el WARNING del adapter SÍ se vio) | 0 | `5aeaaf32` |
+
+**Gates del lote (3.6), desde `apps/backend`:** `uv run ruff check .` rc=0 · `uv run ruff format --check .`
+rc=0 (542 archivos) · `uv run mypy src` rc=0 (241 archivos) · `uv run lint-imports` rc=0 (3 KEPT).
+pytest `--no-cov`, sin pipe, un archivo de integración por comando: unit (`test_users_router`,
+`test_invitation_logging_pii`, `test_destructive_route_authorization`,
+`test_invitation_mailer_composition`, `test_invitation_throttle`, `test_invitation_message`,
+`test_ses_invitation_mailer`, `test_rfc7807_handlers`, `test_admin_role_route`,
+`test_require_dependency`, `test_claims_are_not_an_authorization_input`,
+`services/test_admin_role_audit`) **199 passed**, rc=0; integración `test_users_invitation` **16
+passed**, `test_users_lifecycle` **17 passed**, `test_users_admin_role` **21 passed**,
+`test_users_subject_assignment` **6 passed**, 0 skipped, rc=0 cada uno; guardas `rglob` (10
+archivos) **224 passed**, rc=0. Grep sin `head` en `tests/` de
+`create_user|CreateUserResponse|UserManagementItem|ListUsersResponse|user_lifecycle_audit|invitation_throttle|user_invitations|get_invitation_mailer|routers.users`:
+7 archivos, todos en el set dirigido.
+
+**Desvíos y contradicciones declarados:**
+1. `invitation` vive en `UserManagementItem` (no un modelo nuevo `UserManagementRow`, que es el nombre
+   del tipo del FRONTEND): toda ruta que responde "la misma forma que `GET /users`" (`PATCH /users/{id}`,
+   `PUT …/admin`, `PUT …/deactivation`) lo lleva, calculado desde las mismas columnas; un ex-`pending`
+   reactivado vuelve con su estado de invitación. Por eso `_LISTING_KEYS` de dos tests de B1 suma
+   `invitation`.
+2. `invitations_enabled` = `mailer.enabled` del mailer compuesto (el flag EFECTIVO), no el setting
+   crudo: es lo que decide si el alta envía. El test unit lo fija con el doble por `dependency_overrides`.
+3. Reloj: `invitation_throttle._app_clock` + `invitation_now()` + `sends_in_window(now, sends)` (nuevos,
+   en el módulo de B2a). Un único `now` por request: lo usan el reclamo, el `retry_after` y
+   `sends_last_24h`.
+4. Orquestación en `api/user_invitations.py`: `ClaimedInvitation`, `claim_resend(conn, *, target_id,
+   now, allowed_domains)` (lock → 404 → 409 → 422 → reclamo D4 → 429 con `retry_after` sobre la fila
+   bloqueada), `actor_display_name`, `send_claimed_invitation(...)` (envío → registro guardado → línea
+   de auditoría). Si el reclamo rechaza y `retry_after` dijera "permitido" (inalcanzable mientras SQL y
+   función coincidan) responde 429 `invitation_cooldown` con 60 s (fail-closed).
+5. El alta reclama en el `INSERT` (`CAST(:claimed_at AS timestamptz)`, `CAST(:recent_sends AS
+   timestamptz[])`); con el flag apagado van `NULL` y `{}`. El nombre del actor solo se lee si el
+   mailer está habilitado.
+6. Un error de base al registrar el fallo se loguea en `mobeats_kb.invitations` como
+   `invitation_failure_not_recorded: target_id error exception=<clase>`, nunca `str(exc)` (un error de
+   CHECK de Postgres trae la fila con el email).
+7. `log_invitation_sent` vive en `application/services/user_lifecycle_audit.py` (design D5); es también
+   el log de éxito "user_id + MessageId" que pide la spec.
+8. `ResendInvitationResponse = {status: "sent"|"failed", error: <código cerrado>|null}` (la clave
+   `error` siempre presente, `null` si `sent`). `CreateUserResponse.invitation = {status}`.
+9. Test extra: `test_post_users_a_database_error_recording_the_failure_still_returns_201`.
+10. `test_two_concurrent_resends_claim_exactly_once` tiene dos partes: intercalado forzado (T1 =
+    `claim_resend` real con el lock tomado, el segundo reenvío por HTTP espera en el lock → 429) y dos
+    requests simultáneos reales (→ exactamente un 200, un 429, un mensaje).
+
+**Para B4 (contrato fijado):** `GET /users` → `users[].invitation: {last_sent_at: ISO-8601 | null,
+sends_last_24h: int, last_error: "timeout"|"rejected"|"throttled"|"unavailable"|"unexpected" | null} |
+null` y `invitations_enabled: bool`; `POST /users` 201 → `invitation: {status: "sent"|"failed"|"disabled"}`;
+`POST /users/{id}/invitation` sin cuerpo → 200 `{status, error}`; errores `invitations_disabled` (409),
+`user_not_pending` (409), `email_domain_not_allowed` (422, `allowed_domains`), `invitation_cooldown` /
+`invitation_daily_limit` (429, `retry_after_seconds` + header `Retry-After`), 403 sin permiso, 404 sin
+`code`. `PATCH`/`PUT …/admin`/`PUT …/deactivation` también devuelven `invitation`.
+**Para B3:** ningún setting nuevo en B2b (siguen los 5 de B2a).
