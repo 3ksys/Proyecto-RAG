@@ -3,8 +3,11 @@
 POR QUE EXISTE
 --------------
 El envio de invitaciones (``usuarios-invitacion-y-borrado``, design D8) se embarca
-INERTE: el flag del chart apagado, y el rol IRSA del backend SIN ningun permiso de
-SES. Las dos mitades importan. Un flag apagado con el permiso puesto deja una
+INERTE en la BASE: el flag de ``values.yaml`` apagado y las variables ``ses_*`` del
+root vacias por defecto, asi que el rol IRSA del backend no tiene ningun permiso de
+SES. Un entorno lo enciende por configuracion (dev: ``encender-invitaciones-dev``),
+y entonces lo que se exige es COHERENCIA entre ``dev.tfvars`` y ``values-dev.yaml``.
+Las dos mitades importan. Un flag apagado con el permiso puesto deja una
 capacidad de mandar mail desde la cuenta que nadie usa y nadie vigila; un permiso
 amplio (``ses:*``, o ``SendEmail`` sin condicion) deja que un bug -- o una inyeccion
 -- mande mail como CUALQUIER identidad verificada de la cuenta.
@@ -24,10 +27,14 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
+
+import yaml
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
 _REPO_ROOT = _BACKEND_DIR.parents[1]  # repository root
 _TERRAFORM = _REPO_ROOT / "infra" / "terraform"
+_CHART = _REPO_ROOT / "charts" / "mobeats-kb"
 _IAM_MODULE = _TERRAFORM / "modules" / "iam"
 
 _SES_VARIABLES = ("ses_identity_arn", "ses_configuration_set_arn", "ses_from_address")
@@ -124,18 +131,88 @@ def test_iam_ses_statement_is_conditioned_on_the_from_address() -> None:
     assert "error_message" in precondition
 
 
-def test_dev_tfvars_ships_the_ses_variables_empty() -> None:
-    """Dev embarca las tres vacias, y el root las lleva hasta el modulo.
-
-    Que el root las PASE importa tanto como que dev las deje vacias: un
-    `ses_identity_arn` completado en `dev.tfvars` que el root no reenvia al
-    modulo se ve configurado y no concede nada -- el envio falla con
-    AccessDenied y el sintoma apunta a SES, no al cableado.
-    """
+def _dev_tfvars_ses() -> dict[str, str]:
+    """Las tres ``ses_*`` de ``envs/dev.tfvars``, cada una asignada UNA vez a un literal."""
     tfvars = _read(_TERRAFORM / "envs" / "dev.tfvars")
+    values: dict[str, str] = {}
     for name in _SES_VARIABLES:
-        assigned = re.findall(rf"^\s*{name}\s*=\s*(.+?)\s*$", tfvars, flags=re.MULTILINE)
-        assert assigned == ['""'], f"{name} MUST embarcarse vacia en dev.tfvars: {assigned}"
+        assigned = re.findall(rf'^\s*{name}\s*=\s*"([^"]*)"\s*$', tfvars, flags=re.MULTILINE)
+        assert len(assigned) == 1, f"{name} MUST asignarse una vez, a un string, en dev.tfvars"
+        values[name] = assigned[0]
+    return values
+
+
+def _dev_chart_invitation() -> dict[str, Any]:
+    loaded = yaml.safe_load((_CHART / "values-dev.yaml").read_text(encoding="utf-8"))
+    app_config = loaded["appConfig"]
+    assert isinstance(app_config, dict)
+    return app_config
+
+
+def test_dev_invitation_config_is_coherent_between_tfvars_and_chart() -> None:
+    """Dev PUEDE encender el envio, pero solo con permiso y chart coherentes.
+
+    El permiso (``dev.tfvars``) y el flag (``values-dev.yaml``) viven en dos
+    archivos que se aplican por pipelines distintos, y una incoherencia entre
+    ellos no la detecta ni ``terraform validate`` ni el validador de settings:
+    aparece en runtime como ``AccessDeniedException`` en cada envio. Con el flag
+    prendido, este test exige:
+
+    - remitente con ``@`` e IGUAL a ``ses_from_address`` (la condicion IAM
+      ``ses:FromAddress`` compara la direccion sola);
+    - ``ses_identity_arn`` con forma ``arn:aws:ses:<region>:<cuenta>:identity/<x>``,
+      donde ``<x>`` es el dominio del remitente, un dominio padre, o la
+      direccion misma (identidad de direccion);
+    - ``sesRegion`` no vacia e igual a la region del ARN (identidades y sandbox
+      son por region);
+    - configuration set: los dos vacios, o el ARN terminado en
+      ``configuration-set/<sesConfigurationSet>`` (el chart lleva el NOMBRE).
+
+    Con el flag apagado las ``ses_*`` pueden quedar vacias: es el estado inerte.
+
+    Y en los dos casos el root declara las tres vacias por defecto y las PASA al
+    modulo: un ``ses_identity_arn`` completado que el root no reenvia se ve
+    configurado y no concede nada -- AccessDenied con el sintoma apuntando a SES.
+    """
+    tfvars = _dev_tfvars_ses()
+    chart = _dev_chart_invitation()
+    enabled = chart.get("invitationEmailEnabled", "<missing>")
+    assert isinstance(enabled, bool), f"invitationEmailEnabled MUST ser booleano: {enabled!r}"
+
+    if enabled:
+        sender = chart.get("invitationSender", "")
+        assert "@" in sender, f"invitationSender sin '@': {sender!r}"
+        assert sender == tfvars["ses_from_address"], (
+            f"invitationSender ({sender!r}) != ses_from_address "
+            f"({tfvars['ses_from_address']!r}): la condicion ses:FromAddress lo rechaza"
+        )
+
+        arn = re.fullmatch(
+            r"arn:aws:ses:([a-z0-9-]+):(\d{12}):identity/(.+)", tfvars["ses_identity_arn"]
+        )
+        assert arn, (
+            f"ses_identity_arn no es un ARN de identidad SES: {tfvars['ses_identity_arn']!r}"
+        )
+        arn_region, _account, identity = arn.groups()
+
+        region = chart.get("sesRegion", "")
+        assert region, "sesRegion vacia con el flag prendido"
+        assert region == arn_region, (
+            f"sesRegion ({region!r}) != region del ARN de la identidad ({arn_region!r})"
+        )
+
+        domain = sender.rsplit("@", 1)[1]
+        assert identity in (sender, domain) or domain.endswith(f".{identity}"), (
+            f"la identidad {identity!r} no cubre al remitente {sender!r}"
+        )
+
+        config_set = chart.get("sesConfigurationSet", "")
+        config_set_arn = tfvars["ses_configuration_set_arn"]
+        if config_set or config_set_arn:
+            assert config_set_arn.endswith(f":configuration-set/{config_set}") and config_set, (
+                f"sesConfigurationSet ({config_set!r}) no corresponde a "
+                f"ses_configuration_set_arn ({config_set_arn!r})"
+            )
 
     root_variables = _read(_TERRAFORM / "variables.tf")
     module_call = _squash(_block(_read(_TERRAFORM / "main.tf"), 'module "iam" {'))

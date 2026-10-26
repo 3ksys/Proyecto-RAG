@@ -1,4 +1,4 @@
-"""El chart CABLEA los settings de invitacion y los embarca apagados.
+"""El chart CABLEA los settings de invitacion y la BASE los embarca apagados.
 
 POR QUE EXISTE
 --------------
@@ -14,8 +14,9 @@ LA PARTICION: ninguno es sensible -- el acceso a SES es por la identidad de la
 carga de trabajo (IRSA), sin credenciales --, asi que los cinco van al ConfigMap
 ``mobeats-kb-app-config`` y ninguno al Secret.
 
-EMBARQUE INERTE: ``invitationEmailEnabled: false`` y el resto vacio, en
-``values.yaml`` Y en ``values-dev.yaml``. El flag NO lleva ``default`` en el
+EMBARQUE INERTE: ``invitationEmailEnabled: false`` y el resto vacio en
+``values.yaml``. ``values-dev.yaml`` lo enciende (``encender-invitaciones-dev``);
+su coherencia con ``dev.tfvars`` la fija ``test_iam_ses_wiring.py``. El flag NO lleva ``default`` en el
 template (SCOPED-001: sprig trata ``false`` como vacio, y ``false | default
 true`` no se podria apagar).
 """
@@ -122,10 +123,15 @@ def test_every_invitation_setting_of_settings_py_is_wired_in_the_chart() -> None
     )
 
 
-@pytest.mark.parametrize("values_file", ["values.yaml", "values-dev.yaml"])
-def test_invitation_settings_ship_disabled_in_values_and_values_dev(values_file: str) -> None:
-    """El chart se embarca con el envio apagado y los datos de SES vacios."""
-    app_config = _app_config(values_file)
+def test_invitation_settings_ship_disabled_in_base_values() -> None:
+    """La BASE del chart se embarca con el envio apagado y los datos de SES vacios.
+
+    Solo ``values.yaml``: es el default de todo entorno que no lo encienda a
+    proposito. ``values-dev.yaml`` puede encenderlo, y su coherencia con el
+    permiso IAM la fija
+    ``test_iam_ses_wiring.py::test_dev_invitation_config_is_coherent_between_tfvars_and_chart``.
+    """
+    app_config = _app_config("values.yaml")
     assert app_config.get("invitationEmailEnabled", "<missing>") is False
     for key in ("invitationSender", "invitationSenderName", "sesRegion", "sesConfigurationSet"):
-        assert app_config.get(key, "<missing>") == "", f"{values_file}: appConfig.{key}"
+        assert app_config.get(key, "<missing>") == "", f"values.yaml: appConfig.{key}"

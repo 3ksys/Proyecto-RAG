@@ -40,10 +40,13 @@ cognito_logout_urls = [
   "https://rag-kb-dev.tekiio.mobeats.io",
 ]
 
-# SES — envío de invitaciones (usuarios-invitacion-y-borrado). Se embarcan VACÍAS: sin
-# identidad, el rol del backend no tiene ningún permiso de SES. Para encenderlo, seguir
-# docs/setup/invitaciones-ses-runbook.md (estas tres se aplican ANTES de prender
-# `invitationEmailEnabled` en values-dev.yaml).
-ses_identity_arn          = ""
+# SES — envío de invitaciones (usuarios-invitacion-y-borrado; encendido en dev por
+# encender-invitaciones-dev). Con la identidad configurada, el rol del backend recibe el
+# statement `SesSendInvitation`: solo `ses:SendEmail`, condicionado a
+# `ses:FromAddress = ses_from_address`. `ses_from_address` MUST ser la MISMA dirección que
+# `invitationSender` de values-dev.yaml, y la región del ARN la misma que `sesRegion`
+# (test_dev_invitation_config_is_coherent_between_tfvars_and_chart). Estas tres se aplican
+# (`apply:dev`) ANTES de desplegar el flag. Rollback: docs/setup/invitaciones-ses-runbook.md.
+ses_identity_arn          = "arn:aws:ses:us-east-1:828876761290:identity/kb.tekiio.mobeats.io"
 ses_configuration_set_arn = ""
-ses_from_address          = ""
+ses_from_address          = "no-reply@kb.tekiio.mobeats.io"
