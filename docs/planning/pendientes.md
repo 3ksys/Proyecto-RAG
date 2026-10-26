@@ -26,6 +26,14 @@ verificó que siguiera abierto.
   `"Nombre visible" <direccion>` que manda el backend cuando `invitationSenderName` no está vacío
   (runbook, "Limitaciones conocidas"). **Chico** (configuración, sin código). Surgió del cierre de
   U-02b, 2026-10-23.
+  — **Avance 2026-10-26:** checklist respondido en lo esencial (cuenta `828876761290`, región
+  `us-east-1`, sin configuration set); identidad de dominio `kb.tekiio.mobeats.io` **creada** el
+  2026-10-23, verificación pendiente. La configuración quedó preparada en la rama
+  `chore/encender-invitaciones-dev` (cambio `encender-invitaciones-dev`): `envs/dev.tfvars` con la
+  identidad y `no-reply@kb.tekiio.mobeats.io`, y `values-dev.yaml` con el flag prendido y el mismo
+  remitente; un test fija la coherencia entre los dos. **Sigue abierto**: identidad Verified,
+  estado de sandbox, `plan:dev`/`apply:dev`, `deploy:dev` + reinicio del api y el envío real de
+  prueba (runbook, "Estado en dev").
 
 ## Producto y funcionalidad
 

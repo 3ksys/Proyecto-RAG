@@ -8,6 +8,25 @@
 > adapter de SES contra un cliente `sesv2` simulado. **Ningún paso de este runbook se ejecutó
 > contra AWS**: es el paso manual 9.1 del cambio, bloqueado por las respuestas del checklist SES.
 
+## Estado en dev
+
+- **Identidad SES creada el 2026-10-23**: dominio `kb.tekiio.mobeats.io`, cuenta `828876761290`,
+  región `us-east-1` (la del cluster). Verificación DKIM **pendiente** al escribir esto.
+- **Valores cargados por el cambio `encender-invitaciones-dev`** (U-03): en `envs/dev.tfvars`,
+  `ses_identity_arn = "arn:aws:ses:us-east-1:828876761290:identity/kb.tekiio.mobeats.io"`,
+  `ses_from_address = "no-reply@kb.tekiio.mobeats.io"` y `ses_configuration_set_arn = ""`; en
+  `values-dev.yaml`, `invitationEmailEnabled: true`, el mismo remitente,
+  `invitationSenderName: "Tekiio Base de Conocimiento"`, `sesRegion: "us-east-1"` y
+  `sesConfigurationSet: ""`. La coherencia entre los dos archivos la fija el test
+  `test_dev_invitation_config_is_coherent_between_tfvars_and_chart`. Las tablas de "Qué se
+  configura" que dicen "hoy vacías/apagado" describen la base, no dev.
+- **Pasos de operador pendientes**, en este orden: (1) identidad en estado **Verified** en la consola
+  de SES; (2) confirmar si la cuenta sigue en **sandbox** (respuesta 5); (3) `plan:dev` revisado y
+  `apply:dev` (paso 1); (4) `deploy:dev` (paso 2) y (5) confirmar el **reinicio** de los pods del
+  api; (6) un **envío de prueba** real (sección "Verificación"). Este cambio lleva el permiso y el
+  flag en la misma rama: un `deploy:dev` corrido antes del `apply:dev` deja el flag prendido sin
+  permiso y cada alta falla con `AccessDeniedException`. Respetar "permiso antes que flag".
+
 ## Cuándo aplica
 
 Cuando el dueño de la cuenta AWS haya respondido el checklist de abajo y se quiera que el alta de
