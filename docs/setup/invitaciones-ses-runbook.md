@@ -1,12 +1,15 @@
 # Runbook — habilitar el envío de invitaciones por SES (dev)
 
 > **Qué se ejecutó y qué no.** El cambio `usuarios-invitacion-y-borrado` embarca el envío
-> **inerte**: flag apagado en el chart, variables SES vacías en Terraform (sin ningún permiso de
-> SES en el rol del backend). Lo verificado: `terraform validate` del stack, `helm template` con
-> `values-dev.yaml` (las cinco claves renderizan `"false"`/`""`), los tests textuales
-> `apps/backend/tests/unit/test_iam_ses_wiring.py` y `test_invitation_chart_wiring.py`, y el
-> adapter de SES contra un cliente `sesv2` simulado. **Ningún paso de este runbook se ejecutó
-> contra AWS**: es el paso manual 9.1 del cambio, bloqueado por las respuestas del checklist SES.
+> **inerte en la base**: flag apagado en `values.yaml` y variables SES vacías por defecto en
+> Terraform (sin ningún permiso de SES en el rol del backend). Un entorno lo enciende por
+> configuración; dev lo hace con el cambio `encender-invitaciones-dev`, y lo que hay cargado y lo
+> que falta está **solo** en "Estado en dev". Lo verificado desde el repositorio: `terraform
+> validate` del stack, `helm template` (sin `values-dev.yaml` las cinco claves renderizan
+> `"false"`/`""`), los tests textuales `apps/backend/tests/unit/test_iam_ses_wiring.py` y
+> `test_invitation_chart_wiring.py`, y el adapter de SES contra un cliente `sesv2` simulado. **Los
+> pasos de este runbook que tocan AWS los ejecuta el operador**; desde el repositorio no se ejecutó
+> ninguno.
 
 ## Estado en dev
 
@@ -18,8 +21,7 @@
   `values-dev.yaml`, `invitationEmailEnabled: true`, el mismo remitente,
   `invitationSenderName: "Tekiio Base de Conocimiento"`, `sesRegion: "us-east-1"` y
   `sesConfigurationSet: ""`. La coherencia entre los dos archivos la fija el test
-  `test_dev_invitation_config_is_coherent_between_tfvars_and_chart`. Las tablas de "Qué se
-  configura" que dicen "hoy vacías/apagado" describen la base, no dev.
+  `test_dev_invitation_config_is_coherent_between_tfvars_and_chart`.
 - **Pasos de operador pendientes**, en este orden: (1) identidad en estado **Verified** en la consola
   de SES; (2) confirmar si la cuenta sigue en **sandbox** (respuesta 5); (3) `plan:dev` revisado y
   `apply:dev` (paso 1); (4) `deploy:dev` (paso 2) y (5) confirmar el **reinicio** de los pods del
@@ -61,7 +63,10 @@ Fuente: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explo
 
 ## Qué se configura
 
-**Terraform** — `infra/terraform/envs/dev.tfvars` (hoy las tres en `""`):
+Las dos tablas dicen **qué clave va dónde y con qué forma**, no qué valor tiene hoy cada entorno:
+los valores cargados en dev están en "Estado en dev".
+
+**Terraform** — `infra/terraform/envs/dev.tfvars`:
 
 | Variable | Valor | Ejemplo de forma |
 |---|---|---|
@@ -72,7 +77,7 @@ Fuente: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explo
 Con `ses_identity_arn` configurada y `ses_from_address` vacía, el plan **falla** a propósito (una
 precondición en `aws_iam_role_policy.backend`): sería un permiso condicionado a un remitente vacío.
 
-**Chart** — `charts/mobeats-kb/values-dev.yaml`, bloque `appConfig` (hoy apagado y vacío):
+**Chart** — `charts/mobeats-kb/values-dev.yaml`, bloque `appConfig`:
 
 | Clave | Valor | Variable de entorno del backend |
 |---|---|---|
