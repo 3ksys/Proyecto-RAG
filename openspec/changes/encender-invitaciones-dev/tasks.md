@@ -82,3 +82,67 @@ rc=1 (fallo de aserción), no 2 (error de colección): las cinco mueren por la a
 
 Identidad Verified, estado de sandbox, `plan:dev`/`apply:dev`, `deploy:dev` + reinicio del api,
 envío real de prueba. Ninguno se ejecutó desde este cambio.
+
+## Corrección post-4R
+
+Una transacción de corrección sobre el ledger congelado del 4R (sin hallazgos nuevos). Un commit por
+unidad; base `118f83bd`.
+
+- [x] C1. **RELIABILITY-001** (WARNING): el test de coherencia descartaba la cuenta del ARN de la
+  identidad y no miraba región ni cuenta del ARN del configuration set. Ahora, con el flag prendido,
+  la cuenta del ARN de la identidad MUST ser la del rol IRSA (`serviceAccount.annotations`
+  `eks.amazonaws.com/role-arn` de `values-dev.yaml`, leído del mismo YAML), y si hay configuration
+  set su ARN MUST tener la región de `sesRegion` y esa misma cuenta. Spec delta y principal
+  actualizados con el mismo diff. Commit `d6242f52`.
+- [x] C2. **READABILITY-001** (WARNING): la nota inicial del runbook y los encabezados de "Qué se
+  configura" afirmaban `dev.tfvars` vacío y `values-dev.yaml` apagado. Las tablas describen ahora qué
+  clave va dónde; el estado de dev vive solo en "Estado en dev". Commit `dad10676`.
+- [x] C3. **"Estado en dev"** con lo verificado en la consola de SES el 2026-10-26 (identidad Verified,
+  DKIM y MAIL FROM Successful, DMARC publicado `p=none`, cuenta fuera de sandbox 50.000/24 h y 14/s,
+  Healthy) y los pasos de operador en orden: merge → `plan:dev` (MUST agregar solo
+  `SesSendInvitation`) → `apply:dev` → `deploy:dev` → rotación de pods → envío real. U-03 actualizado,
+  sigue ABIERTO. Commit `5bd51b39`.
+- [x] C4. **RESILIENCE-001** (WARNING) — **ACEPTADO por el usuario**: el permiso y el flag viajan en el
+  mismo commit y ningún gate de CI obliga a `apply:dev` antes de `deploy:dev`. Documentado en el
+  runbook como riesgo aceptado, con la contención (el usuario igual se crea; el Admin ve la copia de
+  fallo con el link, `NewUserModal.tsx`; línea WARNING con `aws_code`; solo dev) y la regla de
+  operador "`apply:dev` antes de cualquier `deploy:dev` tras el merge". Sin cambio de código. Commit
+  `5bd51b39`.
+- [x] C5. **READABILITY-002** (WARNING): el riesgo del nombre visible contra `ses:FromAddress` pasa a
+  ser el **primer chequeo** del envío real (runbook "Estado en dev" y "Verificación"; U-03), con cómo
+  detectarlo (`aws_code=AccessDeniedException` en la línea WARNING del api, `last_error` en
+  `GET /users`) y el fallback `invitationSenderName: ""` ("Limitaciones conocidas"). Comentario junto a
+  `invitationSenderName` en `values-dev.yaml`. Las afirmaciones "compara la dirección sola" (comentario
+  de `values-dev.yaml`, docstring del test, paréntesis del spec delta y principal) citan ahora la
+  documentación de AWS (clave aparte `ses:FromDisplayName`) y quedan a confirmar en el primer envío.
+  Commit `77e6ba87`.
+
+### RED / GREEN de C1
+
+| Paso | Qué | rc | Resultado |
+|---|---|---|---|
+| RED | las tres mutaciones de abajo contra el test VIEJO | 0, 0, 0 | 1 passed cada una: el hueco existía |
+| GREEN | `test_iam_ses_wiring.py` con las aserciones nuevas, config real | 0 | 3 passed |
+
+### Mutaciones de C1
+
+Harness con backup por copia tomado inmediatamente antes de cada mutación, `count == 1` sobre el texto
+reemplazado, `sha256` distinto tras aplicarla, reversión por copia y `sha256` igual al original.
+
+| # | Mutación | rc | Aserción que la mata |
+|---|---|---|---|
+| MA | cuenta del ARN de la identidad en `dev.tfvars` → `828876761291` | 1 | `cuenta del ARN de la identidad ('828876761291') != cuenta del rol IRSA ('828876761290')` |
+| MB | configuration set en los dos lados, ARN en `us-west-2` | 1 | `region del ARN del configuration set ('us-west-2') != sesRegion ('us-east-1')` |
+| MC | configuration set en los dos lados, ARN en la cuenta `111111111111` | 1 | `cuenta del ARN del configuration set ('111111111111') != cuenta del rol IRSA ('828876761290')` |
+| CTRL | configuration set coherente (`us-east-1`, `828876761290`) en los dos lados | 0 | — (pasa: la rama nueva acepta el caso válido) |
+
+### Gates de la corrección
+
+- `ruff check .` → All checks passed; `ruff format --check .` → 544 files already formatted.
+- pytest dirigido (`test_iam_ses_wiring.py`, `test_invitation_chart_wiring.py`,
+  `test_drive_chart_wiring.py`, `test_values_dev_observability.py`,
+  `test_settings_invitation_email.py`) → **30 passed**.
+- `helm template charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml` rc=0: renderiza
+  `INVITATION_EMAIL_ENABLED: "true"`, `INVITATION_SENDER`, `INVITATION_SENDER_NAME`,
+  `SES_REGION: "us-east-1"`, `SES_CONFIGURATION_SET: ""`.
+- `python scripts/check-spec-citations.py` → OK (2268 citas, 27 en baseline). `task ci:validate` → rc=0.
