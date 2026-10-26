@@ -37,7 +37,10 @@ verificó que siguiera abierto.
   Route 53 (`p=none`); cuenta **fuera de sandbox** (50.000/24 h, 14/s), salud Healthy. **Sigue
   abierto**, en este orden: merge → revisar `plan:dev` (MUST agregar solo `SesSendInvitation` a
   `mobeats-kb-dev-backend-irsa`) → `apply:dev` → **recién después** `deploy:dev` → confirmar que
-  los pods del api rotaron → envío real de prueba (runbook, "Estado en dev"). Riesgo aceptado: el
+  los pods del api rotaron → envío real de prueba, cuyo **primer chequeo** es el nombre visible
+  contra `ses:FromAddress` (se detecta por `aws_code=AccessDeniedException` en la línea WARNING
+  del api y `last_error` en `GET /users`; fallback `invitationSenderName: ""`, runbook
+  "Limitaciones conocidas") (runbook, "Estado en dev" y "Verificación"). Riesgo aceptado: el
   permiso y el flag van en el mismo commit y ningún gate impone `apply:dev` antes de `deploy:dev`.
 
 ## Producto y funcionalidad

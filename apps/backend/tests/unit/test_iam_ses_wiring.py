@@ -172,7 +172,8 @@ def test_dev_invitation_config_is_coherent_between_tfvars_and_chart() -> None:
     prendido, este test exige:
 
     - remitente con ``@`` e IGUAL a ``ses_from_address`` (la condicion IAM
-      ``ses:FromAddress`` compara la direccion sola);
+      ``ses:FromAddress`` compara la direccion sola segun la documentacion de AWS
+      -- clave aparte ``ses:FromDisplayName`` --; se confirma en el primer envio);
     - ``ses_identity_arn`` con forma ``arn:aws:ses:<region>:<cuenta>:identity/<x>``,
       donde ``<x>`` es el dominio del remitente, un dominio padre, o la
       direccion misma (identidad de direccion);

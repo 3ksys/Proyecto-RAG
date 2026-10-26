@@ -45,12 +45,16 @@ appConfig:
   # usuarios-invitacion-y-borrado — envío de invitaciones por SES, ENCENDIDO en dev por
   # encender-invitaciones-dev (identidad kb.tekiio.mobeats.io). `invitationSender` MUST ser
   # la misma dirección que `ses_from_address` de infra/terraform/envs/dev.tfvars (la
-  # condición IAM `ses:FromAddress` compara la dirección sola) y `sesRegion` la región del
+  # condición IAM `ses:FromAddress` compara la dirección sola según la documentación de AWS
+  # -- el nombre es la clave aparte `ses:FromDisplayName` --; se confirma en el primer
+  # envío) y `sesRegion` la región del
   # ARN de la identidad; si no, cada envío es AccessDenied. Orden: primero `apply:dev` de
   # las ses_*, después `deploy:dev` con estas claves. Rollback = `invitationEmailEnabled:
   # false` + restart. Runbook: docs/setup/invitaciones-ses-runbook.md.
   invitationEmailEnabled: true
   invitationSender: "no-reply@kb.tekiio.mobeats.io"
+  # Si el primer envío da AccessDenied por el nombre visible: fallback `""` (dirección
+  # sola). Runbook, "Limitaciones conocidas".
   invitationSenderName: "Tekiio Base de Conocimiento"
   sesRegion: "us-east-1"
   sesConfigurationSet: ""

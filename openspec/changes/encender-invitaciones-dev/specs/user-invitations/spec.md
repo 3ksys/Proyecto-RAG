@@ -30,7 +30,8 @@ entorno MAY encender el envío por configuración; `envs/dev.tfvars` MAY configu
 `values-dev.yaml` tiene `invitationEmailEnabled: true`, entonces:
 
 - `invitationSender` MUST contener `@` y MUST ser igual a `ses_from_address` de `envs/dev.tfvars`
-  (la condición compara la dirección sola, sin nombre visible);
+  (según la documentación de AWS la condición compara la dirección sola, sin nombre visible
+  —clave aparte `ses:FromDisplayName`—; se confirma en el primer envío);
 - `ses_identity_arn` MUST tener la forma `arn:aws:ses:<región>:<cuenta>:identity/<identidad>`, donde
   `<identidad>` es el dominio del remitente, un dominio padre de él, o la dirección misma, y
   `<cuenta>` MUST ser la cuenta del rol IRSA del backend (la anotación

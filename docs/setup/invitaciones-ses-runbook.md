@@ -35,7 +35,9 @@
   4. **Recién después**, `deploy:dev` (paso 2).
   5. Confirmar que los pods del api **rotaron**: el tag de imagen cambia en cada commit, así que el
      deploy los rota; si no, reiniciarlos (paso 2.3).
-  6. Un **envío de prueba** real (sección "Verificación").
+  6. Un **envío de prueba** real (sección "Verificación"). **Primer chequeo**: que el nombre visible
+     (`Tekiio Base de Conocimiento <no-reply@kb.tekiio.mobeats.io>`) no choque con la condición
+     `ses:FromAddress`; si choca, fallback `invitationSenderName: ""` (ver "Verificación").
 - **Riesgo aceptado — el permiso y el flag viajan en el mismo commit** (RESILIENCE-001, aceptado por
   el usuario el 2026-10-26). Ningún gate de CI obliga a correr `apply:dev` antes de `deploy:dev`: si
   el deploy va primero, el flag queda prendido sin permiso y cada alta falla con
@@ -160,6 +162,17 @@ Usar una casilla de prueba **del dominio del Workspace** (el alta rechaza otros 
 la que se tenga acceso. Si la cuenta está en sandbox, esa dirección tiene que estar verificada en
 SES antes.
 
+**Primer chequeo — el nombre visible contra `ses:FromAddress`.** Con `invitationSenderName` no vacío
+el backend manda `FromEmailAddress` como `Tekiio Base de Conocimiento <no-reply@kb.tekiio.mobeats.io>`.
+Según la documentación de AWS, la condición `ses:FromAddress` compara la dirección sola (el nombre es
+una clave aparte, `ses:FromDisplayName`); se confirma en este primer envío. **Cómo se detecta** si
+choca: el alta del paso 1 responde la copia de fallo, `GET /users` trae `last_error = "unexpected"`
+en esa fila, y el api deja una línea WARNING `invitation_send_failed: … aws_code=AccessDeniedException`
+(logger `mobeats_kb.invitations`). **Fallback**: `invitationSenderName: ""` en `values-dev.yaml` →
+`deploy:dev` → confirmar el reinicio (paso 2.3); el backend manda la dirección sola (ver
+"Limitaciones conocidas"). Descartar antes las otras causas de `AccessDeniedException` de la tabla de
+"Cómo leer el resultado".
+
 1. Desde la UI, como Admin, dar de alta la casilla de prueba. Resultado esperado: la copia
    **"Usuario creado. Le enviamos una invitación a {email}."** (`invitation.status = "sent"`).
    Si dice "no pudimos enviar la invitación", ir a "Cómo leer el resultado".
@@ -231,9 +244,12 @@ diagnosticar antes de reintentar en serie.
   es pedir acceso de producción a SES (o agregar ese ARN, que el módulo no contempla). No se
   verificó contra AWS.
 - **Remitente con nombre visible — sin verificar.** El backend manda `FromEmailAddress` con el
-  formato `"Nombre" <direccion>` cuando `invitationSenderName` no está vacío, y la condición IAM
-  compara `ses:FromAddress` contra la dirección sola. Si el envío da `AccessDeniedException` solo
-  con nombre visible, probar con `invitationSenderName: ""` para aislarlo.
+  formato `"Nombre" <direccion>` cuando `invitationSenderName` no está vacío. Según la
+  documentación de AWS, la condición IAM `ses:FromAddress` compara la dirección sola (el nombre es
+  una clave aparte, `ses:FromDisplayName`); se confirma en el primer envío real. **Fallback**: si el
+  envío da `AccessDeniedException` con nombre visible, `invitationSenderName: ""` en
+  `values-dev.yaml` → `deploy:dev` → reinicio; el backend manda la dirección sola, que es lo que la
+  condición compara.
 - **Sin manejo de rebotes.** Un mail que SES acepta y después rebota queda como `sent`: el backend
   no consume eventos de bounce/complaint del configuration set.
 - **Mailer cacheado por proceso.** Igual que el resto de los settings: cualquier cambio de estas
