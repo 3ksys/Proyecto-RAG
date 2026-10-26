@@ -1,12 +1,52 @@
 # Runbook — habilitar el envío de invitaciones por SES (dev)
 
 > **Qué se ejecutó y qué no.** El cambio `usuarios-invitacion-y-borrado` embarca el envío
-> **inerte**: flag apagado en el chart, variables SES vacías en Terraform (sin ningún permiso de
-> SES en el rol del backend). Lo verificado: `terraform validate` del stack, `helm template` con
-> `values-dev.yaml` (las cinco claves renderizan `"false"`/`""`), los tests textuales
-> `apps/backend/tests/unit/test_iam_ses_wiring.py` y `test_invitation_chart_wiring.py`, y el
-> adapter de SES contra un cliente `sesv2` simulado. **Ningún paso de este runbook se ejecutó
-> contra AWS**: es el paso manual 9.1 del cambio, bloqueado por las respuestas del checklist SES.
+> **inerte en la base**: flag apagado en `values.yaml` y variables SES vacías por defecto en
+> Terraform (sin ningún permiso de SES en el rol del backend). Un entorno lo enciende por
+> configuración; dev lo hace con el cambio `encender-invitaciones-dev`, y lo que hay cargado y lo
+> que falta está **solo** en "Estado en dev". Lo verificado desde el repositorio: `terraform
+> validate` del stack, `helm template` (sin `values-dev.yaml` las cinco claves renderizan
+> `"false"`/`""`), los tests textuales `apps/backend/tests/unit/test_iam_ses_wiring.py` y
+> `test_invitation_chart_wiring.py`, y el adapter de SES contra un cliente `sesv2` simulado. **Los
+> pasos de este runbook que tocan AWS los ejecuta el operador**; desde el repositorio no se ejecutó
+> ninguno.
+
+## Estado en dev
+
+- **Identidad SES** (creada el 2026-10-23; estado verificado en la consola de SES el 2026-10-26):
+  dominio `kb.tekiio.mobeats.io`, cuenta `828876761290`, región `us-east-1` (la del cluster).
+  Identidad **Verified**; DKIM **Successful** (Easy DKIM, RSA_2048); MAIL FROM personalizado
+  `mail.kb.tekiio.mobeats.io` **Successful**; registro DMARC **publicado en Route 53** (`p=none`).
+- **Cuenta SES fuera de sandbox** (acceso de producción: 50.000 envíos por 24 h, 14 por segundo) y
+  con estado de salud **Healthy**, verificado el 2026-10-26. Por eso la limitación de sandbox de
+  "Limitaciones conocidas" hoy no aplica a dev.
+- **Valores cargados por el cambio `encender-invitaciones-dev`** (U-03): en `envs/dev.tfvars`,
+  `ses_identity_arn = "arn:aws:ses:us-east-1:828876761290:identity/kb.tekiio.mobeats.io"`,
+  `ses_from_address = "no-reply@kb.tekiio.mobeats.io"` y `ses_configuration_set_arn = ""`; en
+  `values-dev.yaml`, `invitationEmailEnabled: true`, el mismo remitente,
+  `invitationSenderName: "Tekiio Base de Conocimiento"`, `sesRegion: "us-east-1"` y
+  `sesConfigurationSet: ""`. La coherencia entre los dos archivos la fija el test
+  `test_dev_invitation_config_is_coherent_between_tfvars_and_chart`.
+- **Pasos de operador pendientes**, en este orden:
+  1. Merge de la rama `chore/encender-invitaciones-dev` a `dev`.
+  2. Revisar el **`plan:dev`**: MUST **agregar** únicamente el statement `SesSendInvitation` a la
+     política del rol `mobeats-kb-dev-backend-irsa` (paso 1.2). Cualquier otro cambio: no seguir.
+  3. **`apply:dev`** (paso 1.3).
+  4. **Recién después**, `deploy:dev` (paso 2).
+  5. Confirmar que los pods del api **rotaron**: el tag de imagen cambia en cada commit, así que el
+     deploy los rota; si no, reiniciarlos (paso 2.3).
+  6. Un **envío de prueba** real (sección "Verificación"). **Primer chequeo**: que el nombre visible
+     (`Tekiio Base de Conocimiento <no-reply@kb.tekiio.mobeats.io>`) no choque con la condición
+     `ses:FromAddress`; si choca, fallback `invitationSenderName: ""` (ver "Verificación").
+- **Riesgo aceptado — el permiso y el flag viajan en el mismo commit** (RESILIENCE-001, aceptado por
+  el usuario el 2026-10-26). Ningún gate de CI obliga a correr `apply:dev` antes de `deploy:dev`: si
+  el deploy va primero, el flag queda prendido sin permiso y cada alta falla con
+  `AccessDeniedException`. **Contención**: el usuario igual se crea (201) con `invitation.status =
+  "failed"`; el Admin ve la copia de fallo con el link para compartirlo a mano; el api deja una línea
+  WARNING `invitation_send_failed` con `aws_code=AccessDeniedException`; y el alcance es solo dev.
+  **Regla de operador: `apply:dev` antes de cualquier `deploy:dev` tras el merge.** Si el orden se
+  invirtió, correr `apply:dev` y reintentar desde "Reenviar invitación" (cada envío fallido cuenta
+  para el límite de 5 por 24 h).
 
 ## Cuándo aplica
 
@@ -42,7 +82,10 @@ Fuente: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explo
 
 ## Qué se configura
 
-**Terraform** — `infra/terraform/envs/dev.tfvars` (hoy las tres en `""`):
+Las dos tablas dicen **qué clave va dónde y con qué forma**, no qué valor tiene hoy cada entorno:
+los valores cargados en dev están en "Estado en dev".
+
+**Terraform** — `infra/terraform/envs/dev.tfvars`:
 
 | Variable | Valor | Ejemplo de forma |
 |---|---|---|
@@ -53,7 +96,7 @@ Fuente: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explo
 Con `ses_identity_arn` configurada y `ses_from_address` vacía, el plan **falla** a propósito (una
 precondición en `aws_iam_role_policy.backend`): sería un permiso condicionado a un remitente vacío.
 
-**Chart** — `charts/mobeats-kb/values-dev.yaml`, bloque `appConfig` (hoy apagado y vacío):
+**Chart** — `charts/mobeats-kb/values-dev.yaml`, bloque `appConfig`:
 
 | Clave | Valor | Variable de entorno del backend |
 |---|---|---|
@@ -118,6 +161,17 @@ gasta un envío fallido (cuenta para el límite de 5 por 24 h del usuario).
 Usar una casilla de prueba **del dominio del Workspace** (el alta rechaza otros dominios con 422) a
 la que se tenga acceso. Si la cuenta está en sandbox, esa dirección tiene que estar verificada en
 SES antes.
+
+**Primer chequeo — el nombre visible contra `ses:FromAddress`.** Con `invitationSenderName` no vacío
+el backend manda `FromEmailAddress` como `Tekiio Base de Conocimiento <no-reply@kb.tekiio.mobeats.io>`.
+Según la documentación de AWS, la condición `ses:FromAddress` compara la dirección sola (el nombre es
+una clave aparte, `ses:FromDisplayName`); se confirma en este primer envío. **Cómo se detecta** si
+choca: el alta del paso 1 responde la copia de fallo, `GET /users` trae `last_error = "unexpected"`
+en esa fila, y el api deja una línea WARNING `invitation_send_failed: … aws_code=AccessDeniedException`
+(logger `mobeats_kb.invitations`). **Fallback**: `invitationSenderName: ""` en `values-dev.yaml` →
+`deploy:dev` → confirmar el reinicio (paso 2.3); el backend manda la dirección sola (ver
+"Limitaciones conocidas"). Descartar antes las otras causas de `AccessDeniedException` de la tabla de
+"Cómo leer el resultado".
 
 1. Desde la UI, como Admin, dar de alta la casilla de prueba. Resultado esperado: la copia
    **"Usuario creado. Le enviamos una invitación a {email}."** (`invitation.status = "sent"`).
@@ -190,9 +244,12 @@ diagnosticar antes de reintentar en serie.
   es pedir acceso de producción a SES (o agregar ese ARN, que el módulo no contempla). No se
   verificó contra AWS.
 - **Remitente con nombre visible — sin verificar.** El backend manda `FromEmailAddress` con el
-  formato `"Nombre" <direccion>` cuando `invitationSenderName` no está vacío, y la condición IAM
-  compara `ses:FromAddress` contra la dirección sola. Si el envío da `AccessDeniedException` solo
-  con nombre visible, probar con `invitationSenderName: ""` para aislarlo.
+  formato `"Nombre" <direccion>` cuando `invitationSenderName` no está vacío. Según la
+  documentación de AWS, la condición IAM `ses:FromAddress` compara la dirección sola (el nombre es
+  una clave aparte, `ses:FromDisplayName`); se confirma en el primer envío real. **Fallback**: si el
+  envío da `AccessDeniedException` con nombre visible, `invitationSenderName: ""` en
+  `values-dev.yaml` → `deploy:dev` → reinicio; el backend manda la dirección sola, que es lo que la
+  condición compara.
 - **Sin manejo de rebotes.** Un mail que SES acepta y después rebota queda como `sent`: el backend
   no consume eventos de bounce/complaint del configuration set.
 - **Mailer cacheado por proceso.** Igual que el resto de los settings: cualquier cambio de estas

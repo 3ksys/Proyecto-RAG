@@ -42,14 +42,21 @@ appConfig:
   # un solo origen (settings.frontend_origin); el frontend local quedaría fuera de CORS contra
   # este api — si hace falta, se extiende a lista separada por comas en el backend.
   frontendOrigin: "https://rag-kb-dev.tekiio.mobeats.io"
-  # usuarios-invitacion-y-borrado — envío de invitaciones por SES, EXPLÍCITO y APAGADO
-  # en dev hasta tener las respuestas del checklist SES. Para encenderlo:
-  # docs/setup/invitaciones-ses-runbook.md (primero las variables ses_* de Terraform,
-  # después estas claves). Rollback = `invitationEmailEnabled: false` + restart.
-  invitationEmailEnabled: false
-  invitationSender: ""
-  invitationSenderName: ""
-  sesRegion: ""
+  # usuarios-invitacion-y-borrado — envío de invitaciones por SES, ENCENDIDO en dev por
+  # encender-invitaciones-dev (identidad kb.tekiio.mobeats.io). `invitationSender` MUST ser
+  # la misma dirección que `ses_from_address` de infra/terraform/envs/dev.tfvars (la
+  # condición IAM `ses:FromAddress` compara la dirección sola según la documentación de AWS
+  # -- el nombre es la clave aparte `ses:FromDisplayName` --; se confirma en el primer
+  # envío) y `sesRegion` la región del
+  # ARN de la identidad; si no, cada envío es AccessDenied. Orden: primero `apply:dev` de
+  # las ses_*, después `deploy:dev` con estas claves. Rollback = `invitationEmailEnabled:
+  # false` + restart. Runbook: docs/setup/invitaciones-ses-runbook.md.
+  invitationEmailEnabled: true
+  invitationSender: "no-reply@kb.tekiio.mobeats.io"
+  # Si el primer envío da AccessDenied por el nombre visible: fallback `""` (dirección
+  # sola). Runbook, "Limitaciones conocidas".
+  invitationSenderName: "Tekiio Base de Conocimiento"
+  sesRegion: "us-east-1"
   sesConfigurationSet: ""
   # streaming-e-hilo-de-conversacion D7 — tunables del turno, EXPLICITOS en dev para
   # que el rollback sea editar una linea aca (los defaults de values.yaml son los

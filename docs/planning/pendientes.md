@@ -26,6 +26,22 @@ verificó que siguiera abierto.
   `"Nombre visible" <direccion>` que manda el backend cuando `invitationSenderName` no está vacío
   (runbook, "Limitaciones conocidas"). **Chico** (configuración, sin código). Surgió del cierre de
   U-02b, 2026-10-23.
+  — **Avance 2026-10-26:** checklist respondido en lo esencial (cuenta `828876761290`, región
+  `us-east-1`, sin configuration set); identidad de dominio `kb.tekiio.mobeats.io` **creada** el
+  2026-10-23, verificación pendiente. La configuración quedó preparada en la rama
+  `chore/encender-invitaciones-dev` (cambio `encender-invitaciones-dev`): `envs/dev.tfvars` con la
+  identidad y `no-reply@kb.tekiio.mobeats.io`, y `values-dev.yaml` con el flag prendido y el mismo
+  remitente; un test fija la coherencia entre los dos (región y cuenta incluidas).
+  — **Verificado en la consola de SES el 2026-10-26:** identidad **Verified**, DKIM **Successful**
+  (Easy DKIM RSA_2048), MAIL FROM `mail.kb.tekiio.mobeats.io` **Successful**, DMARC publicado en
+  Route 53 (`p=none`); cuenta **fuera de sandbox** (50.000/24 h, 14/s), salud Healthy. **Sigue
+  abierto**, en este orden: merge → revisar `plan:dev` (MUST agregar solo `SesSendInvitation` a
+  `mobeats-kb-dev-backend-irsa`) → `apply:dev` → **recién después** `deploy:dev` → confirmar que
+  los pods del api rotaron → envío real de prueba, cuyo **primer chequeo** es el nombre visible
+  contra `ses:FromAddress` (se detecta por `aws_code=AccessDeniedException` en la línea WARNING
+  del api y `last_error` en `GET /users`; fallback `invitationSenderName: ""`, runbook
+  "Limitaciones conocidas") (runbook, "Estado en dev" y "Verificación"). Riesgo aceptado: el
+  permiso y el flag van en el mismo commit y ningún gate impone `apply:dev` antes de `deploy:dev`.
 
 ## Producto y funcionalidad
 
