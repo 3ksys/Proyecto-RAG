@@ -142,11 +142,24 @@ def _dev_tfvars_ses() -> dict[str, str]:
     return values
 
 
-def _dev_chart_invitation() -> dict[str, Any]:
+def _dev_values() -> dict[str, Any]:
     loaded = yaml.safe_load((_CHART / "values-dev.yaml").read_text(encoding="utf-8"))
-    app_config = loaded["appConfig"]
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def _dev_chart_invitation() -> dict[str, Any]:
+    app_config = _dev_values()["appConfig"]
     assert isinstance(app_config, dict)
     return app_config
+
+
+def _dev_irsa_account() -> str:
+    """La cuenta del rol IRSA del backend: la que recibe el statement ``SesSendInvitation``."""
+    role_arn = _dev_values()["serviceAccount"]["annotations"]["eks.amazonaws.com/role-arn"]
+    role = re.fullmatch(r"arn:aws:iam::(\d{12}):role/.+", role_arn)
+    assert role, f"el role-arn IRSA de values-dev.yaml no es un ARN de rol IAM: {role_arn!r}"
+    return role.group(1)
 
 
 def test_dev_invitation_config_is_coherent_between_tfvars_and_chart() -> None:
@@ -165,8 +178,12 @@ def test_dev_invitation_config_is_coherent_between_tfvars_and_chart() -> None:
       direccion misma (identidad de direccion);
     - ``sesRegion`` no vacia e igual a la region del ARN (identidades y sandbox
       son por region);
+    - la cuenta del ARN de la identidad igual a la del rol IRSA del backend
+      (``serviceAccount.annotations`` de ``values-dev.yaml``): una identidad de
+      otra cuenta exige un rol cross-account que el modulo no implementa;
     - configuration set: los dos vacios, o el ARN terminado en
-      ``configuration-set/<sesConfigurationSet>`` (el chart lleva el NOMBRE).
+      ``configuration-set/<sesConfigurationSet>`` (el chart lleva el NOMBRE), con
+      la region de ``sesRegion`` y la cuenta del rol IRSA.
 
     Con el flag apagado las ``ses_*`` pueden quedar vacias: es el estado inerte.
 
@@ -193,12 +210,18 @@ def test_dev_invitation_config_is_coherent_between_tfvars_and_chart() -> None:
         assert arn, (
             f"ses_identity_arn no es un ARN de identidad SES: {tfvars['ses_identity_arn']!r}"
         )
-        arn_region, _account, identity = arn.groups()
+        arn_region, arn_account, identity = arn.groups()
 
         region = chart.get("sesRegion", "")
         assert region, "sesRegion vacia con el flag prendido"
         assert region == arn_region, (
             f"sesRegion ({region!r}) != region del ARN de la identidad ({arn_region!r})"
+        )
+
+        irsa_account = _dev_irsa_account()
+        assert arn_account == irsa_account, (
+            f"cuenta del ARN de la identidad ({arn_account!r}) != cuenta del rol IRSA "
+            f"({irsa_account!r}): una identidad de otra cuenta exige un rol cross-account"
         )
 
         domain = sender.rsplit("@", 1)[1]
@@ -212,6 +235,22 @@ def test_dev_invitation_config_is_coherent_between_tfvars_and_chart() -> None:
             assert config_set_arn.endswith(f":configuration-set/{config_set}") and config_set, (
                 f"sesConfigurationSet ({config_set!r}) no corresponde a "
                 f"ses_configuration_set_arn ({config_set_arn!r})"
+            )
+            config_set_parts = re.fullmatch(
+                r"arn:aws:ses:([a-z0-9-]+):(\d{12}):configuration-set/.+", config_set_arn
+            )
+            assert config_set_parts, (
+                f"ses_configuration_set_arn no es un ARN de configuration set SES: "
+                f"{config_set_arn!r}"
+            )
+            config_set_region, config_set_account = config_set_parts.groups()
+            assert config_set_region == region, (
+                f"region del ARN del configuration set ({config_set_region!r}) != "
+                f"sesRegion ({region!r})"
+            )
+            assert config_set_account == irsa_account, (
+                f"cuenta del ARN del configuration set ({config_set_account!r}) != cuenta "
+                f"del rol IRSA ({irsa_account!r})"
             )
 
     root_variables = _read(_TERRAFORM / "variables.tf")
