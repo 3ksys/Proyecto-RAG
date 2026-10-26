@@ -13,8 +13,13 @@
 
 ## Estado en dev
 
-- **Identidad SES creada el 2026-10-23**: dominio `kb.tekiio.mobeats.io`, cuenta `828876761290`,
-  región `us-east-1` (la del cluster). Verificación DKIM **pendiente** al escribir esto.
+- **Identidad SES** (creada el 2026-10-23; estado verificado en la consola de SES el 2026-10-26):
+  dominio `kb.tekiio.mobeats.io`, cuenta `828876761290`, región `us-east-1` (la del cluster).
+  Identidad **Verified**; DKIM **Successful** (Easy DKIM, RSA_2048); MAIL FROM personalizado
+  `mail.kb.tekiio.mobeats.io` **Successful**; registro DMARC **publicado en Route 53** (`p=none`).
+- **Cuenta SES fuera de sandbox** (acceso de producción: 50.000 envíos por 24 h, 14 por segundo) y
+  con estado de salud **Healthy**, verificado el 2026-10-26. Por eso la limitación de sandbox de
+  "Limitaciones conocidas" hoy no aplica a dev.
 - **Valores cargados por el cambio `encender-invitaciones-dev`** (U-03): en `envs/dev.tfvars`,
   `ses_identity_arn = "arn:aws:ses:us-east-1:828876761290:identity/kb.tekiio.mobeats.io"`,
   `ses_from_address = "no-reply@kb.tekiio.mobeats.io"` y `ses_configuration_set_arn = ""`; en
@@ -22,12 +27,24 @@
   `invitationSenderName: "Tekiio Base de Conocimiento"`, `sesRegion: "us-east-1"` y
   `sesConfigurationSet: ""`. La coherencia entre los dos archivos la fija el test
   `test_dev_invitation_config_is_coherent_between_tfvars_and_chart`.
-- **Pasos de operador pendientes**, en este orden: (1) identidad en estado **Verified** en la consola
-  de SES; (2) confirmar si la cuenta sigue en **sandbox** (respuesta 5); (3) `plan:dev` revisado y
-  `apply:dev` (paso 1); (4) `deploy:dev` (paso 2) y (5) confirmar el **reinicio** de los pods del
-  api; (6) un **envío de prueba** real (sección "Verificación"). Este cambio lleva el permiso y el
-  flag en la misma rama: un `deploy:dev` corrido antes del `apply:dev` deja el flag prendido sin
-  permiso y cada alta falla con `AccessDeniedException`. Respetar "permiso antes que flag".
+- **Pasos de operador pendientes**, en este orden:
+  1. Merge de la rama `chore/encender-invitaciones-dev` a `dev`.
+  2. Revisar el **`plan:dev`**: MUST **agregar** únicamente el statement `SesSendInvitation` a la
+     política del rol `mobeats-kb-dev-backend-irsa` (paso 1.2). Cualquier otro cambio: no seguir.
+  3. **`apply:dev`** (paso 1.3).
+  4. **Recién después**, `deploy:dev` (paso 2).
+  5. Confirmar que los pods del api **rotaron**: el tag de imagen cambia en cada commit, así que el
+     deploy los rota; si no, reiniciarlos (paso 2.3).
+  6. Un **envío de prueba** real (sección "Verificación").
+- **Riesgo aceptado — el permiso y el flag viajan en el mismo commit** (RESILIENCE-001, aceptado por
+  el usuario el 2026-10-26). Ningún gate de CI obliga a correr `apply:dev` antes de `deploy:dev`: si
+  el deploy va primero, el flag queda prendido sin permiso y cada alta falla con
+  `AccessDeniedException`. **Contención**: el usuario igual se crea (201) con `invitation.status =
+  "failed"`; el Admin ve la copia de fallo con el link para compartirlo a mano; el api deja una línea
+  WARNING `invitation_send_failed` con `aws_code=AccessDeniedException`; y el alcance es solo dev.
+  **Regla de operador: `apply:dev` antes de cualquier `deploy:dev` tras el merge.** Si el orden se
+  invirtió, correr `apply:dev` y reintentar desde "Reenviar invitación" (cada envío fallido cuenta
+  para el límite de 5 por 24 h).
 
 ## Cuándo aplica
 

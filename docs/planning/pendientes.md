@@ -31,9 +31,14 @@ verificó que siguiera abierto.
   2026-10-23, verificación pendiente. La configuración quedó preparada en la rama
   `chore/encender-invitaciones-dev` (cambio `encender-invitaciones-dev`): `envs/dev.tfvars` con la
   identidad y `no-reply@kb.tekiio.mobeats.io`, y `values-dev.yaml` con el flag prendido y el mismo
-  remitente; un test fija la coherencia entre los dos. **Sigue abierto**: identidad Verified,
-  estado de sandbox, `plan:dev`/`apply:dev`, `deploy:dev` + reinicio del api y el envío real de
-  prueba (runbook, "Estado en dev").
+  remitente; un test fija la coherencia entre los dos (región y cuenta incluidas).
+  — **Verificado en la consola de SES el 2026-10-26:** identidad **Verified**, DKIM **Successful**
+  (Easy DKIM RSA_2048), MAIL FROM `mail.kb.tekiio.mobeats.io` **Successful**, DMARC publicado en
+  Route 53 (`p=none`); cuenta **fuera de sandbox** (50.000/24 h, 14/s), salud Healthy. **Sigue
+  abierto**, en este orden: merge → revisar `plan:dev` (MUST agregar solo `SesSendInvitation` a
+  `mobeats-kb-dev-backend-irsa`) → `apply:dev` → **recién después** `deploy:dev` → confirmar que
+  los pods del api rotaron → envío real de prueba (runbook, "Estado en dev"). Riesgo aceptado: el
+  permiso y el flag van en el mismo commit y ningún gate impone `apply:dev` antes de `deploy:dev`.
 
 ## Producto y funcionalidad
 
