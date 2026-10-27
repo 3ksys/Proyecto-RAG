@@ -17,32 +17,6 @@ verificó que siguiera abierto.
 
 ## UAT (reportes de Tekiio)
 
-- [ ] **U-03** Encender el envío de invitaciones en dev: el código de U-02b se embarcó **inerte**
-  (`invitationEmailEnabled: false` y las variables `ses_*` de `envs/dev.tfvars` vacías), así que hoy
-  no sale ningún mail. **Bloqueado** por las respuestas del checklist SES de
-  `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/explore.md` (cuenta, región, identidad verificada,
-  sandbox, configuration set). Procedimiento en `docs/setup/invitaciones-ses-runbook.md`. **Lo
-  primero a verificar al encenderlo**: si la condición IAM `ses:FromAddress` acepta el encabezado
-  `"Nombre visible" <direccion>` que manda el backend cuando `invitationSenderName` no está vacío
-  (runbook, "Limitaciones conocidas"). **Chico** (configuración, sin código). Surgió del cierre de
-  U-02b, 2026-10-23.
-  — **Avance 2026-10-26:** checklist respondido en lo esencial (cuenta `828876761290`, región
-  `us-east-1`, sin configuration set); identidad de dominio `kb.tekiio.mobeats.io` **creada** el
-  2026-10-23, verificación pendiente. La configuración quedó preparada en la rama
-  `chore/encender-invitaciones-dev` (cambio `encender-invitaciones-dev`): `envs/dev.tfvars` con la
-  identidad y `no-reply@kb.tekiio.mobeats.io`, y `values-dev.yaml` con el flag prendido y el mismo
-  remitente; un test fija la coherencia entre los dos (región y cuenta incluidas).
-  — **Verificado en la consola de SES el 2026-10-26:** identidad **Verified**, DKIM **Successful**
-  (Easy DKIM RSA_2048), MAIL FROM `mail.kb.tekiio.mobeats.io` **Successful**, DMARC publicado en
-  Route 53 (`p=none`); cuenta **fuera de sandbox** (50.000/24 h, 14/s), salud Healthy. **Sigue
-  abierto**, en este orden: merge → revisar `plan:dev` (MUST agregar solo `SesSendInvitation` a
-  `mobeats-kb-dev-backend-irsa`) → `apply:dev` → **recién después** `deploy:dev` → confirmar que
-  los pods del api rotaron → envío real de prueba, cuyo **primer chequeo** es el nombre visible
-  contra `ses:FromAddress` (se detecta por `aws_code=AccessDeniedException` en la línea WARNING
-  del api y `last_error` en `GET /users`; fallback `invitationSenderName: ""`, runbook
-  "Limitaciones conocidas") (runbook, "Estado en dev" y "Verificación"). Riesgo aceptado: el
-  permiso y el flag van en el mismo commit y ningún gate impone `apply:dev` antes de `deploy:dev`.
-
 ## Producto y funcionalidad
 
 - [ ] **P-01** Pantalla de settings de admin para los tunables globales (turnos de historial, flag de
@@ -181,3 +155,10 @@ verificó que siguiera abierto.
   `usuarios-invitacion-y-borrado`). Surgió del smoke test de UAT-54779, 2026-10-22.
   — cerrado 2026-10-23 por `usuarios-invitacion-y-borrado` (`DELETE /users/{id}` para `pending`,
   `PUT /users/{id}/deactivation` para desactivar y reactivar)
+- [x] **U-03** Encender el envío de invitaciones en dev: el código de U-02b se embarcó **inerte**, así que
+  no salía ningún mail. Procedimiento en `docs/setup/invitaciones-ses-runbook.md`. **Chico** (configuración,
+  sin código). Surgió del cierre de U-02b, 2026-10-23.
+  — cerrado 2026-10-27 por `encender-invitaciones-dev`: `plan:dev` agregó solo `SesSendInvitation`,
+  `apply:dev` y `deploy:dev` (revisión 105) OK; envío real desde la UI entregado en 4 s a la bandeja de
+  entrada, con SPF, DKIM y DMARC en pass, y el nombre visible NO choca con `ses:FromAddress`; el reenvío
+  antes de 60 s devuelve 429

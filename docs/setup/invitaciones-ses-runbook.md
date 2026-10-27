@@ -27,7 +27,7 @@
   `invitationSenderName: "Tekiio Base de Conocimiento"`, `sesRegion: "us-east-1"` y
   `sesConfigurationSet: ""`. La coherencia entre los dos archivos la fija el test
   `test_dev_invitation_config_is_coherent_between_tfvars_and_chart`.
-- **Pasos de operador pendientes**, en este orden:
+- **Pasos de operador** (ejecutados el 2026-10-26/27; el orden sigue vigente para otros entornos):
   1. Merge de la rama `chore/encender-invitaciones-dev` a `dev`.
   2. Revisar el **`plan:dev`**: MUST **agregar** únicamente el statement `SesSendInvitation` a la
      política del rol `mobeats-kb-dev-backend-irsa` (paso 1.2). Cualquier otro cambio: no seguir.
@@ -38,6 +38,10 @@
   6. Un **envío de prueba** real (sección "Verificación"). **Primer chequeo**: que el nombre visible
      (`Tekiio Base de Conocimiento <no-reply@kb.tekiio.mobeats.io>`) no choque con la condición
      `ses:FromAddress`; si choca, fallback `invitationSenderName: ""` (ver "Verificación").
+- **Envío real verificado el 2026-10-27** en dev: alta desde la UI, mail entregado en 4 s a la bandeja
+  de entrada (no spam), `From: Tekiio Base de Conocimiento <no-reply@kb.tekiio.mobeats.io>`, SPF, DKIM
+  y DMARC en pass. **El nombre visible NO choca con `ses:FromAddress`**: el primer chequeo quedó cerrado
+  y no hace falta el fallback `invitationSenderName: ""`. El reenvío antes de 60 s devolvió 429.
 - **Riesgo aceptado — el permiso y el flag viajan en el mismo commit** (RESILIENCE-001, aceptado por
   el usuario el 2026-10-26). Ningún gate de CI obliga a correr `apply:dev` antes de `deploy:dev`: si
   el deploy va primero, el flag queda prendido sin permiso y cada alta falla con
