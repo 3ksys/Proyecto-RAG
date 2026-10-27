@@ -92,8 +92,14 @@ verificó que siguiera abierto.
   Área × Nivel × sensibilidad contra pgvector y OpenSearch reales, sin fugas
   (`openspec/changes/archive/2026-10-27-matriz-acceso-retrieval/`). **Parte B (herramienta) existe
   desde el 2026-10-27 por `reporte-accesos`**: `python -m mobeats_kb.infrastructure.ops.access_report
-  --org-id <uuid>` (runbook: `docs/setup/admin-content-grants-runbook.md` §Reporte de accesos). **Queda**:
-  correrlo sobre dev y compartir el reporte con Tekiio para que valide su configuración.
+  --org-id <uuid>` (runbook: `docs/setup/admin-content-grants-runbook.md` §Reporte de accesos;
+  `openspec/changes/archive/2026-10-27-reporte-accesos/`). Ya corrió sobre dev el 2026-10-27.
+  **Queda**: compartir ese reporte con Tekiio para que valide su configuración. Lo que surgió (hechos,
+  no juicios): (1) Producto N2/N3 sin Público interno en las otras áreas, y Producto N2 con Talento
+  Humano R sin P; (2) Talento Humano R concedido a N1/N2 de casi todas las áreas pero no a Comercial,
+  SDM-Proyectos, Tecnología, ARCOR ni Customer Success N1; (3) Customer Success N1 tiene Arquitectura
+  PR pero no el Talento Humano PR que tiene su N2; (4) grants cruzados sueltos: IA N1→Tecnología PR,
+  IA N2→SDM-Localizaciones PR, Producto N1→Tecnología PR; (5) una colección vacía sin clasificar.
 - [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
   aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
   2026-09-02.
