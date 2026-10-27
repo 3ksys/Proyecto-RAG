@@ -103,6 +103,17 @@ verificó que siguiera abierto.
   la propia pestaña **(sin verificar si alcanza)**.
 - [ ] **S-05** Camino a producción (qa-gate, deploy-prod, security scan, WAF, rotar el secret de RDS,
   runner dentro de la VPC): diferido a propósito por la fase MVP. Engram #1707, 2026-07-28.
+- [ ] **S-06** XLSX: amplificación por la forma de los nombres XML, el mismo mecanismo que RISK-001
+  de `ingesta-pptx`. `xlsx_bounds.py` (~L228, `[Content_Types].xml`) parsea con `defusedxml`
+  `iterparse` acotando solo bytes y elementos, y openpyxl lee hojas y `sharedStrings` con el mismo
+  `iterparse` (`xlsx_parser.py` ~L74-90). El parser conserva cada nombre expandido distinto
+  `{uri}local` toda la parte y expat copia la URI en cada nombre: con la misma primitiva, URI de
+  64 KiB × 200 nombres = parte de 0,06 MiB y pico de 25,5 MiB (397×); URI de 128 KiB × 400 nombres =
+  0,13 MiB y 100,9 MiB (786×); un mismo nombre repetido es CPU ∝ URI × elementos. Preexistente.
+  **Medio**. Si el lector gobernado de `pptx_bounds.py` (`_MarkupScanner`, URI acotada al
+  declararse, nombres distintos por parte) se extrae a un helper compartido, reusarlo es barato;
+  openpyxl no expone su parser, así que las hojas piden otra vía. Review de `ingesta-pptx`,
+  2026-10-27.
 
 ## Deuda técnica y tooling
 

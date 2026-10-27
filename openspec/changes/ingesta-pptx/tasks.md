@@ -49,6 +49,17 @@ Chain strategy: pending
 - [x] 1.9 **Gates**: `ruff check`, `ruff format --check`, `mypy src`, `lint-imports`, `npm run lint`,
   `npm run typecheck`, vitest del modal, `python scripts/check-spec-citations.py`, `task ci:validate`.
 
+## Corrección RISK-001 (transacción única, post-review)
+
+- [x] 2.1 **Forma de los nombres XML.** `pptx_bounds.py`: tope de bytes por etiqueta sobre los bytes
+  crudos (`_MarkupScanner`, rechaza UTF-16), URI de namespace acotada al declararse, largo de nombre
+  expandido, nombres distintos por parte (nombres, prefijos y URIs) y atributos por parte
+  (declaraciones incluidas). Settings `pptx_max_tag_bytes`, `pptx_max_xml_name_chars`,
+  `pptx_max_part_distinct_names`, `pptx_max_part_attributes`. Ver `reviews/ledger.md`.
+- [x] 2.2 **Tope de miembros propio.** `pptx_max_members = 8192` pasado a `archive_bounds` con la
+  etiqueta `pptx_max_members`; `ooxml_max_members` sigue en 1024 para DOCX/XLSX.
+- [x] 2.3 **Techo de memoria** extendido con el caso `name_shapes_at_caps`; mutaciones de cada guarda.
+
 ## Integración
 
 No existe un test de integración de punta a punta de XLSX (upload → worker → chunks): los únicos tests

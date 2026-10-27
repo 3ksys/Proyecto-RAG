@@ -13,7 +13,9 @@ se agrega `python-pptx` ni ninguna otra dependencia. Solo se registra el MIME de
 `.ppsx`, `.potx` y el `.ppt` binario siguen sin soporte. La proyección sigue la convención C1 de
 XLSX/CSV (cada línea se autodescribe porque `ChunkingService` tokeniza con `text.split()` y pierde
 los saltos de línea). El acotamiento tiene tres capas, como XLSX: el bound de descompresión OOXML
-existente sin cambios, un lector gobernado por parte XML y un presupuesto de proyección.
+existente (con el tope de bytes compartido y un tope de miembros propio de PPTX), un lector
+gobernado por parte XML —que acota también la forma de los nombres XML (RISK-001 del review)— y un
+presupuesto de proyección.
 
 ## ADDED Requirements
 
@@ -217,24 +219,63 @@ excepción que `parse()` puede lanzar.
 El parseo de un PPTX MUST estar acotado en tres capas, y superar cualquier tope MUST fallar cerrado
 con `ParseError` cuyo mensaje nombra su propio setting — nunca truncar en silencio:
 
-1. **Contenedor.** `archive_bounds.assert_decompression_within_bounds` con los settings compartidos
-   `ooxml_max_decompressed_bytes` y `ooxml_max_members`, sin cambios, ANTES de abrir cualquier parte
-   y fuera del `try` (como en `docx_parser.py`), para que su diagnóstico llegue textual.
+1. **Contenedor.** `archive_bounds.assert_decompression_within_bounds` con el setting compartido
+   `ooxml_max_decompressed_bytes` y el tope de miembros PROPIO `pptx_max_members` (8192), ANTES de
+   abrir cualquier parte y fuera del `try` (como en `docx_parser.py`), para que su diagnóstico llegue
+   textual y nombre `pptx_max_members`. El tope compartido `ooxml_max_members` (1024) MUST NOT
+   aplicarse a PPTX —una presentación real tiene unos 4 miembros por diapositiva, así que rechazaría
+   una presentación legítima mucho antes de `pptx_max_slides`— y MUST NOT cambiar para DOCX ni XLSX.
 2. **Parte XML.** Cada parte (presentación, rels, diapositivas, notas) se lee con un lector gobernado:
    `pptx_max_part_bytes` (bytes descomprimidos por parte), `pptx_max_part_elements` (elementos
-   parseados por parte, que es lo que acota el DOM de esa parte) y `pptx_max_xml_bytes` (bytes de XML
-   parseados en total, relecturas incluidas). El parser MUST retener como máximo un DOM de parte a la
-   vez.
+   parseados por parte) y `pptx_max_part_attributes` (atributos por parte, declaraciones de namespace
+   incluidas) —que son lo que acota el DOM de esa parte, no sus bytes— y `pptx_max_xml_bytes` (bytes
+   de XML parseados en total, relecturas incluidas). El parser MUST retener como máximo un DOM de parte
+   a la vez.
+   El lector MUST acotar además la **forma de los nombres XML**, porque el costo de una parte no es
+   proporcional a sus bytes: el parser conserva cada nombre expandido distinto `{uri}local` durante
+   toda la parte y expat copia la URI del namespace en cada nombre que expande. Tres topes, cada uno
+   aplicado en el primer punto que puede verlo:
+   - `pptx_max_tag_bytes` (64 KiB): bytes de UNA etiqueta, medidos sobre los bytes crudos ANTES de que
+     el parser los reciba —expat construye todos los atributos de una etiqueta antes de que corra
+     cualquier callback—. Comentarios, secciones CDATA e instrucciones de procesamiento no son sintaxis
+     de etiqueta y MUST NOT contarse. La medición lee UTF-8; como expat detecta UTF-16 por los primeros
+     bytes sin importar lo que se le indique, una parte en UTF-16 MUST rechazarse con `ParseError`
+     antes de parsearla (PowerPoint nunca la escribe).
+   - `pptx_max_xml_name_chars` (256): caracteres de una URI de namespace, verificados al DECLARARLA
+     (antes de expandir ningún nombre que la use), y de cada nombre expandido.
+   - `pptx_max_part_distinct_names` (4096): nombres distintos por parte —de elementos y atributos,
+     prefijos y URIs de namespace—.
+   Los valores salen de medir cuatro presentaciones reales (2026-10-27): como máximo URI de 73
+   caracteres, nombre expandido de 93, 121 nombres distintos, etiqueta de 1010 bytes y 6171 atributos
+   por parte.
 3. **Proyección.** `pptx_max_slides` (entradas de `sldIdLst`, no partes distintas),
    `pptx_max_shapes` (formas visitadas, acumulado en diapositivas y notas, incluidas las de grupos),
    `pptx_max_group_depth` (anidamiento de grupos) y `pptx_max_output_bytes` (bytes UTF-8 proyectados).
 
-#### Scenario: el bound de descompresión OOXML se reutiliza sin cambios
+#### Scenario: el bound de descompresión OOXML se reutiliza con un tope de miembros propio
 
-- GIVEN `OOXML_MAX_DECOMPRESSED_BYTES` y `OOXML_MAX_MEMBERS` configurados
+- GIVEN `OOXML_MAX_DECOMPRESSED_BYTES`, `OOXML_MAX_MEMBERS` y `PPTX_MAX_MEMBERS` configurados con
+  valores distinguibles
 - WHEN se parsea un PPTX
-- THEN `assert_decompression_within_bounds` se llama una vez con exactamente esos dos valores
-- _Verificación pytest:_ `test_pptx_reuses_the_ooxml_decompression_bound_unmodified`
+- THEN `assert_decompression_within_bounds` se llama una vez con el tope de bytes compartido, el tope
+  de miembros de `PPTX_MAX_MEMBERS` (nunca el de `OOXML_MAX_MEMBERS`) y la etiqueta
+  `pptx_max_members`
+- _Verificación pytest:_ `test_pptx_reuses_the_ooxml_decompression_bound_with_its_own_member_cap`
+
+#### Scenario: una presentación legítima con más miembros que el tope compartido se acepta
+
+- GIVEN 350 diapositivas reales con notas (1054 miembros, más que `ooxml_max_members`) y los settings
+  por defecto
+- WHEN se parsea
+- THEN se acepta y proyecta las 350 diapositivas con sus notas
+- _Verificación pytest:_ `test_pptx_deck_with_more_members_than_the_shared_ooxml_cap_is_accepted`
+
+#### Scenario: más miembros que pptx_max_members se rechazan nombrando el setting
+
+- GIVEN un PPTX de 8193 miembros y los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_members`
+- _Verificación pytest:_ `test_pptx_members_beyond_pptx_max_members_are_rejected_naming_the_setting`
 
 #### Scenario: una bomba zip la rechaza el bound de descompresión
 
@@ -245,9 +286,9 @@ con `ParseError` cuyo mensaje nombra su propio setting — nunca truncar en sile
 
 #### Scenario: demasiados miembros se rechazan
 
-- GIVEN un PPTX con más miembros que `ooxml_max_members`
+- GIVEN un PPTX de 60 miembros y `pptx_max_members = 50`
 - WHEN se parsea
-- THEN se lanza `ParseError`
+- THEN se lanza `ParseError` nombrando `pptx_max_members`
 - _Verificación pytest:_ `test_pptx_too_many_members_is_rejected`
 
 #### Scenario: el anidamiento de grupos por encima del tope se rechaza
@@ -313,15 +354,87 @@ con `ParseError` cuyo mensaje nombra su propio setting — nunca truncar en sile
 - THEN se lanza `ParseError` nombrando `pptx_max_xml_bytes`
 - _Verificación pytest:_ `test_pptx_cumulative_xml_bytes_cap_bounds_repeated_slide_reads`
 
+#### Scenario: los namespaces y extensiones reales de PowerPoint siguen parseando
+
+- GIVEN una diapositiva con el juego de namespaces que escribe PowerPoint 2016+ (`mc:Ignorable`,
+  `p14`, `p15`, `a14`, `a16`, `v`), extensiones con URI `{GUID}`, un `mc:AlternateContent` y un texto
+  alternativo de 4 KB, con los settings por defecto
+- WHEN se parsea
+- THEN se acepta, y la proyección incluye el `mc:Choice` y no el `mc:Fallback`
+- _Verificación pytest:_ `test_pptx_real_ooxml_namespaces_and_alternate_content_still_parse`
+
+#### Scenario: una URI de namespace larga detrás de muchos nombres distintos se rechaza
+
+- GIVEN una URI de 16 KiB y 400 nombres distintos en ella, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_xml_name_chars`
+- _Verificación pytest:_ `test_pptx_long_namespace_uri_with_distinct_names_is_rejected_by_the_name_cap`
+
+#### Scenario: un nombre largo repetido se rechaza rápido, por el tope y no por tiempo
+
+- GIVEN un nombre en una URI de 16 KiB repetido 20000 veces, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_xml_name_chars` en menos de 5 segundos
+- _Verificación pytest:_ `test_pptx_same_long_name_repeated_is_rejected_fast_by_the_name_cap`
+
+#### Scenario: una inundación de atributos en un solo elemento se rechaza antes de parsearla
+
+- GIVEN un elemento con 20000 atributos distintos (una etiqueta de ~190 KB), con los settings por
+  defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_tag_bytes`
+- _Verificación pytest:_ `test_pptx_attribute_flood_on_one_element_is_rejected_by_the_tag_cap`
+
+#### Scenario: el tope de etiqueta es exacto con cualquier corte en chunks
+
+- GIVEN un tope de 48 bytes, comentarios, CDATA e instrucciones de procesamiento con comillas y `>`,
+  un comentario de 200 bytes y una etiqueta con `>` dentro de un valor de atributo
+- WHEN los bytes llegan enteros, partidos en dos en cada posición o de a un byte
+- THEN una etiqueta de 48 bytes se acepta y una de 49 lanza `ParseError` nombrando
+  `pptx_max_tag_bytes`, sin contar nunca el comentario
+- _Verificación pytest:_ `test_pptx_tag_cap_is_exact_across_every_chunk_split_and_skips_comments_cdata_and_pis`
+
+#### Scenario: una inundación de nombres distintos se rechaza
+
+- GIVEN 5000 nombres distintos en un namespace corto, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_part_distinct_names`
+- _Verificación pytest:_ `test_pptx_distinct_name_flood_is_rejected_by_the_distinct_names_cap`
+
+#### Scenario: los prefijos de namespace cuentan como nombres distintos
+
+- GIVEN 5000 prefijos distintos para una misma URI corta, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_part_distinct_names`
+- _Verificación pytest:_ `test_pptx_namespace_prefix_flood_counts_against_the_distinct_names_cap`
+
+#### Scenario: los atributos de una parte tienen tope, declaraciones de namespace incluidas
+
+- GIVEN `pptx_max_part_attributes = 1000` y (a) 200 elementos de 10 atributos o (b) 2000
+  declaraciones del mismo prefijo
+- WHEN se parsea cada uno
+- THEN se lanza `ParseError` nombrando `pptx_max_part_attributes`
+- _Verificación pytest:_ `test_pptx_attribute_dense_part_is_rejected_by_the_part_attributes_cap`
+
+#### Scenario: una parte en UTF-16 se rechaza antes de parsearla
+
+- GIVEN una diapositiva codificada en UTF-16 con BOM
+- WHEN se parsea
+- THEN se lanza `ParseError` que nombra UTF-16
+- _Verificación pytest:_ `test_pptx_utf16_part_is_rejected_before_parsing`
+
 #### Scenario: el pico de memoria en los máximos queda bajo el techo declarado
 
 - GIVEN (a) un PPTX donde cada parte parseada está en `pptx_max_part_elements` con elementos cargados
-  de atributos, y (b) un PPTX con un texto en `pptx_max_part_bytes` que proyecta casi
-  `pptx_max_output_bytes`
+  de atributos, (b) un PPTX con un texto en `pptx_max_part_bytes` que proyecta casi
+  `pptx_max_output_bytes`, y (c) el caso (a) con su diapositiva además en los topes de forma de
+  nombres: una URI que agota `pptx_max_xml_name_chars`, `pptx_max_part_distinct_names` nombres en
+  ella y una etiqueta al borde de `pptx_max_tag_bytes`
 - WHEN cada uno se parsea bajo `tracemalloc`
-- THEN ambos se aceptan y el pico queda bajo el techo declarado de 160 MiB y por encima de un piso de
-  no vacuidad
+- THEN los tres se aceptan y el pico queda bajo el techo declarado de 160 MiB y por encima de un piso
+  de no vacuidad; el fixture (c) se mide antes para probar que está en esos topes
 - _Verificación pytest:_ `test_pptx_peak_memory_at_budget_maxima_stays_under_declared_ceiling`
+- _Verificación pytest:_ `test_name_shapes_fixture_sits_at_the_name_caps`
 
 ### Requirement: pptx-format-registration
 

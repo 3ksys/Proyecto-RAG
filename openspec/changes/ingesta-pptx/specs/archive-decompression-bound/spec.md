@@ -4,8 +4,10 @@ Base: `openspec/specs/archive-decompression-bound/spec.md`. Cambio `ingesta-pptx
 
 El requirement declaraba "**Not executable today**" la reutilización por un parser PPTX. Con
 `PPTXParser` registrado, esa reutilización es ejecutable y queda fijada por un escenario. Se modifica
-el bloque entero; cambia el párrafo "Not executable today" y se agrega un escenario al final. Los
-escenarios existentes se transcriben sin cambios.
+el bloque entero; cambia el párrafo "Not executable today", el de la firma admite una etiqueta
+opcional para el diagnóstico del tope de miembros (PPTX usa su propio `pptx_max_members`, decisión del
+usuario en la corrección de RISK-001) y se agregan dos escenarios al final. Los escenarios existentes
+se transcriben sin cambios.
 
 **Nota para el archivo (prosa no normativa):** el `## Purpose` de la spec dice "(OOXML: DOCX today, XLSX/PPTX intended reuse) may decompress to";
 al archivar debe pasar a "(OOXML: DOCX, XLSX and PPTX) may decompress to".
@@ -30,12 +32,18 @@ archive whose individual members are each under the cap, but whose members colle
 it, MUST be rejected. A per-member-only cap is explicitly insufficient and MUST NOT be the sole
 guard.
 
-The bound's signature MUST take only bytes/stream plus a cap — no parameter or behavior specific
-to DOCX or any other single OOXML format — so that XLSX and PPTX parsers can call it unmodified.
+The bound's signature MUST take only bytes/stream plus its caps — no parameter or behavior specific
+to DOCX or any other single OOXML format — so that XLSX and PPTX parsers can call it unmodified. It
+MAY take, optionally, the NAME of the setting the member cap came from, used only to name that
+setting in the member-count diagnostic: a format-agnostic label with no effect on acceptance. A
+caller that passes no label MUST get the member-count message exactly as before.
 
 Reuse is now executable: `XLSXParser` calls it with its own `xlsx_max_decompressed_bytes`, and
-`PPTXParser` (`ingesta-pptx`) calls it with the shared `ooxml_max_decompressed_bytes` and
-`ooxml_max_members`, before opening any part. The PPTX reuse is pinned by the scenario below.
+`PPTXParser` (`ingesta-pptx`) calls it with the shared `ooxml_max_decompressed_bytes` and its own
+`pptx_max_members` (labelled `pptx_max_members`), before opening any part — a real deck has ~4
+members per slide, so the shared `ooxml_max_members` (1024, unchanged for DOCX and XLSX) would
+reject a legitimate deck long before `pptx_max_slides`. The PPTX reuse is pinned by the scenario
+below.
 
 #### Scenario: an archive whose true decompressed size crosses the cap is rejected
 
@@ -62,10 +70,20 @@ Reuse is now executable: `XLSXParser` calls it with its own `xlsx_max_decompress
 - WHEN the bound processes it
 - THEN it completes without rejection and the caller may proceed to parse the archive
 
-#### Scenario: PPTXParser reuses the bound unmodified with the shared OOXML settings
+#### Scenario: PPTXParser reuses the bound with the shared byte cap and its own member cap
 
-- GIVEN `OOXML_MAX_DECOMPRESSED_BYTES` and `OOXML_MAX_MEMBERS` set to distinguishing values
+- GIVEN `OOXML_MAX_DECOMPRESSED_BYTES`, `OOXML_MAX_MEMBERS` and `PPTX_MAX_MEMBERS` set to
+  distinguishing values
 - WHEN `PPTXParser.parse()` runs on a valid deck
-- THEN `assert_decompression_within_bounds` is called exactly once with exactly those two values,
-  and a PPTX zip bomb is rejected by it
-- _Verificación pytest:_ `test_pptx_reuses_the_ooxml_decompression_bound_unmodified`
+- THEN `assert_decompression_within_bounds` is called exactly once with the shared byte cap, the
+  `PPTX_MAX_MEMBERS` value (never `OOXML_MAX_MEMBERS`) and the label `pptx_max_members`, and a PPTX
+  zip bomb is rejected by it
+- _Verificación pytest:_ `test_pptx_reuses_the_ooxml_decompression_bound_with_its_own_member_cap`
+
+#### Scenario: the member-count diagnostic names a setting only when the caller passes one
+
+- GIVEN a zip with more members than the member cap
+- WHEN the bound runs without a label, and then with the label `pptx_max_members`
+- THEN the first message is byte-for-byte the pre-existing one, and the second appends
+  `(pptx_max_members exceeded)`
+- _Verificación pytest:_ `test_member_cap_message_names_a_setting_only_when_the_caller_passes_one`
