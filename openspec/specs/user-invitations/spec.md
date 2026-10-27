@@ -22,7 +22,7 @@
 > del cambio porque renombra un verificador citado). **Modificó 1**:
 > `el-permiso-ses-existe-solo-si-se-configura-y-solo-para-el-remitente` (de "dev embarca vacías" a
 > coherencia entre `envs/dev.tfvars` y `values-dev.yaml`); ajusta el párrafo `## Purpose`. Delta:
-> `openspec/changes/encender-invitaciones-dev/specs/user-invitations/spec.md`.
+> `openspec/changes/archive/2026-10-27-encender-invitaciones-dev/specs/user-invitations/spec.md`.
 
 ## Purpose
 
@@ -423,7 +423,7 @@ Con el flag de `values-dev.yaml` apagado, las variables de `envs/dev.tfvars` MAY
 
 (Previously: `envs/dev.tfvars` MUST embarcar las tres vacías; verificado por
 `test_dev_tfvars_ships_the_ses_variables_empty`. Modificado por `encender-invitaciones-dev`, delta
-`openspec/changes/encender-invitaciones-dev/specs/user-invitations/spec.md`.)
+`openspec/changes/archive/2026-10-27-encender-invitaciones-dev/specs/user-invitations/spec.md`.)
 
 #### Scenario: sin identidad no hay statement de SES
 

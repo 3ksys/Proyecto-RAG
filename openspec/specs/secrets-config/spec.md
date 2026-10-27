@@ -12,7 +12,7 @@
 > Delta de origen: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/specs/secrets-config/spec.md`. Evidencia, review (4R, espejo `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/usuarios-invitacion-y-borrado/archive-report` (Engram).
 > Bloques copiados enteros del delta; sin ajustes de archivado (las marcas "a crear" se conservan como en el delta: los tests existen y el verify los corrió).
 >
-> **Modificado por `encender-invitaciones-dev`** (carril Chico, U-03, 2026-10-26; aplicado en la rama del cambio porque renombra un verificador citado). **Modificó 1**: `la-configuracion-de-invitaciones-viaja-por-el-configmap-y-se-embarca-inerte` (solo la base embarca apagado; dev lo enciende). Delta: `openspec/changes/encender-invitaciones-dev/specs/secrets-config/spec.md`.
+> **Modificado por `encender-invitaciones-dev`** (carril Chico, U-03, 2026-10-26; aplicado en la rama del cambio porque renombra un verificador citado). **Modificó 1**: `la-configuracion-de-invitaciones-viaja-por-el-configmap-y-se-embarca-inerte` (solo la base embarca apagado; dev lo enciende). Delta: `openspec/changes/archive/2026-10-27-encender-invitaciones-dev/specs/secrets-config/spec.md`.
 
 | Campo | Valor |
 |-------|-------|
@@ -151,7 +151,7 @@ el requirement `el-permiso-ses-existe-solo-si-se-configura-y-solo-para-el-remite
 
 (Previously: `values.yaml` y `values-dev.yaml` MUST embarcar `invitationEmailEnabled: false` y el resto
 vacío; verificado por `test_invitation_settings_ship_disabled_in_values_and_values_dev`. Modificado por
-`encender-invitaciones-dev`, delta `openspec/changes/encender-invitaciones-dev/specs/secrets-config/spec.md`.)
+`encender-invitaciones-dev`, delta `openspec/changes/archive/2026-10-27-encender-invitaciones-dev/specs/secrets-config/spec.md`.)
 
 #### Scenario: las cinco claves están en el ConfigMap de la app
 
