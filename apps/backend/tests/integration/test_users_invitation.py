@@ -404,7 +404,7 @@ async def test_post_users_with_an_accepting_mailer_returns_201_sent_to_the_row_e
     """spec user-invitations §Scenario: un envío aceptado se informa como sent.
 
     The message goes to the email of the CREATED ROW, greets the new user by the
-    name the row stores and names the actor by THEIR row: nothing of the text
+    name the row stores: nothing of the text
     comes from anywhere but the database and the settings.
     """
     from tests.support.invitation_doubles import FakeInvitationMailer
@@ -421,7 +421,7 @@ async def test_post_users_with_an_accepting_mailer_returns_201_sent_to_the_row_e
     assert resp.json().get("invitation") == {"status": "sent"}, resp.json()
     assert [message.to for message in mailer.sent_messages] == [email]
     text = mailer.sent_messages[0].text
-    assert text.startswith("Hola Lucía Pérez, Martín Admin te dio acceso"), text
+    assert text.startswith("Hola Lucía Pérez:\n\nTe damos la bienvenida"), text
     assert get_settings().frontend_origin in text
     user_id = await _user_id_by_email(owner_url, email)
     assert user_id is not None

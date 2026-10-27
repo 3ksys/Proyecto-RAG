@@ -42,9 +42,9 @@ from mobeats_kb.ports.invitation_mailer_port import (
 _RECIPIENT = "ana.perez@tekiio.com"
 _MESSAGE = InvitationMessage(
     to=_RECIPIENT,
-    subject="Te dieron acceso a la Base de Conocimiento de Tekiio",
-    text="Hola Ana, Martín te dio acceso.",
-    html="<p>Hola Ana, Martín te dio acceso.</p>",
+    subject="Acceso habilitado a la Base de Conocimiento de Tekiio",
+    text="Hola Ana:\n\nTe damos la bienvenida.",
+    html="<p>Hola Ana:</p><p>Te damos la bienvenida.</p>",
 )
 
 Behaviour = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]

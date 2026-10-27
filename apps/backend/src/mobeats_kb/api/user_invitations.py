@@ -55,8 +55,6 @@ _invitation_logger = logging.getLogger("mobeats_kb.invitations")
 #: Which route triggered a send; it travels to the ``invitation_sent`` audit line.
 InvitationVia = Literal["post_users", "resend"]
 
-_ACTOR_NAME_SQL = text("SELECT display_name FROM users WHERE id = :id")
-
 # The resend target, LOCKED: the status check, the domain check and the claim all
 # read the same committed version, and a concurrent resend waits here.
 _SELECT_INVITATION_TARGET_SQL = text(
@@ -153,19 +151,12 @@ async def claim_resend(
     )
 
 
-async def actor_display_name(conn: AsyncConnection, actor_id: str) -> str:
-    """The inviter's name as their own row stores it; ``""`` falls back in the message."""
-    row = (await conn.execute(_ACTOR_NAME_SQL, {"id": actor_id})).first()
-    return "" if row is None else str(row.display_name)
-
-
 async def send_claimed_invitation(
     *,
     mailer: InvitationMailerPort,
     sm: async_sessionmaker[AsyncSession],
     claims: Claims,
     claim: ClaimedInvitation,
-    inviter_name: str,
     app_url: str,
     via: InvitationVia,
 ) -> SendOutcome:
@@ -173,7 +164,6 @@ async def send_claimed_invitation(
     message = build_invitation_message(
         to=claim.email,
         recipient_name=claim.recipient_name,
-        inviter_name=inviter_name,
         app_url=app_url,
     )
     outcome = await mailer.send(message)

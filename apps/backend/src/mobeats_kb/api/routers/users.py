@@ -104,7 +104,6 @@ from mobeats_kb.api.schemas.users import (
 from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.api.user_invitations import (
     ClaimedInvitation,
-    actor_display_name,
     claim_resend,
     send_claimed_invitation,
 )
@@ -836,7 +835,6 @@ async def create_user(
     user_id = str(uuid.uuid4())
     subject = UserSubjectOut(is_admin=True)
     claimed_at = invitation_now() if mailer.enabled else None
-    inviter_name = ""
     try:
         async with sm() as session, session.begin():
             conn = await session.connection()
@@ -863,9 +861,6 @@ async def create_user(
             existing = (await conn.execute(_EXISTING_EMAIL_SQL, {"email": body.email})).first()
             if existing is not None:
                 raise HTTPException(409, detail=_DUPLICATE_EMAIL_DETAIL)
-
-            if claimed_at is not None:
-                inviter_name = await actor_display_name(conn, claims.sub)
 
             await conn.execute(
                 _INSERT_USER_SQL,
@@ -915,7 +910,6 @@ async def create_user(
                 recipient_name=display_name,
                 claimed_at=claimed_at,
             ),
-            inviter_name=inviter_name,
             app_url=settings.frontend_origin,
             via="post_users",
         )
@@ -1330,14 +1324,12 @@ async def resend_invitation(
             now=invitation_now(),
             allowed_domains=settings.google_workspace_hds,
         )
-        inviter_name = await actor_display_name(conn, claims.sub)
     # Ya fuera de `session.begin()`: el reclamo confirmo.
     outcome = await send_claimed_invitation(
         mailer=mailer,
         sm=sm,
         claims=claims,
         claim=claim,
-        inviter_name=inviter_name,
         app_url=settings.frontend_origin,
         via="resend",
     )

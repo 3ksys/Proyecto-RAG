@@ -26,7 +26,7 @@ from tests.support.invitation_doubles import FakeInvitationMailer
 
 _MESSAGE = InvitationMessage(
     to="ana@tekiio.com",
-    subject="Te dieron acceso a la Base de Conocimiento de Tekiio",
+    subject="Acceso habilitado a la Base de Conocimiento de Tekiio",
     text="Hola Ana, ...",
     html="<p>Hola Ana, ...</p>",
 )
