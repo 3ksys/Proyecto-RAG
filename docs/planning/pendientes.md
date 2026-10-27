@@ -88,6 +88,11 @@ verificó que siguiera abierto.
 - [ ] **S-01** Sensibilidad y acceso a la información (punto aparte que el usuario pospuso). La
   clasificación de los documentos es del admin de la KB (Tekiio); de nuestro lado queda la oferta de un
   listado de solo lectura de colección / nivel / usuarios con acceso. Engram #3132, 2026-10-08.
+  **Parte A (mecanismo) verificada el 2026-10-27 por `matriz-acceso-retrieval`**: matriz exhaustiva
+  Área × Nivel × sensibilidad contra pgvector y OpenSearch reales, sin fugas
+  (`openspec/changes/archive/2026-10-27-matriz-acceso-retrieval/`). **Queda la parte B**: un reporte de
+  solo lectura sobre dev de qué usuarios alcanzan qué colecciones y sensibilidades, para que Tekiio
+  valide su configuración.
 - [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
   aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
   2026-09-02.
@@ -97,6 +102,12 @@ verificó que siguiera abierto.
   la propia pestaña **(sin verificar si alcanza)**.
 - [ ] **S-05** Camino a producción (qa-gate, deploy-prod, security scan, WAF, rotar el secret de RDS,
   runner dentro de la VPC): diferido a propósito por la fase MVP. Engram #1707, 2026-07-28.
+- [ ] **S-06** Integridad chunk-fuente (H2): ninguna restricción obliga a que `chunks.collection_id`
+  sea igual al `sources.collection_id` de su fuente (dos FKs compuestas independientes, migración
+  `20260605_0001_b3c4d5e6f7a8_create_sources_chunks.py`); la ingesta toma la colección del payload del
+  job (`application/use_cases/ingest_document.py`). No es explotable hoy; un bug en ese camino daría a
+  un chunk otra sensibilidad que la de su fuente. Arreglo: FK compuesta o trigger. **Grande**
+  (migración), agrupar con P-01 + P-02. Archive de `matriz-acceso-retrieval`, 2026-10-27.
 
 ## Deuda técnica y tooling
 
@@ -113,6 +124,9 @@ verificó que siguiera abierto.
   SigNoz local cuelga el `helm upgrade`. `estado-actual.md` §9.
 - [ ] **T-06** El build corre siempre en CI y ADR-010 está desactualizado. **Chico**.
   `estado-actual.md` §9.
+- [ ] **T-07** RELIABILITY-001: el caso e2e de `POST /query` en `test_access_matrix_retrieval.py`
+  solo asevera las `sources` fusionadas; una rama léxica muerta pasaría. Hacer que asevere que la rama
+  léxica respondió. **Chico**. Archive de `matriz-acceso-retrieval`, 2026-10-27.
 
 ## Proceso
 
