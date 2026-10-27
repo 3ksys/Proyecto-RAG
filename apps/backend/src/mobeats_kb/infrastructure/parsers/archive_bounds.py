@@ -7,8 +7,9 @@ Format-agnostic on purpose: takes only raw bytes + numeric bounds, no DOCX
 knowledge and no ``Settings`` import, so XLSX/PPTX parsers can reuse it
 unmodified (design.md D4). Callers: ``DOCXParser``, ``XLSXParser`` (with its
 own ``xlsx_max_decompressed_bytes``) and ``PPTXParser`` (ingesta-pptx, with
-the shared ``ooxml_*`` settings); each reads ``Settings`` itself and passes
-the values in here.
+the shared ``ooxml_max_decompressed_bytes`` and its own ``pptx_max_members``,
+named in the diagnostic through ``max_members_setting``); each reads
+``Settings`` itself and passes the values in here.
 
 Security property this enforces (design.md D1): ``ZipInfo.file_size`` (and
 any other header-declared size) is NEVER trusted — it is attacker-controlled
@@ -37,6 +38,7 @@ def assert_decompression_within_bounds(
     max_total_bytes: int,
     max_members: int,
     chunk_size: int = 65_536,
+    max_members_setting: str | None = None,
 ) -> None:
     """Raise ``ParseError`` if decompressing ``raw`` would cross either bound.
 
@@ -49,6 +51,11 @@ def assert_decompression_within_bounds(
         chunk_size: Read granularity in bytes (default 64 KiB). The governed
             read aborts within one chunk of crossing ``max_total_bytes`` —
             it never fully materialises the offending payload.
+        max_members_setting: Optional name of the setting ``max_members``
+            came from, appended to the member-count diagnostic as
+            ``(<name> exceeded)``. A label only — format-agnostic, no effect
+            on acceptance. ``None`` (every caller but ``PPTXParser``) keeps
+            the message exactly as it was.
 
     Returns:
         ``None`` if the archive is within both bounds — the caller may
@@ -63,9 +70,10 @@ def assert_decompression_within_bounds(
         with zipfile.ZipFile(BytesIO(raw)) as archive:
             infolist = archive.infolist()
             if len(infolist) > max_members:
+                setting = f" ({max_members_setting} exceeded)" if max_members_setting else ""
                 raise ParseError(
                     f"Archive has {len(infolist)} members, exceeding the "
-                    f"configured limit of {max_members}."
+                    f"configured limit of {max_members}{setting}."
                 )
 
             total_bytes = 0

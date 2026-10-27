@@ -12,11 +12,33 @@ unmodified and is NOT here):
    read through ONE governed reader and parsed with ``defusedxml`` with
    ``forbid_dtd=True`` (OOXML parts never carry a DTD, so any DTD is hostile;
    entities and external references are forbidden by defusedxml's defaults
-   too). Three caps, charged incrementally while the parser consumes bytes:
-   bytes per part, parsed elements per part (what actually bounds the DOM
-   held for that part — a flood of tiny elements costs far more memory than
-   its byte size), and cumulative bytes across the whole deck, re-reads
-   included (a part listed many times in ``sldIdLst`` is re-parsed each time).
+   too). What a part costs is NOT its byte size: it is the DOM built for it
+   plus the names the parser keeps for the whole part (RISK-001). Each cost
+   has its own cap, enforced at the earliest point that can see it:
+
+   - On the raw bytes, BEFORE the parser sees them (``_GovernedPartStream``):
+     bytes per part; cumulative bytes across the deck, re-reads included (a
+     part listed many times in ``sldIdLst`` is re-parsed each time); and the
+     bytes of ONE markup tag (``_MarkupScanner``). The tag cap is the only
+     thing that bounds a single start tag: expat builds every attribute of a
+     tag before any Python callback runs, so a 16 MiB tag of distinct
+     attributes cost 26x its size with nothing able to interrupt it. The
+     scanner reads UTF-8 (every encoding expat accepts keeps the markup bytes
+     ``<``, ``>``, quotes at their ASCII values) EXCEPT UTF-16, which expat
+     auto-detects from the first bytes whatever it is told — so a UTF-16 part
+     is rejected up front. PowerPoint never writes one.
+   - When a namespace is DECLARED (expat's ``StartNamespaceDeclHandler``,
+     before any name using it is expanded): the URI's length. The pure-Python
+     parser defusedxml uses keeps every distinct expanded name ``{uri}local``
+     alive (pyexpat's intern dict + ``XMLParser._names``) and expat copies
+     the URI into every name it expands, so URI length multiplies memory
+     (by distinct names) and CPU (by elements and attributes).
+   - Per parsed element: elements and attributes per part (namespace
+     declarations count as attributes) — these, not the bytes, bound the DOM
+     held for the part; the length of every expanded name; and distinct names
+     per part — element and attribute names, namespace prefixes and URIs —
+     which bounds the name tables. These run per parser feed (16 KiB), so a
+     crossing is detected at most one feed plus one (tag-capped) tag late.
 
 3. ``ProjectionBudget`` — slides (``sldIdLst`` entries), shapes visited
    (cumulative, inside groups too), group nesting depth, and projected
@@ -25,9 +47,10 @@ unmodified and is NOT here):
 
 from __future__ import annotations
 
+import re
 import zipfile
 from typing import IO
-from xml.etree.ElementTree import Element
+from xml.etree.ElementTree import Element, TreeBuilder
 
 import defusedxml.ElementTree as DefusedElementTree
 
@@ -35,18 +58,130 @@ from mobeats_kb.infrastructure.parsers.base import ParseError
 
 _CHUNK_SIZE = 65_536
 
+# _MarkupScanner states.
+_TEXT, _TAG, _QUOTED, _COMMENT, _CDATA, _PI = range(6)
+# Markup whose content is NOT tag syntax, with the exact XML terminator expat
+# uses. Comments, CDATA and PIs may contain ">" and quotes; skipping them
+# whole is what keeps the scanner's quote state aligned with expat's.
+_TERMINATORS = {_COMMENT: b"-->", _CDATA: b"]]>", _PI: b"?>"}
+# Longest opener to classify ("<![CDATA["): a "<" closer than this to the end
+# of a chunk is re-read with the next chunk.
+_OPENER_LOOKAHEAD = 9
+# The body of a tag up to its first ">" outside quotes, or up to an opening
+# quote whose closing quote is not in the buffer. Always matches (maybe
+# empty); the alternatives start with disjoint bytes, so it never backtracks.
+_TAG_BODY = re.compile(rb"""(?:[^"'>]+|"[^"]*"|'[^']*')*""")
+# First two bytes from which expat infers UTF-16 (BOM, or "<" as a 2-byte unit).
+_UTF16_STARTS = frozenset({b"\xfe\xff", b"\xff\xfe", b"\x00<", b"<\x00"})
+
+
+class _MarkupScanner:
+    """Follows the markup structure of one part's raw bytes, chunk by chunk,
+    and caps the bytes of any single tag (``pptx_max_tag_bytes``) BEFORE the
+    chunk that would complete it reaches the parser."""
+
+    __slots__ = (
+        "_part_name",
+        "_max_tag_bytes",
+        "_state",
+        "_quote",
+        "_tag_bytes",
+        "_carry",
+        "_started",
+    )
+
+    def __init__(self, part_name: str, max_tag_bytes: int) -> None:
+        self._part_name = part_name
+        self._max_tag_bytes = max_tag_bytes
+        self._state = _TEXT
+        self._quote = b'"'
+        self._tag_bytes = 0
+        self._carry = b""
+        self._started = False
+
+    def _charge_tag(self, n: int) -> None:
+        self._tag_bytes += n
+        if self._tag_bytes > self._max_tag_bytes:
+            raise ParseError(
+                f"PPTX part {self._part_name!r} has a markup tag longer than "
+                f"{self._max_tag_bytes} bytes (pptx_max_tag_bytes exceeded)."
+            )
+
+    def feed(self, chunk: bytes) -> None:
+        # ``_carry`` holds bytes ALREADY handed to the parser but not yet
+        # classified (a "<" too near the chunk end, or the tail of a
+        # terminator); they are re-read here, never re-charged.
+        data = self._carry + chunk if self._carry else chunk
+        self._carry = b""
+        if not self._started:
+            if len(data) < 2:
+                self._carry = data
+                return
+            if data[:2] in _UTF16_STARTS:
+                raise ParseError(
+                    f"PPTX part {self._part_name!r} is UTF-16 encoded; only UTF-8 "
+                    "parts are supported."
+                )
+            self._started = True
+        i, n = 0, len(data)
+        while i < n:
+            state = self._state
+            if state == _TEXT:
+                j = data.find(b"<", i)
+                if j < 0:
+                    return
+                if n - j < _OPENER_LOOKAHEAD:
+                    self._carry = data[j:]
+                    return
+                if data.startswith(b"<!--", j):
+                    self._state, i = _COMMENT, j + 4
+                elif data.startswith(b"<![CDATA[", j):
+                    self._state, i = _CDATA, j + 9
+                elif data.startswith(b"<?", j):
+                    self._state, i = _PI, j + 2
+                else:  # start tag, end tag or <!DECLARATION
+                    self._state, self._tag_bytes, i = _TAG, 1, j + 1
+            elif state == _TAG:
+                body = _TAG_BODY.match(data, i)
+                end = body.end() if body else i
+                if end == n:
+                    self._charge_tag(n - i)
+                    return
+                if data[end] == 0x3E:  # ">" — the tag is complete
+                    self._charge_tag(end + 1 - i)
+                    self._state, i = _TEXT, end + 1
+                else:  # an opening quote whose closing quote is in a later chunk
+                    self._charge_tag(n - i)
+                    self._state, self._quote = _QUOTED, data[end : end + 1]
+                    return
+            elif state == _QUOTED:
+                j = data.find(self._quote, i)
+                if j < 0:
+                    self._charge_tag(n - i)
+                    return
+                self._charge_tag(j + 1 - i)
+                self._state, i = _TAG, j + 1
+            else:
+                terminator = _TERMINATORS[state]
+                j = data.find(terminator, i)
+                if j < 0:
+                    self._carry = data[max(i, n - len(terminator) + 1) :]
+                    return
+                self._state, i = _TEXT, j + len(terminator)
+
 
 class _GovernedPartStream:
     """File-like wrapper charging every byte the XML parser pulls, BEFORE the
-    parser sees it, against the per-part and the cumulative caps."""
+    parser sees it, against the per-part, the cumulative and the tag caps."""
 
-    __slots__ = ("_source", "_reader", "_part_name", "_part_total")
+    __slots__ = ("_source", "_reader", "_part_name", "_part_total", "_scanner")
 
     def __init__(self, source: IO[bytes], reader: XmlPartReader, part_name: str) -> None:
         self._source = source
         self._reader = reader
         self._part_name = part_name
         self._part_total = 0
+        self._scanner = _MarkupScanner(part_name, reader.max_tag_bytes)
 
     def read(self, size: int = -1) -> bytes:
         chunk = self._source.read(size if size and size > 0 else _CHUNK_SIZE)
@@ -57,7 +192,86 @@ class _GovernedPartStream:
                 f"{self._reader.max_part_bytes} bytes (pptx_max_part_bytes exceeded)."
             )
         self._reader.charge_xml_bytes(len(chunk))
+        self._scanner.feed(chunk)
         return chunk
+
+
+class _PartAccount:
+    """Per-part counters charged from parser callbacks: elements, attributes
+    (namespace declarations included), name length and distinct names."""
+
+    __slots__ = ("_part_name", "_reader", "elements", "attributes", "_names", "_prefixes", "_uris")
+
+    def __init__(self, part_name: str, reader: XmlPartReader) -> None:
+        self._part_name = part_name
+        self._reader = reader
+        self.elements = 0
+        self.attributes = 0
+        self._names: set[str] = set()
+        self._prefixes: set[str] = set()
+        self._uris: set[str] = set()
+
+    def _charge_attributes(self, n: int) -> None:
+        self.attributes += n
+        if self.attributes > self._reader.max_part_attributes:
+            raise ParseError(
+                f"PPTX part {self._part_name!r} has more than "
+                f"{self._reader.max_part_attributes} XML attributes "
+                "(pptx_max_part_attributes exceeded)."
+            )
+
+    def _check_name_chars(self, value: str, what: str) -> None:
+        if len(value) > self._reader.max_xml_name_chars:
+            raise ParseError(
+                f"PPTX part {self._part_name!r} has {what} longer than "
+                f"{self._reader.max_xml_name_chars} characters "
+                "(pptx_max_xml_name_chars exceeded)."
+            )
+
+    def _check_distinct(self) -> None:
+        if len(self._names) + len(self._prefixes) + len(self._uris) > (
+            self._reader.max_part_distinct_names
+        ):
+            raise ParseError(
+                f"PPTX part {self._part_name!r} uses more than "
+                f"{self._reader.max_part_distinct_names} distinct XML names "
+                "(pptx_max_part_distinct_names exceeded)."
+            )
+
+    def on_namespace(self, prefix: str | None, uri: str | None) -> None:
+        """expat's StartNamespaceDeclHandler: runs when the declaration is
+        read, BEFORE any element or attribute name using the URI is expanded."""
+        self._charge_attributes(1)
+        uri = uri or ""
+        self._check_name_chars(uri, "a namespace URI")
+        self._prefixes.add(prefix or "")
+        self._uris.add(uri)
+        self._check_distinct()
+
+    def _admit_name(self, name: str) -> None:
+        if name not in self._names:
+            self._check_name_chars(name, "an XML name")
+            self._names.add(name)
+            self._check_distinct()
+
+    def on_element(self, elem: Element) -> None:
+        self.elements += 1
+        if self.elements > self._reader.max_part_elements:
+            raise ParseError(
+                f"PPTX part {self._part_name!r} has more than {self._reader.max_part_elements} "
+                "XML elements (pptx_max_part_elements exceeded)."
+            )
+        attrib = elem.attrib
+        if attrib:
+            self._charge_attributes(len(attrib))
+        # Hot path (once per element and attribute): only a NEW name pays
+        # for a method call.
+        names = self._names
+        if elem.tag not in names:
+            self._admit_name(elem.tag)
+        for key in attrib:
+            if key not in names:
+                self._admit_name(key)
 
 
 class XmlPartReader:
@@ -67,6 +281,10 @@ class XmlPartReader:
         "_archive",
         "max_part_bytes",
         "max_part_elements",
+        "max_part_attributes",
+        "max_tag_bytes",
+        "max_xml_name_chars",
+        "max_part_distinct_names",
         "max_xml_bytes",
         "xml_bytes",
     )
@@ -77,11 +295,19 @@ class XmlPartReader:
         *,
         max_part_bytes: int,
         max_part_elements: int,
+        max_part_attributes: int,
+        max_tag_bytes: int,
+        max_xml_name_chars: int,
+        max_part_distinct_names: int,
         max_xml_bytes: int,
     ) -> None:
         self._archive = archive
         self.max_part_bytes = max_part_bytes
         self.max_part_elements = max_part_elements
+        self.max_part_attributes = max_part_attributes
+        self.max_tag_bytes = max_tag_bytes
+        self.max_xml_name_chars = max_xml_name_chars
+        self.max_part_distinct_names = max_part_distinct_names
         self.max_xml_bytes = max_xml_bytes
         self.xml_bytes = 0
 
@@ -114,18 +340,17 @@ class XmlPartReader:
             raise ParseError(f"PPTX package is missing the part {name!r}.") from exc
 
         root: Element | None = None
-        elements = 0
+        account = _PartAccount(name, self)
+        parser = DefusedElementTree.DefusedXMLParser(target=TreeBuilder(), forbid_dtd=True)
+        # Free to take: TreeBuilder has no start_ns and only "start" events
+        # are requested, so nothing else installs this handler.
+        parser.parser.StartNamespaceDeclHandler = account.on_namespace
         with entry_ctx as entry:
             stream = _GovernedPartStream(entry, self, name)
             for _event, elem in DefusedElementTree.iterparse(
-                stream, events=("start",), forbid_dtd=True
+                stream, events=("start",), parser=parser
             ):
-                elements += 1
-                if elements > self.max_part_elements:
-                    raise ParseError(
-                        f"PPTX part {name!r} has more than {self.max_part_elements} "
-                        "XML elements (pptx_max_part_elements exceeded)."
-                    )
+                account.on_element(elem)
                 if root is None:
                     root = elem
         if root is None:

@@ -990,29 +990,65 @@ class Settings(BaseSettings):
 
     # --- PPTX ingestion bound (ingesta-pptx) ---------------------------------- #
     # Three layers, mirroring XLSX's shape (infrastructure/parsers/pptx_bounds.py):
-    #   1. Container: archive_bounds with the SHARED ooxml_max_decompressed_bytes /
-    #      ooxml_max_members above, unchanged. No PPTX-specific container cap: a
-    #      deck's bulk is media (JPEG/PNG/MP4, already compressed, so decompressed
-    #      ~= compressed <= upload_max_bytes); that bound's job is XML bombs.
-    #   2. Per XML part: a governed read capped in bytes AND in parsed elements —
-    #      each part is parsed into a DOM (one at a time, freed before the next),
-    #      so the element count is what bounds that DOM's size, not the bytes.
+    #   1. Container: archive_bounds with the SHARED ooxml_max_decompressed_bytes
+    #      above, unchanged, but PPTX's OWN member cap (pptx_max_members below:
+    #      a real deck has ~4 members per slide, so the shared 1024 would reject
+    #      a legitimate deck long before pptx_max_slides). No PPTX-specific byte
+    #      cap: a deck's bulk is media (JPEG/PNG/MP4, already compressed, so
+    #      decompressed ~= compressed <= upload_max_bytes); that bound's job is
+    #      XML bombs.
+    #   2. Per XML part: a governed read capped in bytes, parsed elements and
+    #      attributes — each part is parsed into a DOM (one at a time, freed
+    #      before the next), so those counts are what bound that DOM's size,
+    #      not the bytes — AND in the SHAPE of its names (RISK-001): tag size,
+    #      name/URI length and distinct names, because the parser keeps every
+    #      distinct expanded name {uri}local alive for the whole part and expat
+    #      copies the URI into every name it expands.
     #   3. Projection: slides (sldIdLst ENTRIES, not distinct parts), shapes
     #      visited (inside groups too, cumulative), group depth, output bytes.
     # Every cap fails closed with a ParseError naming its own setting — never a
     # silent truncation. NOT MEASURED against a real-deck corpus: the values
     # below are conservative headroom over realistic decks (a slide part is
     # typically 10-100 KB and a few thousand elements); the peak at these
-    # maxima is pinned by tests/unit/test_pptx_parser.py's memory test.
+    # maxima is pinned by tests/unit/test_pptx_memory_ceiling.py. The NAME-SHAPE
+    # caps below ARE measured: four real decks (2026-10-27, 80-260 members)
+    # peaked at a 73-char namespace URI, a 93-char expanded name, 121 distinct
+    # names, a 1,010-byte start tag and 6,171 attributes in one part.
     #
     # Counts sldIdLst entries: one part listed N times would otherwise be
-    # re-parsed N times. A legitimate deck hits ooxml_max_members (1024; each
-    # slide costs 2 members, 4 with notes) long before 1000 slides.
+    # re-parsed N times.
     pptx_max_slides: int = 1_000
+    # Zip members of a deck, passed to archive_bounds INSTEAD of the shared
+    # ooxml_max_members (which stays 1024 for DOCX/XLSX). A slide costs 2
+    # members (part + rels), 4 with notes (the notes part has its own rels),
+    # plus layouts, masters and media: a pptx_max_slides deck with notes is
+    # ~4000+; 8192 is ~2x that.
+    # Same job as the shared cap — each member still allocates a decompressor
+    # in archive_bounds — so it stays a cap, just a deck-sized one.
+    pptx_max_members: int = 8_192
     # Per XML part (slide, notes, presentation, rels), decompressed bytes.
     pptx_max_part_bytes: int = 16_777_216  # 16 MiB
     # Per XML part, parsed elements — bounds the DOM held for one part.
     pptx_max_part_elements: int = 250_000
+    # Per XML part, attributes (namespace declarations included). Without it
+    # the attribute dicts grow with the part's BYTES, not its elements: a
+    # 16 MiB part of short repeated attributes measured 139 MiB, and the
+    # shortest legal shape extrapolates past 200 MiB. 1,000,000 = 4 per element
+    # at pptx_max_part_elements, the shape test_pptx_memory_ceiling.py pins.
+    pptx_max_part_attributes: int = 1_000_000
+    # Per XML part, bytes of ONE markup tag (start/end tag or declaration),
+    # checked on the bytes BEFORE the parser sees them: expat builds every
+    # attribute of a start tag before any Python callback can run, so one
+    # 16 MiB tag of distinct attributes measured 26x its size. Real max: ~1 KB.
+    pptx_max_tag_bytes: int = 65_536  # 64 KiB
+    # Characters of a namespace URI (checked when DECLARED, before any name
+    # uses it) and of an expanded name {uri}local. Every distinct name holds a
+    # copy of its URI and every element/attribute copies it again, so the URI
+    # length multiplies both memory and CPU. Real max: 73 (URI), 93 (name).
+    pptx_max_xml_name_chars: int = 256
+    # Per XML part, distinct names held for the whole parse: expanded element
+    # and attribute names, namespace prefixes and namespace URIs. Real max: 121.
+    pptx_max_part_distinct_names: int = 4_096
     # Cumulative XML bytes parsed across the whole deck, re-reads included.
     # Equal to ooxml_max_decompressed_bytes ON PURPOSE: a deck that parses
     # every part once can never reach it (layer 1 already capped the total),

@@ -16,12 +16,15 @@ from __future__ import annotations
 import builtins
 import io
 import pathlib
+import time
 import zipfile
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from defusedxml.common import DefusedXmlException
 
+import mobeats_kb.infrastructure.parsers.pptx_bounds as pptx_bounds_module
 import mobeats_kb.infrastructure.parsers.pptx_parser as pptx_parser_module
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.chunking import ChunkingService
@@ -238,9 +241,12 @@ def test_pptx_c1_terminal_punctuation_lets_chunking_service_snap_boundaries_to_l
 # ===========================================================================
 
 
-def test_pptx_reuses_the_ooxml_decompression_bound_unmodified(
+def test_pptx_reuses_the_ooxml_decompression_bound_with_its_own_member_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The shared byte cap, but PPTX's own member cap: a 1000-slide deck has
+    ~4 members per slide, far beyond the shared ooxml_max_members (1024),
+    which stays as is for DOCX/XLSX."""
     calls: list[dict[str, Any]] = []
     real = pptx_parser_module.assert_decompression_within_bounds
 
@@ -251,10 +257,17 @@ def test_pptx_reuses_the_ooxml_decompression_bound_unmodified(
     monkeypatch.setattr(pptx_parser_module, "assert_decompression_within_bounds", spy)
     monkeypatch.setenv("OOXML_MAX_DECOMPRESSED_BYTES", "999999")
     monkeypatch.setenv("OOXML_MAX_MEMBERS", "77")
+    monkeypatch.setenv("PPTX_MAX_MEMBERS", "88")
 
     PPTXParser().parse(c.build_deck([c.Slide(shapes=c.title("Hola"))]))
 
-    assert calls == [{"max_total_bytes": 999_999, "max_members": 77}]
+    assert calls == [
+        {
+            "max_total_bytes": 999_999,
+            "max_members": 88,
+            "max_members_setting": "pptx_max_members",
+        }
+    ]
 
 
 def test_pptx_zip_bomb_is_rejected_by_the_decompression_bound(
@@ -271,9 +284,31 @@ def test_pptx_zip_bomb_is_rejected_by_the_decompression_bound(
 def test_pptx_too_many_members_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     raw = c.many_members_deck(member_count=60)
     assert c.verify_package_shape(raw)["members"] == 60
-    monkeypatch.setenv("OOXML_MAX_MEMBERS", "50")
+    monkeypatch.setenv("PPTX_MAX_MEMBERS", "50")
 
-    with pytest.raises(ParseError, match="members"):
+    with pytest.raises(ParseError, match="pptx_max_members"):
+        PPTXParser().parse(raw)
+
+
+def test_pptx_deck_with_more_members_than_the_shared_ooxml_cap_is_accepted() -> None:
+    """350 real slides with notes: 3 members per slide, 1054 in total — over
+    the shared ooxml_max_members (1024) that still governs DOCX/XLSX."""
+    raw = c.legit_many_members_deck(slides=350)
+    shape = c.verify_package_shape(raw)
+    assert shape["members"] == 1_054
+    assert shape["members"] > get_settings().ooxml_max_members
+
+    lines = PPTXParser().parse(raw).split("\n")
+
+    assert len(lines) == 700  # one title line and one notes line per slide
+    assert lines[-1] == "Diapositiva 350 | Notas: Nota 349."
+
+
+def test_pptx_members_beyond_pptx_max_members_are_rejected_naming_the_setting() -> None:
+    raw = c.many_members_deck(member_count=8_193)
+    assert c.verify_package_shape(raw)["members"] == 8_193
+
+    with pytest.raises(ParseError, match=r"limit of 8192 \(pptx_max_members exceeded\)"):
         PPTXParser().parse(raw)
 
 
@@ -469,4 +504,176 @@ def test_pptx_cumulative_xml_bytes_cap_bounds_repeated_slide_reads(
     monkeypatch.setenv("PPTX_MAX_XML_BYTES", "100000")
 
     with pytest.raises(ParseError, match="pptx_max_xml_bytes"):
+        PPTXParser().parse(raw)
+
+
+# ===========================================================================
+# Requirement: pptx-projection-bounds — XML name shape (RISK-001)
+#
+# Every attack below runs at the SHIPPED defaults: what is pinned is that the
+# default caps reject the measured shape, not that some cap can be lowered
+# until it does. Each fixture's shape is measured with raw pyexpat
+# (``c.measure_xml_names``) before it is trusted.
+# ===========================================================================
+
+_SLIDE_PART = "ppt/slides/slide1.xml"
+# The URI is rejected when DECLARED (expat's StartNamespaceDeclHandler), before
+# any name expands it — not later by the per-element name check, which only
+# runs after a whole 16 KiB feed has already been expanded.
+_REJECTED_AT_DECLARATION = r"namespace URI longer than 256 characters \(pptx_max_xml_name_chars"
+
+
+def _slide_shape(raw: bytes) -> dict[str, int]:
+    return c.measure_xml_names(c.read_part(raw, _SLIDE_PART))
+
+
+def test_pptx_real_ooxml_namespaces_and_alternate_content_still_parse() -> None:
+    """Control: the namespaces, extension URIs, mc:AlternateContent and long
+    alt text PowerPoint really writes stay inside every name-shape cap."""
+    raw = c.build_deck([c.legit_namespaces_slide()])
+    shape = _slide_shape(raw)
+    assert shape["ns_declarations"] >= 10
+    assert 50 <= shape["max_uri_chars"] < 100
+    assert shape["max_tag_bytes"] > 4_000  # the 4 KB alt text is one attribute
+
+    assert PPTXParser().parse(raw) == (
+        "Diapositiva 1 | Título: Resultados | Texto con extensiones | Contenido moderno."
+    )
+
+
+def test_pptx_long_namespace_uri_with_distinct_names_is_rejected_by_the_name_cap() -> None:
+    """Shape A: a 16 KiB URI behind 400 distinct names — a ~30 KB part whose
+    parse would hold ~uri x names (12.5 MiB here, GBs at a 1 MiB part)."""
+    raw = c.build_deck([c.long_namespace_distinct_names_slide(uri_chars=16_384, names=400)])
+    shape = _slide_shape(raw)
+    assert shape["max_uri_chars"] == 16_384
+    assert shape["distinct_names"] > 400
+
+    with pytest.raises(ParseError, match=_REJECTED_AT_DECLARATION):
+        PPTXParser().parse(raw)
+
+
+def test_pptx_same_long_name_repeated_is_rejected_fast_by_the_name_cap() -> None:
+    """Shape B: one name in a 16 KiB namespace repeated 20,000 times. Memory
+    is flat, CPU is uri x elements. It must fail BY THE CAP, at the
+    declaration, not after paying for the copies."""
+    raw = c.build_deck([c.same_long_name_repeated_slide(uri_chars=16_384, repeats=20_000)])
+    shape = _slide_shape(raw)
+    assert shape["max_uri_chars"] == 16_384
+    assert shape["elements"] > 20_000
+
+    started = time.perf_counter()
+    with pytest.raises(ParseError, match=_REJECTED_AT_DECLARATION):
+        PPTXParser().parse(raw)
+    assert time.perf_counter() - started < 5.0
+
+
+def test_pptx_attribute_flood_on_one_element_is_rejected_by_the_tag_cap() -> None:
+    """Shape C: 20,000 distinct attributes on ONE element (a ~190 KB start
+    tag). expat builds them all before any callback runs, so only a bound
+    applied to the bytes BEFORE the parser sees them can stop it."""
+    raw = c.build_deck([c.attribute_flood_element_slide(attributes=20_000)])
+    shape = _slide_shape(raw)
+    assert shape["max_tag_bytes"] > 150_000
+
+    with pytest.raises(ParseError, match="pptx_max_tag_bytes"):
+        PPTXParser().parse(raw)
+
+
+def test_pptx_distinct_name_flood_is_rejected_by_the_distinct_names_cap() -> None:
+    raw = c.build_deck([c.distinct_names_slide(names=5_000)])
+    shape = _slide_shape(raw)
+    assert shape["distinct_names"] > 5_000
+    assert shape["max_uri_chars"] < 100  # no long URI: the count alone trips it
+
+    with pytest.raises(ParseError, match="pptx_max_part_distinct_names"):
+        PPTXParser().parse(raw)
+
+
+def test_pptx_namespace_prefix_flood_counts_against_the_distinct_names_cap() -> None:
+    """5,000 distinct prefixes for ONE short URI: no new element or attribute
+    name, but expat keeps every distinct prefix for the whole part."""
+    raw = c.build_deck([c.namespace_prefix_flood_slide(prefixes=5_000)])
+    shape = _slide_shape(raw)
+    assert shape["distinct_prefixes"] > 5_000
+    assert shape["distinct_names"] < 100
+
+    with pytest.raises(ParseError, match="pptx_max_part_distinct_names"):
+        PPTXParser().parse(raw)
+
+
+@pytest.mark.parametrize(
+    "slide",
+    [
+        c.attribute_dense_slide(elements=200, attributes_per_element=10),
+        c.namespace_declaration_dense_slide(elements=2_000),
+    ],
+    ids=["attributes", "namespace_declarations"],
+)
+def test_pptx_attribute_dense_part_is_rejected_by_the_part_attributes_cap(
+    slide: c.Slide, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Short, repeated attribute names in tags of ordinary size: neither the
+    tag nor the name caps see anything, and the attribute dicts grow with the
+    part's bytes. Namespace declarations are attribute syntax too."""
+    raw = c.build_deck([slide])
+    shape = _slide_shape(raw)
+    assert shape["attributes"] + shape["ns_declarations"] > 2_000
+    assert shape["distinct_names"] < 100
+    monkeypatch.setenv("PPTX_MAX_PART_ATTRIBUTES", "1000")
+
+    with pytest.raises(ParseError, match="pptx_max_part_attributes"):
+        PPTXParser().parse(raw)
+
+
+def _every_chunking(doc: bytes) -> Iterator[list[bytes]]:
+    """The document whole, split in two at EVERY offset, and byte by byte."""
+    yield [doc]
+    for cut in range(1, len(doc)):
+        yield [doc[:cut], doc[cut:]]
+    yield [doc[k : k + 1] for k in range(len(doc))]
+
+
+def _scan(chunks: list[bytes], *, max_tag_bytes: int) -> None:
+    scanner = pptx_bounds_module._MarkupScanner("ppt/slides/slide1.xml", max_tag_bytes)
+    for chunk in chunks:
+        scanner.feed(chunk)
+
+
+# Comments, CDATA sections and PIs may hold quotes and ">" — if the scanner
+# read them as tag syntax its quote state would drift from expat's, and a
+# later tag could hide behind a ">" inside an attribute value.
+_DESYNC_PRELUDE = b"<!-- \" ' > --><![CDATA[ \" ' > ]]><?pi \" ' > ?>"
+
+
+def test_pptx_tag_cap_is_exact_across_every_chunk_split_and_skips_comments_cdata_and_pis() -> None:
+    """The scanner sees the part in parser-sized chunks; a tag (or an
+    opener such as ``<![CDATA[``) can be cut anywhere. Exact at the cap:
+    a tag of ``cap`` bytes passes and one of ``cap + 1`` fails, whatever the
+    chunking — and markup that is NOT tag syntax is never charged."""
+    cap = 48
+    tag_at_cap = b'<e z=">" a="' + b"v" * (cap - 15) + b'"/>'
+    assert len(tag_at_cap) == cap
+    tag_over_cap = tag_at_cap.replace(b'a="', b'a="v', 1)
+    long_comment = b"<!-- <fake " + b"x" * 200 + b"> -->"  # not a tag: never charged
+    admitted = (
+        b'<?xml version="1.0"?><r>' + _DESYNC_PRELUDE + long_comment + tag_at_cap + b"x > y</r>"
+    )
+    rejected = b'<?xml version="1.0"?><r>' + _DESYNC_PRELUDE + tag_over_cap + b"</r>"
+
+    for chunks in _every_chunking(admitted):
+        _scan(chunks, max_tag_bytes=cap)
+    for chunks in _every_chunking(rejected):
+        with pytest.raises(ParseError, match="pptx_max_tag_bytes"):
+            _scan(chunks, max_tag_bytes=cap)
+
+
+def test_pptx_utf16_part_is_rejected_before_parsing() -> None:
+    """The tag cap reads UTF-8 bytes; expat auto-detects UTF-16 from the
+    first bytes whatever it is told, so a UTF-16 part would be measured in
+    the wrong alphabet. PowerPoint never writes one."""
+    raw = c.utf16_slide_deck("Hola")
+    assert c.read_part(raw, _SLIDE_PART)[:2] == b"\xff\xfe"
+
+    with pytest.raises(ParseError, match="UTF-16"):
         PPTXParser().parse(raw)

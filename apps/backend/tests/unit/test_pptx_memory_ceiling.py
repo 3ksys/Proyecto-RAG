@@ -13,7 +13,7 @@ Why a separate file: the element-cap case takes 70-130 s under
 import), so it belongs with the other memory-ceiling modules
 (``pytest.mark.memory``), not in the fast unit file.
 
-The two shapes, each at the caps that bound it:
+The three shapes, each at the caps that bound it:
     - ``every_part_at_element_cap``: every parsed part (presentation,
       presentation rels, slide, slide rels, notes) at ``pptx_max_part_elements``
       with attribute-heavy elements — the costliest DOM a part can buy. The
@@ -21,6 +21,12 @@ The two shapes, each at the caps that bound it:
       peak would be ~5x one DOM and this test fails.
     - ``text_at_part_and_output_caps``: one text run just under
       ``pptx_max_part_bytes`` that projects just under ``pptx_max_output_bytes``.
+    - ``name_shapes_at_caps`` (RISK-001): the first shape with its slide ALSO
+      at every name-shape cap — a namespace URI as long as
+      ``pptx_max_xml_name_chars`` allows, ``pptx_max_part_distinct_names``
+      names in it, one tag at the edge of ``pptx_max_tag_bytes`` — while
+      still at the element and attribute caps. What the name caps still
+      admit, stacked on the costliest DOM.
 """
 
 from __future__ import annotations
@@ -41,7 +47,10 @@ _SETTINGS = get_settings()
 # 128,860,456 B (122.9 MiB) — the same as ONE flooded part parsed alone
 # (122.8 MiB), which is what shows only one DOM is alive at a time;
 # text_at_part_and_output_caps peaks at 50,346,309 B (48.0 MiB). Margin to
-# the ceiling: 30%.
+# the ceiling: 30%. Re-measured after the RISK-001 correction (same day,
+# outside pytest): 122.8 / 48.0 MiB unchanged, and name_shapes_at_caps
+# peaks at 125.9 MiB — the name caps cost ~3 MiB on top of the worst DOM.
+# Margin to the ceiling: 21%.
 _DECLARED_CEILING_BYTES = 167_772_160  # 160 MiB
 # Non-vacuity floor: a fixture rejected before any DOM is built peaks at a
 # few KB — passing the ceiling that way would prove nothing.
@@ -53,6 +62,32 @@ _EVERY_PART_AT_ELEMENT_CAP = pptx_corpus.every_part_at_element_cap_deck(
 _TEXT_AT_PART_AND_OUTPUT_CAPS = pptx_corpus.build_deck(
     [pptx_corpus.text_heavy_slide(text_bytes=_SETTINGS.pptx_max_part_bytes - 4096)]
 )
+_NAME_SHAPES_AT_CAPS = pptx_corpus.name_shapes_at_caps_deck(
+    elements=_SETTINGS.pptx_max_part_elements - 50,
+    name_chars=_SETTINGS.pptx_max_xml_name_chars,
+    distinct_names=_SETTINGS.pptx_max_part_distinct_names,
+    tag_bytes=_SETTINGS.pptx_max_tag_bytes,
+)
+
+
+def test_name_shapes_fixture_sits_at_the_name_caps() -> None:
+    """The fixture must really be AT the name-shape caps (and admitted by
+    them), or the ceiling below would be measured on a cheaper shape."""
+    shape = pptx_corpus.measure_xml_names(
+        pptx_corpus.read_part(_NAME_SHAPES_AT_CAPS, "ppt/slides/slide1.xml")
+    )
+    names_cap = _SETTINGS.pptx_max_part_distinct_names
+    names = shape["distinct_names"] + shape["distinct_prefixes"] + shape["distinct_uris"]
+    assert names_cap - 100 < names <= names_cap
+    assert shape["max_name_chars"] == _SETTINGS.pptx_max_xml_name_chars
+    assert (
+        _SETTINGS.pptx_max_tag_bytes - 512 < shape["max_tag_bytes"] <= _SETTINGS.pptx_max_tag_bytes
+    )
+    assert shape["elements"] <= _SETTINGS.pptx_max_part_elements
+    assert _SETTINGS.pptx_max_part_elements - 100 < shape["elements"]
+    attributes = shape["attributes"] + shape["ns_declarations"]
+    assert _SETTINGS.pptx_max_part_attributes - 10_000 < attributes
+    assert attributes <= _SETTINGS.pptx_max_part_attributes
 
 
 @pytest.mark.parametrize(
@@ -60,8 +95,13 @@ _TEXT_AT_PART_AND_OUTPUT_CAPS = pptx_corpus.build_deck(
     [
         (_EVERY_PART_AT_ELEMENT_CAP, 0),
         (_TEXT_AT_PART_AND_OUTPUT_CAPS, _SETTINGS.pptx_max_output_bytes - 8192),
+        (_NAME_SHAPES_AT_CAPS, 0),
     ],
-    ids=["every_part_at_element_cap", "text_at_part_and_output_caps"],
+    ids=[
+        "every_part_at_element_cap",
+        "text_at_part_and_output_caps",
+        "name_shapes_at_caps",
+    ],
 )
 def test_pptx_peak_memory_at_budget_maxima_stays_under_declared_ceiling(
     raw: bytes, expected_output_min_bytes: int

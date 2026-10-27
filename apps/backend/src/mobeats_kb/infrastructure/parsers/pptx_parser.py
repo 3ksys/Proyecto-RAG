@@ -38,10 +38,14 @@ DOCX/XLSX (``Parser`` ABC): the worker turns it into ``no_text_extracted``.
 
 Bound, three layers (settings in ``api/settings.py``, ``pptx_*``):
     1. ``archive_bounds.assert_decompression_within_bounds`` with the shared
-       ``ooxml_*`` settings, unchanged — called BEFORE anything else, OUTSIDE
-       the ``try`` (same call site as ``docx_parser.py``) so its diagnostic
-       reaches the operator verbatim.
-    2. ``XmlPartReader``: per-part bytes and elements, cumulative bytes.
+       ``ooxml_max_decompressed_bytes`` and PPTX's own ``pptx_max_members``
+       (the shared 1024 would reject a legitimate deck long before
+       ``pptx_max_slides``) — called BEFORE anything else, OUTSIDE the ``try``
+       (same call site as ``docx_parser.py``) so its diagnostic reaches the
+       operator verbatim.
+    2. ``XmlPartReader``: per-part bytes, elements and attributes, cumulative
+       bytes, and the shape of the names (tag bytes, name/URI length,
+       distinct names) — see ``pptx_bounds``.
     3. ``ProjectionBudget``: slides, shapes, group depth, output bytes.
 """
 
@@ -299,7 +303,8 @@ class PPTXParser(Parser):
         assert_decompression_within_bounds(
             raw,
             max_total_bytes=settings.ooxml_max_decompressed_bytes,
-            max_members=settings.ooxml_max_members,
+            max_members=settings.pptx_max_members,
+            max_members_setting="pptx_max_members",
         )
 
         try:
@@ -320,6 +325,10 @@ def _project_deck(archive: zipfile.ZipFile, settings: Settings) -> list[str]:
         archive,
         max_part_bytes=settings.pptx_max_part_bytes,
         max_part_elements=settings.pptx_max_part_elements,
+        max_part_attributes=settings.pptx_max_part_attributes,
+        max_tag_bytes=settings.pptx_max_tag_bytes,
+        max_xml_name_chars=settings.pptx_max_xml_name_chars,
+        max_part_distinct_names=settings.pptx_max_part_distinct_names,
         max_xml_bytes=settings.pptx_max_xml_bytes,
     )
     budget = ProjectionBudget(

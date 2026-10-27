@@ -166,6 +166,28 @@ def test_member_count_over_limit_raises_parse_error() -> None:
         assert_decompression_within_bounds(raw, max_total_bytes=104_857_600, max_members=3)
 
 
+def test_member_cap_message_names_a_setting_only_when_the_caller_passes_one() -> None:
+    """ingesta-pptx: PPTX passes its own ``pptx_max_members`` and asks the
+    diagnostic to name it. Every other caller passes no label, and its
+    message must stay byte-for-byte what it was."""
+    raw = _build_zip({f"tiny{i}.bin": b"x" for i in range(5)})
+
+    with pytest.raises(ParseError) as unlabelled:
+        assert_decompression_within_bounds(raw, max_total_bytes=104_857_600, max_members=3)
+    assert str(unlabelled.value) == "Archive has 5 members, exceeding the configured limit of 3."
+
+    with pytest.raises(ParseError) as labelled:
+        assert_decompression_within_bounds(
+            raw,
+            max_total_bytes=104_857_600,
+            max_members=3,
+            max_members_setting="pptx_max_members",
+        )
+    assert str(labelled.value) == (
+        "Archive has 5 members, exceeding the configured limit of 3 (pptx_max_members exceeded)."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Happy path — within cap, completes without raising.
 # ---------------------------------------------------------------------------
