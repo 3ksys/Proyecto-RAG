@@ -621,7 +621,7 @@ class Settings(BaseSettings):
     # --- OOXML decompression bound (ingest-markdown-json-and-decompression-bound,
     # design.md D1/D4, closes RISK-002-CAP) ------------------------------------ #
     # Cumulative-across-members cap on bytes ACTUALLY produced while inflating a
-    # zip-container (DOCX today; XLSX/PPTX would reuse the same helper). Flat
+    # zip-container (DOCX and PPTX; XLSX uses its own xlsx_max_decompressed_bytes). Flat
     # bytes, not a ratio — a ratio cap is arithmetically dilutable (design.md D1).
     # Default 100 MiB = 4x upload_max_bytes; measured worst-case legitimate
     # expansion at the time of writing (46.4x on a text-heavy DOCX, 3.11 MiB
@@ -987,6 +987,45 @@ class Settings(BaseSettings):
     # MiB. 36 MiB sits between them with a 13.7% ceiling margin." This
     # assumed charge_output charged UTF-8 bytes (WRONG — see above).
     csv_max_output_bytes: int = 75_497_472  # 72 MiB (corrected, was 36 MiB)
+
+    # --- PPTX ingestion bound (ingesta-pptx) ---------------------------------- #
+    # Three layers, mirroring XLSX's shape (infrastructure/parsers/pptx_bounds.py):
+    #   1. Container: archive_bounds with the SHARED ooxml_max_decompressed_bytes /
+    #      ooxml_max_members above, unchanged. No PPTX-specific container cap: a
+    #      deck's bulk is media (JPEG/PNG/MP4, already compressed, so decompressed
+    #      ~= compressed <= upload_max_bytes); that bound's job is XML bombs.
+    #   2. Per XML part: a governed read capped in bytes AND in parsed elements —
+    #      each part is parsed into a DOM (one at a time, freed before the next),
+    #      so the element count is what bounds that DOM's size, not the bytes.
+    #   3. Projection: slides (sldIdLst ENTRIES, not distinct parts), shapes
+    #      visited (inside groups too, cumulative), group depth, output bytes.
+    # Every cap fails closed with a ParseError naming its own setting — never a
+    # silent truncation. NOT MEASURED against a real-deck corpus: the values
+    # below are conservative headroom over realistic decks (a slide part is
+    # typically 10-100 KB and a few thousand elements); the peak at these
+    # maxima is pinned by tests/unit/test_pptx_parser.py's memory test.
+    #
+    # Counts sldIdLst entries: one part listed N times would otherwise be
+    # re-parsed N times. A legitimate deck hits ooxml_max_members (1024; each
+    # slide costs 2 members, 4 with notes) long before 1000 slides.
+    pptx_max_slides: int = 1_000
+    # Per XML part (slide, notes, presentation, rels), decompressed bytes.
+    pptx_max_part_bytes: int = 16_777_216  # 16 MiB
+    # Per XML part, parsed elements — bounds the DOM held for one part.
+    pptx_max_part_elements: int = 250_000
+    # Cumulative XML bytes parsed across the whole deck, re-reads included.
+    # Equal to ooxml_max_decompressed_bytes ON PURPOSE: a deck that parses
+    # every part once can never reach it (layer 1 already capped the total),
+    # so it only binds re-read amplification (duplicate sldIdLst entries).
+    pptx_max_xml_bytes: int = 104_857_600  # 100 MiB
+    # Shapes visited (p:sp, p:grpSp, p:graphicFrame, p:pic, p:cxnSp, ...),
+    # cumulative across slides and notes, including those inside groups.
+    pptx_max_shapes: int = 100_000
+    # p:grpSp / mc:AlternateContent nesting. Real decks rarely exceed 3-4.
+    pptx_max_group_depth: int = 32
+    # UTF-8 bytes of the projected text. A 500-slide text-heavy deck projects
+    # to a few MiB.
+    pptx_max_output_bytes: int = 16_777_216  # 16 MiB
 
     # --- Aggregate query guard kill switch (tabular-aggregation-guard, design D6) --- #
     # Resolved at the composition root: build_graph chooses the conditional-edge

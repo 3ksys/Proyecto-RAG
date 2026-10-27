@@ -4,9 +4,11 @@ ingest-markdown-json-and-decompression-bound, design.md Decision 1 / Decision 4.
 Closes RISK-002-CAP.
 
 Format-agnostic on purpose: takes only raw bytes + numeric bounds, no DOCX
-knowledge and no ``Settings`` import, so a future XLSX/PPTX parser can reuse
-it unmodified (design.md D4). ``DOCXParser`` is the only caller today; it
-reads ``Settings`` itself and passes the values in here.
+knowledge and no ``Settings`` import, so XLSX/PPTX parsers can reuse it
+unmodified (design.md D4). Callers: ``DOCXParser``, ``XLSXParser`` (with its
+own ``xlsx_max_decompressed_bytes``) and ``PPTXParser`` (ingesta-pptx, with
+the shared ``ooxml_*`` settings); each reads ``Settings`` itself and passes
+the values in here.
 
 Security property this enforces (design.md D1): ``ZipInfo.file_size`` (and
 any other header-declared size) is NEVER trusted — it is attacker-controlled

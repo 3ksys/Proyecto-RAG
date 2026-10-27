@@ -299,6 +299,56 @@ def test_list_supported_types_includes_xlsx_mime() -> None:
 
 
 # ===========================================================================
+# Requirement: pptx-parser (ingesta-pptx, spec text-parsers)
+#
+# Same tripwire as the XLSX pair above: every PPTX-behaviour test in
+# test_pptx_parser.py constructs PPTXParser() directly, never through the
+# registry, so a registry entry aliased to another parser would bypass the
+# whole PPTX bound with every behaviour test still green.
+# ===========================================================================
+
+_PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def test_parser_factory_returns_pptx_parser_for_presentationml_presentation() -> None:
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.parsers.pptx_parser import PPTXParser
+
+    parser = ParserFactory().get_parser(_PPTX_MIME)
+
+    assert isinstance(parser, PPTXParser), (
+        f"{_PPTX_MIME!r} must resolve to a PPTXParser instance, got {type(parser).__name__!r}"
+    )
+
+
+def test_list_supported_types_includes_pptx_mime() -> None:
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    assert _PPTX_MIME in ParserFactory().list_supported_types()
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.12",  # .pptm
+        "application/vnd.openxmlformats-officedocument.presentationml.slideshow",  # .ppsx
+        "application/vnd.openxmlformats-officedocument.presentationml.template",  # .potx
+        "application/vnd.ms-powerpoint",  # legacy binary .ppt
+    ],
+)
+def test_pptx_macro_show_template_and_legacy_variants_are_not_registered(
+    content_type: str,
+) -> None:
+    from mobeats_kb.infrastructure.parsers.parser_factory import (
+        ParserFactory,
+        UnsupportedFormatError,
+    )
+
+    with pytest.raises(UnsupportedFormatError):
+        ParserFactory().get_parser(content_type)
+
+
+# ===========================================================================
 # Requirement: csv-projection-bounds — RowProjectionBudget (task 1.1)
 #
 # Focused test command (tasks.md Suggested Work Units, PR 1):

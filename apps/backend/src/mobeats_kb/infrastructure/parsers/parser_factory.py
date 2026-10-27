@@ -31,6 +31,7 @@ from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
 from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
 from mobeats_kb.infrastructure.parsers.json_parser import JSONParser
 from mobeats_kb.infrastructure.parsers.pdf_parser import PDFParser
+from mobeats_kb.infrastructure.parsers.pptx_parser import PPTXParser
 from mobeats_kb.infrastructure.parsers.txt_parser import TXTParser
 from mobeats_kb.infrastructure.parsers.xlsx_parser import XLSXParser
 
@@ -68,7 +69,8 @@ _TXT_PARSER = TXTParser()
 # aggregate-query guard. tests/unit/rag/test_tabular_formats.py imports THIS registry and
 # fails if a new entry is in neither set. CSV is registered below (ingest-csv-source-type)
 # with its own tabularity decision (product decision P1, NOT user-confirmed) already recorded
-# in rag/tabular_formats.py. Next on the roadmap: PPTX, then OCR.
+# in rag/tabular_formats.py. PPTX is registered below (ingesta-pptx). Next on the
+# roadmap: OCR.
 _REGISTRY: dict[str, Parser] = {
     "application/pdf": PDFParser(),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DOCXParser(),
@@ -103,6 +105,13 @@ _REGISTRY: dict[str, Parser] = {
     # a `.tsv` upload is out of scope (product decision P3, NOT
     # user-confirmed) and stays unselectable in the frontend picker.
     "text/csv": CSVParser(),
+    # ingesta-pptx: registered in the SAME commit as this format's
+    # api/schemas/formats.py _FORMAT_META entry (test_formats_contract.py's
+    # drift gate) and its NON-tabular classification in
+    # tests/unit/rag/test_tabular_formats.py. Only `.pptx` — the macro-enabled
+    # (.pptm), slideshow (.ppsx) and template (.potx) MIME types are NOT
+    # registered. No per-format upload cap (global upload_max_bytes).
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": PPTXParser(),
 }
 
 

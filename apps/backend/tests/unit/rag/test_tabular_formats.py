@@ -27,6 +27,10 @@ _NON_TABULAR_CONTENT_TYPES: frozenset[str] = frozenset(
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",  # DOCX
         "text/plain",
         "text/markdown",
+        # ingesta-pptx: a deck projects slide text, table rows and notes —
+        # prose-like content, not a row-per-record dataset, so aggregate
+        # questions over it are NOT declined by the guard.
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",  # PPTX
     }
 )
 

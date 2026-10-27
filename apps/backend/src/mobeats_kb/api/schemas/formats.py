@@ -57,6 +57,15 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
     # `content_type="text/csv"` still parses correctly (tab is in the
     # delimiter candidate set).
     "text/csv": ("CSV Document", (".csv",)),
+    # ingesta-pptx: added in the SAME commit as the matching parser_factory.py
+    # `_REGISTRY` entry. `.pptx` only — no `.pptm`/`.ppsx`/`.potx`. No
+    # `_FORMAT_MAX_BYTES` entry: the effective cap is the global
+    # upload_max_bytes (a deck's bulk is already-compressed media, so the
+    # container bound, not an upload cap, is what limits expansion).
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": (
+        "PowerPoint Presentation (PPTX)",
+        (".pptx",),
+    ),
 }
 
 # review Unit 2 (RESIL-001): content_type -> the Settings attribute name for

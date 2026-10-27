@@ -92,3 +92,19 @@ def test_format_max_bytes_entries_reference_real_registered_types_and_real_setti
         assert isinstance(own_cap, int) and own_cap > 0, (
             f"Settings.{attr_name} must be a positive int byte cap, got {own_cap!r}"
         )
+
+
+def test_pptx_format_metadata_lists_only_the_pptx_extension_and_the_global_cap() -> None:
+    """ingesta-pptx: `.pptx` is the ONLY extension advertised for the PPTX
+    MIME (no `.pptm`/`.ppsx`/`.potx`), and PPTX has no format-specific cap —
+    its effective upload cap is the global `upload_max_bytes`."""
+    from mobeats_kb.api.schemas.formats import _FORMAT_META, resolve_max_bytes
+    from mobeats_kb.api.settings import get_settings
+
+    pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    label, extensions = _FORMAT_META[pptx]
+
+    assert extensions == (".pptx",)
+    assert "PowerPoint" in label
+    settings = get_settings()
+    assert resolve_max_bytes(pptx, settings) == settings.upload_max_bytes
