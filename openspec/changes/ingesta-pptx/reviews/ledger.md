@@ -73,6 +73,6 @@ Evidencia:
 ## Fuera de alcance
 
 - La misma primitiva existe en XLSX (`xlsx_bounds.py` ~L228 y las hojas que openpyxl lee con
-  `defusedxml` `iterparse`): queda como **S-06** en `docs/planning/pendientes.md`.
+  `defusedxml` `iterparse`): queda como **S-07** en `docs/planning/pendientes.md`.
 
 - Validador acotado: pendiente, sobre el delta `09af0ca9..654acf4d`.

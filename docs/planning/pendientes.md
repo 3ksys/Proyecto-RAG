@@ -103,7 +103,7 @@ verificó que siguiera abierto.
   la propia pestaña **(sin verificar si alcanza)**.
 - [ ] **S-05** Camino a producción (qa-gate, deploy-prod, security scan, WAF, rotar el secret de RDS,
   runner dentro de la VPC): diferido a propósito por la fase MVP. Engram #1707, 2026-07-28.
-- [ ] **S-06** XLSX: amplificación por la forma de los nombres XML, el mismo mecanismo que RISK-001
+- [ ] **S-07** XLSX: amplificación por la forma de los nombres XML, el mismo mecanismo que RISK-001
   de `ingesta-pptx`. `xlsx_bounds.py` (~L228, `[Content_Types].xml`) parsea con `defusedxml`
   `iterparse` acotando solo bytes y elementos, y openpyxl lee hojas y `sharedStrings` con el mismo
   `iterparse` (`xlsx_parser.py` ~L74-90). El parser conserva cada nombre expandido distinto
