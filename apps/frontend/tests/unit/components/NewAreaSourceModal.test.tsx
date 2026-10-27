@@ -307,7 +307,7 @@ describe("NewAreaSourceModal", () => {
 
   it("test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones", async () => {
     withAreaDetail();
-    for (const name of ["acta.doc", "presentacion.pptx"]) {
+    for (const name of ["acta.doc", "video.mp4"]) {
       // `applyAccept: false` — the input's own `accept` would otherwise make
       // user-event silently DROP the file before any change event fires, and
       // the test would pass without ever reaching this component's validation.
