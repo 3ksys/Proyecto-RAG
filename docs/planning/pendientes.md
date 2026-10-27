@@ -100,6 +100,13 @@ verificó que siguiera abierto.
   SDM-Proyectos, Tecnología, ARCOR ni Customer Success N1; (3) Customer Success N1 tiene Arquitectura
   PR pero no el Talento Humano PR que tiene su N2; (4) grants cruzados sueltos: IA N1→Tecnología PR,
   IA N2→SDM-Localizaciones PR, Producto N1→Tecnología PR; (5) una colección vacía sin clasificar.
+  **Evidencia de la corrida en dev (2026-10-27, solo lectura):** de 45 carpetas (15 áreas × P/R/C) solo
+  5 tienen documentos, 120 indexados: Capacitaciones R 74 y P 3, Comercial & Ventas R 32, IA +
+  Microproductos P 9 (1 de 10 sin indexar) y C 2. Patrón configurado: todo nivel ve el Público interno
+  de todas las áreas; en la propia, N1 ve PRC, N2 PR y N3 P; Admin ve PRC en todas. Alcance por usuario:
+  los 3 Admin 120 docs; Capacitaciones N1 y Talento Humano N1 86 (incluyen los 74 R de Capacitaciones);
+  Comercial & Ventas N1 44; el resto 12. 8 de 13 usuarios siguen en Pendiente. Ningún usuario está
+  hoy en Producto N2/N3, así que la observación (1) no afecta a nadie todavía.
 - [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
   aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
   2026-09-02.
