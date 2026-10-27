@@ -90,9 +90,10 @@ verificó que siguiera abierto.
   listado de solo lectura de colección / nivel / usuarios con acceso. Engram #3132, 2026-10-08.
   **Parte A (mecanismo) verificada el 2026-10-27 por `matriz-acceso-retrieval`**: matriz exhaustiva
   Área × Nivel × sensibilidad contra pgvector y OpenSearch reales, sin fugas
-  (`openspec/changes/archive/2026-10-27-matriz-acceso-retrieval/`). **Queda la parte B**: un reporte de
-  solo lectura sobre dev de qué usuarios alcanzan qué colecciones y sensibilidades, para que Tekiio
-  valide su configuración.
+  (`openspec/changes/archive/2026-10-27-matriz-acceso-retrieval/`). **Parte B (herramienta) existe
+  desde el 2026-10-27 por `reporte-accesos`**: `python -m mobeats_kb.infrastructure.ops.access_report
+  --org-id <uuid>` (runbook: `docs/setup/admin-content-grants-runbook.md` §Reporte de accesos). **Queda**:
+  correrlo sobre dev y compartir el reporte con Tekiio para que valide su configuración.
 - [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
   aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
   2026-09-02.
