@@ -67,8 +67,9 @@ verificó que siguiera abierto.
 
 ## Ingesta
 
-- [ ] **I-01** PPTX y OCR: pospuestos por decisión del usuario, no cancelados; PPTX reconfirmado como
-  pendiente el 2026-10-22 al revisar UAT-54777. Engram #2013, 2026-08-18.
+- [ ] **I-01** OCR de PDFs escaneados: pospuesto por decisión del usuario, no cancelado. Engram
+  #2013, 2026-08-18. La mitad PPTX de este punto está **implementada** por `ingesta-pptx`
+  (2026-10-27, pendiente de archivo): el punto queda abierto solo por OCR.
 - [ ] **I-02** El techo de 300 MiB de XLSX no está validado contra el límite de memoria del pod: falta
   medir un workbook cerca de los caps en Linux. Archive de `ingest-xlsx-source-type`, 2026-08-17.
 - [ ] **I-03** Proyección de CSV/XLSX: una columna sin nombre se etiqueta por letra (`L: ARS`) y una
@@ -81,7 +82,12 @@ verificó que siguiera abierto.
   si sigue en el roadmap)**. `estado-actual.md` §9.
 - [ ] **I-07** Formatos viejos de Office `.doc` y `.xls`: el backend solo parsea `.docx` y `.xlsx`.
   Hace falta un parser nuevo por formato. **Medio**. Surgió de UAT-54777, 2026-10-22; mientras tanto,
-  convertir a `.docx`/`.xlsx`.
+  convertir a `.docx`/`.xlsx`. Nota 2026-10-27: `.xls` es el próximo, vía `xlrd` (**Medio**); `.doc`
+  queda diferido hasta que Tekiio confirme que lo necesita — no hay biblioteca pura de Python
+  mantenida, y un binario externo implica `apt` + `subprocess` + 4R completo.
+- [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
+  así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
+  DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
 
 ## Seguridad y permisos
 
