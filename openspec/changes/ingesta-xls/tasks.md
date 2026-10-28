@@ -85,7 +85,7 @@ Chain strategy: pending
   transient half): `_REGISTRY` in `parser_factory.py` (update the roadmap comment),
   `_FORMAT_META` + `_FORMAT_MAX_BYTES` in `api/schemas/formats.py`, `TABULAR_CONTENT_TYPES` in
   `rag/tabular_formats.py`.
-- [ ] B.2 **Drive.** In `tests/unit/test_sync_drive_corpus.py` (reuse its fakes):
+- [x] B.2 **Drive.** In `tests/unit/test_sync_drive_corpus.py` (reuse its fakes):
   `test_drive_xls_binary_is_dispatched_with_the_ms_excel_content_type`,
   `test_drive_xls_over_the_xls_cap_fails_as_too_large`,
   `test_drive_previously_failed_xls_with_unchanged_bytes_is_not_reingested`. No production change is

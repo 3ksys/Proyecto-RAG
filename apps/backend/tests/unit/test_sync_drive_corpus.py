@@ -1615,3 +1615,159 @@ async def test_the_ceiling_is_the_one_of_the_destination_format_not_the_global_o
 
     assert queue.enqueued == [], "el tope del formato aprieta el global, y este archivo no entra"
     assert next(iter(writer.rows.values())).status == "failed"
+
+
+# --------------------------------------------------------------------------- #
+# ingesta-xls — spec text-parsers §xls-format-registration, Drive paragraph.
+# No production change: registering the MIME is what makes Drive `.xls` files
+# ingest, and `resolve_max_bytes` is what gives them the XLS cap.
+# --------------------------------------------------------------------------- #
+
+XLS_MIME = "application/vnd.ms-excel"
+
+
+def _real_max_bytes_for(content_type: str) -> int:
+    """The production wiring of `infrastructure/workers/sync_drive.py`."""
+    from mobeats_kb.api.schemas.formats import resolve_max_bytes
+    from mobeats_kb.api.settings import get_settings
+
+    return resolve_max_bytes(content_type, get_settings())
+
+
+def _xls_file(size: int | None = None) -> DriveFile:
+    return DriveFile(
+        file_id="xls1",
+        name="ventas.xls",
+        mime_type=XLS_MIME,
+        parents=(LINKED_FOLDER,),
+        size=size,
+    )
+
+
+@pytest.mark.asyncio
+async def test_drive_xls_binary_is_dispatched_with_the_ms_excel_content_type() -> None:
+    """A Drive `.xls` is downloaded (not exported) and its source carries the
+    XLS content type, which the worker resolves to a genuine XLSParser."""
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.parsers.xls_parser import XLSParser
+
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    planilla = _xls_file(size=get_settings().xls_max_upload_bytes)
+    drive = _FakeDrive(
+        files={"xls1": planilla, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(planilla),
+        content={"xls1": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 xls bytes"},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+
+    await _use_case(
+        drive=drive,
+        repository=repository,
+        queue=queue,
+        writer=writer,
+        max_bytes_for=_real_max_bytes_for,
+    ).run(ORG, DRIVE)
+
+    assert drive.download_calls == ["xls1"]
+    assert drive.export_calls == []
+    assert len(queue.enqueued) == 1
+    source_id = queue.enqueued[0][1]["source_id"]
+    config = writer.rows[source_id].config
+    assert config["content_type"] == XLS_MIME
+    assert config["filename"] == "ventas.xls"
+    assert isinstance(ParserFactory().get_parser(config["content_type"]), XLSParser)
+
+
+@pytest.mark.asyncio
+async def test_drive_xls_over_the_xls_cap_fails_as_too_large() -> None:
+    """One byte over `xls_max_upload_bytes` — still well under the global
+    `upload_max_bytes` — fails as too large before any download."""
+    from mobeats_kb.api.settings import get_settings
+
+    settings = get_settings()
+    over = settings.xls_max_upload_bytes + 1
+    assert over < settings.upload_max_bytes, "setup: only the XLS cap can reject this file"
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    planilla = _xls_file(size=over)
+    drive = _FakeDrive(
+        files={"xls1": planilla, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(planilla),
+        content={"xls1": b"x" * 100},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+
+    await _use_case(
+        drive=drive,
+        repository=repository,
+        queue=queue,
+        writer=writer,
+        max_bytes_for=_real_max_bytes_for,
+    ).run(ORG, DRIVE)
+
+    assert drive.download_calls == []
+    assert queue.enqueued == []
+    fila = next(iter(writer.rows.values()))
+    assert fila.status == "failed"
+    assert "drive_too_large" in str(fila.config.get("error", ""))
+    assert str(settings.xls_max_upload_bytes) in str(fila.config.get("error", ""))
+
+
+@pytest.mark.asyncio
+async def test_drive_previously_failed_xls_with_unchanged_bytes_is_not_reingested() -> None:
+    """A `.xls` that failed before this change (`parse_failed`, unsupported
+    format) has an `ingested` file-state row holding the hash of that attempt.
+    A Drive change that re-drains it with the SAME bytes ends in
+    `skipped_same_hash`: no automatic retry, no backfill."""
+    import hashlib
+
+    from tests.support.drive_sync_doubles import FakeEventLog
+
+    content = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 unchanged xls bytes"
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    writer = _FakeSourceWriter()
+    writer.add_drive(INGESTED_ID, name="ventas.xls", status="failed")
+    repository.file_states[(ORG, DRIVE, "xls1")] = DriveFileState(
+        org_id=ORG,
+        drive_id=DRIVE,
+        file_id="xls1",
+        collection_id=COLLECTION,
+        state="ingested",
+        relative_path="Confidencial/ventas.xls",
+        source_id=INGESTED_ID,
+        content_hash=hashlib.sha256(content).hexdigest(),
+    )
+    planilla = _xls_file(size=len(content))
+    drive = _FakeDrive(
+        files={"xls1": planilla, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(planilla),
+        content={"xls1": content},
+    )
+    queue = _FakeQueue()
+    storage = _FakeStorage()
+    events = FakeEventLog()
+
+    await _use_case(
+        drive=drive,
+        repository=repository,
+        queue=queue,
+        storage=storage,
+        writer=writer,
+        event_log=events,
+        max_bytes_for=_real_max_bytes_for,
+    ).run(ORG, DRIVE)
+
+    assert drive.download_calls == ["xls1"], "setup: the change re-drained and dispatched it"
+    assert "skipped_same_hash" in events.codes
+    assert queue.enqueued == []
+    assert storage.objects == {}
+    assert writer.rows[INGESTED_ID].status == "failed"
+    assert repository.file_states[(ORG, DRIVE, "xls1")].state == "ingested"
