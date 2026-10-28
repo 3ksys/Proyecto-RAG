@@ -24,12 +24,12 @@ from typing import Any
 import pytest
 from defusedxml.common import DefusedXmlException
 
-import mobeats_kb.infrastructure.parsers.pptx_bounds as pptx_bounds_module
 import mobeats_kb.infrastructure.parsers.pptx_parser as pptx_parser_module
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.chunking import ChunkingService
 from mobeats_kb.infrastructure.parsers.base import ParseError
 from mobeats_kb.infrastructure.parsers.pptx_parser import PPTXParser
+from mobeats_kb.infrastructure.parsers.xml_shape_guard import MarkupScanner, NameShapeCaps
 from tests.support import pptx_corpus as c
 
 # ===========================================================================
@@ -635,7 +635,13 @@ def _every_chunking(doc: bytes) -> Iterator[list[bytes]]:
 
 
 def _scan(chunks: list[bytes], *, max_tag_bytes: int) -> None:
-    scanner = pptx_bounds_module._MarkupScanner("ppt/slides/slide1.xml", max_tag_bytes)
+    caps = NameShapeCaps(
+        format_name="PPTX",
+        max_tag_bytes=max_tag_bytes,
+        max_xml_name_chars=256,
+        max_part_distinct_names=4_096,
+    )
+    scanner = MarkupScanner("ppt/slides/slide1.xml", caps)
     for chunk in chunks:
         scanner.feed(chunk)
 

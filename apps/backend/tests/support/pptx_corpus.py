@@ -24,6 +24,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from xml.sax.saxutils import escape
 
+# Re-exported: the PPTX tests measure their fixtures through this module.
+from tests.support.xml_shape import measure_xml_names as measure_xml_names
+from tests.support.xml_shape import read_part as read_part
+
 NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -559,73 +563,6 @@ NS_V = "urn:schemas-microsoft-com:vml"
 
 # An extension namespace for attack fixtures that must NOT trip the URI cap.
 _NS_EXT = "http://example.com/ooxml/extension/2026"
-
-
-def read_part(raw: bytes, name: str) -> bytes:
-    """The decompressed bytes of member ``name`` of package ``raw``."""
-    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        return zf.read(name)
-
-
-def measure_xml_names(xml: bytes) -> dict[str, int]:
-    """Name-shape statistics of ONE XML part, measured with raw ``pyexpat``
-    (independent of the parser under test), so a test can prove a fixture
-    has the shape it claims before trusting it.
-
-    Keys: ``max_uri_chars`` (longest namespace URI declared),
-    ``ns_declarations``, ``distinct_prefixes``, ``distinct_uris``,
-    ``distinct_names`` (expanded
-    element + attribute names), ``max_name_chars`` (longest expanded name,
-    ``{uri}local`` form), ``attributes`` (element attributes, declarations
-    excluded), ``elements`` and ``max_tag_bytes`` (longest start tag, UTF-8).
-    """
-    from xml.parsers import expat
-
-    stats = {
-        "max_uri_chars": 0,
-        "ns_declarations": 0,
-        "elements": 0,
-        "attributes": 0,
-        "max_name_chars": 0,
-    }
-    names: set[str] = set()
-    prefixes: set[str] = set()
-    uris: set[str] = set()
-
-    def expanded(name: str) -> str:
-        return "{" + name if "}" in name else name
-
-    def on_ns(prefix: str | None, uri: str | None) -> None:
-        stats["ns_declarations"] += 1
-        stats["max_uri_chars"] = max(stats["max_uri_chars"], len(uri or ""))
-        prefixes.add(prefix or "")
-        uris.add(uri or "")
-
-    def on_start(tag: str, attrs: list[str]) -> None:
-        stats["elements"] += 1
-        stats["attributes"] += len(attrs) // 2
-        for name in [tag, *attrs[0::2]]:
-            full = expanded(name)
-            names.add(full)
-            stats["max_name_chars"] = max(stats["max_name_chars"], len(full))
-
-    parser = expat.ParserCreate(None, "}")
-    parser.ordered_attributes = True
-    parser.StartNamespaceDeclHandler = on_ns
-    parser.StartElementHandler = on_start
-    parser.Parse(xml, True)
-
-    max_tag = 0
-    for token in xml.split(b"<")[1:]:
-        if token[:1] not in (b"/", b"!", b"?"):
-            # A start tag ends at its first ">" outside quotes; the fixtures
-            # here never put ">" inside an attribute value.
-            max_tag = max(max_tag, token.find(b">") + 2)
-    stats["distinct_names"] = len(names)
-    stats["distinct_prefixes"] = len(prefixes)
-    stats["distinct_uris"] = len(uris)
-    stats["max_tag_bytes"] = max_tag
-    return stats
 
 
 def legit_namespaces_slide() -> Slide:
