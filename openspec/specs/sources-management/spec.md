@@ -55,6 +55,8 @@
 > Delta de origen: `openspec/changes/archive/2026-10-08-fuentes-carga-acotada/specs/sources-management/spec.md`. Evidencia, review y trabajo abierto (verificación manual post-deploy en SigNoz y en pantalla) en `sdd/fuentes-carga-acotada/archive-report` (Engram).
 > **Modificado por `alta-de-fuente-formatos-del-backend`** (carril Chico, solo frontend, UAT-54777, archivado el 2026-10-22). **Modificó 1**: `alta-por-conector-retenida-sin-punto-de-entrada` (la única línea que cambia es el THEN del escenario del botón "+ Nueva fuente": "dropzone de `.csv`" pasa a "zona de carga de archivo"; era el único texto normativo que nombraba el alta CSV-only). **Agregó 1**: `alta-por-area-valida-contra-los-formatos-del-backend` (8 escenarios: formatos, `content_type` y tope por formato desde `GET /collections/{collection_id}/sources/formats`, sin lista por defecto, 413 sin invitar a reintentar).
 > Delta de origen: `openspec/changes/archive/2026-10-22-alta-de-fuente-formatos-del-backend/specs/sources-management/spec.md`. Evidencia, review (espejo `reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/alta-de-fuente-formatos-del-backend/archive-report` (Engram).
+> **Modificado por `ingesta-pptx`** (carril Medio, archivado el 2026-10-27). **Modificó 1**: `alta-por-area-valida-contra-los-formatos-del-backend` (reemplazo del bloque entero: `.pptx` deja de figurar entre los formatos no registrados porque `PPTXParser` quedó registrado; entra `.mp4` como ejemplo y cambia el `WHEN` del escenario de extensión no registrada). 0 ADDED, 0 REMOVED, 0 RENAMED.
+> Delta de origen: `openspec/changes/archive/2026-10-27-ingesta-pptx/specs/sources-management/spec.md`. Evidencia, review (espejo `openspec/changes/archive/2026-10-27-ingesta-pptx/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/ingesta-pptx/archive-report` (Engram).
 
 ---
 
@@ -2106,8 +2108,10 @@ componente MUST NOT hardcodear ninguna extensión, `content_type` ni tope.
 - Si la consulta de formatos falla, el modal MUST mostrar un error que no afirme qué formatos se
   aceptan y MUST mantener el submit deshabilitado. MUST NOT caer en silencio a una lista por defecto.
 
-Los formatos que el backend no registra (`.doc`, `.xls`, `.pptx`) quedan fuera por construcción:
-no figuran en la respuesta y por lo tanto no figuran en el texto ni pasan la validación.
+Los formatos que el backend no registra (por ejemplo `.doc`, `.xls` o `.mp4`) quedan fuera por
+construcción: no figuran en la respuesta y por lo tanto no figuran en el texto ni pasan la validación.
+`.pptx` está registrado desde `ingesta-pptx` y entra por la misma vía que el resto, sin cambios en el
+modal.
 
 #### Scenario: PDF, DOCX y XLSX se aceptan y se suben con su content_type
 
@@ -2120,7 +2124,7 @@ no figuran en la respuesta y por lo tanto no figuran en el texto ni pasan la val
 #### Scenario: una extensión no registrada se rechaza nombrando las aceptadas
 
 - **GIVEN** los formatos del backend cargados
-- **WHEN** el usuario adjunta un `.doc` o un `.pptx`
+- **WHEN** el usuario adjunta un `.doc` o un `.mp4`
 - **THEN** aparece un error que lista las extensiones aceptadas y el submit queda deshabilitado
 - _Verificación vitest:_ `test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones`
 

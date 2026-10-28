@@ -211,7 +211,8 @@ three directions. Delivered 507 production lines, ~1,544 test lines, single PR w
 - Two stale descriptive phrases remain inside `verify.md`'s frozen as-reviewed record,
   contradicted by later lines in the same file and by `ledger.md`; recorded as `info` only.
 
-**Follow-on**: the next roadmap item is `ingest-csv-source-type` (then PPTX, then OCR).
+**Follow-on**: the next roadmap item is `ingest-csv-source-type` (then PPTX, then OCR). Both CSV and
+PPTX have since shipped (PPTX registered as NOT tabular by `ingesta-pptx`, 2026-10-27); OCR remains.
 Registering `text/csv` in the format registry will make
 `tests/unit/rag/test_tabular_formats.py` fail until CSV is also added to
 `TABULAR_CONTENT_TYPES` — the tripwire this change added, working as designed. The intended

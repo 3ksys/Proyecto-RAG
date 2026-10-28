@@ -69,7 +69,8 @@ verificó que siguiera abierto.
 
 - [ ] **I-01** OCR de PDFs escaneados: pospuesto por decisión del usuario, no cancelado. Engram
   #2013, 2026-08-18. La mitad PPTX de este punto está **implementada** por `ingesta-pptx`
-  (2026-10-27, pendiente de archivo): el punto queda abierto solo por OCR.
+  (embarcada y archivada el 2026-10-27 en `openspec/changes/archive/2026-10-27-ingesta-pptx/`): el
+  punto queda abierto solo por OCR.
 - [ ] **I-02** El techo de 300 MiB de XLSX no está validado contra el límite de memoria del pod: falta
   medir un workbook cerca de los caps en Linux. Archive de `ingest-xlsx-source-type`, 2026-08-17.
 - [ ] **I-03** Proyección de CSV/XLSX: una columna sin nombre se etiqueta por letra (`L: ARS`) y una
