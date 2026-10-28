@@ -60,6 +60,12 @@ Chain strategy: pending
   etiqueta `pptx_max_members`; `ooxml_max_members` sigue en 1024 para DOCX/XLSX.
 - [x] 2.3 **Techo de memoria** extendido con el caso `name_shapes_at_caps`; mutaciones de cada guarda.
 
+## Corrección SCOPED-001 (segunda transacción, autorizada por el usuario)
+
+- [x] 3.1 **Regla del byte NUL.** `_MarkupScanner.feed` rechaza todo fragmento con un byte 0x00 antes
+  de que el parser lo reciba; reemplaza la detección de UTF-16 por los dos primeros bytes, que no
+  cubría UTF-16 sin BOM con espacio inicial. Ver `reviews/ledger.md`.
+
 ## Integración
 
 No existe un test de integración de punta a punta de XLSX (upload → worker → chunks): los únicos tests

@@ -25,8 +25,9 @@
 | id | ubicación | severidad | claim | evidencia | estado |
 |---|---|---|---|---|---|
 | RISK-001 | `apps/backend/src/mobeats_kb/infrastructure/parsers/pptx_bounds.py` (`XmlPartReader.parse`) | CRITICAL | El lector acota bytes y elementos por parte, pero no la memoria ni la CPU que dependen de la FORMA de los nombres: el parser puro de Python que usa defusedxml conserva cada nombre expandido distinto `{uri}local` toda la parte (dict de intern de pyexpat + `XMLParser._names`) y expat copia la URI en cada nombre que expande. Alcanzable por cualquier usuario que suba o sincronice un `.pptx`. | deterministic (experimento del orquestador, tabla de arriba) | fixed (`654acf4d`) |
+| SCOPED-001 | `apps/backend/src/mobeats_kb/infrastructure/parsers/pptx_bounds.py` (`_MarkupScanner.feed`, `_UTF16_STARTS`) | CRITICAL | Causado por `654acf4d`. El scanner rechazaba UTF-16 solo si los dos primeros bytes eran `FE FF`, `FF FE`, `00 3C` o `3C 00`; expat también infiere UTF-16 por un 0x00 en el byte 0 (BE) o en el byte 1 (LE), por ejemplo una parte UTF-16LE sin BOM que empieza con espacio. expat decodifica UTF-16 mientras el scanner lee UTF-8: un carácter cuya unidad contiene 0x22/0x27/0x3E dentro de un valor de atributo (U+2200 = `00 22` en LE) desalinea el scanner, que deja de contar la etiqueta contra `pptx_max_tag_bytes` y reabre la forma C de RISK-001 (~200 MiB por parte, sobre el techo de 160 MiB). Las formas A y B siguen cerradas (hooks independientes de la codificación). | premisa deterministic (experimento del orquestador: `' <r a="x"/>'` y `'\n<r a="x"/>'` en UTF-16LE, `iterparse` de defusedxml con `forbid_dtd=True`, expat los parsea); desalineación inferential | fixed (`2c45a847`) |
 
-## Transacción de corrección (única)
+## Transacción de corrección 1
 
 Un actor de corrección, Opus, effort `high`. Diseño elegido —cada costo con su tope, aplicado en el
 primer punto que puede verlo—:
@@ -75,4 +76,37 @@ Evidencia:
 - La misma primitiva existe en XLSX (`xlsx_bounds.py` ~L228 y las hojas que openpyxl lee con
   `defusedxml` `iterparse`): queda como **S-07** en `docs/planning/pendientes.md`.
 
-- Validador acotado: pendiente, sobre el delta `09af0ca9..654acf4d`.
+- Validador acotado (transacción 1), sobre el delta `09af0ca9..654acf4d`: **`escalate`**, por
+  SCOPED-001 (defecto causado por el fix). `escalate` es terminal para la transacción 1: no habilita
+  otra corrección ni otra validación dentro de ella.
+
+## Segunda transacción de corrección (autorizada por el usuario, alcance: solo SCOPED-001)
+
+El usuario autorizó explícitamente una segunda transacción acotada a SCOPED-001. Un actor de
+corrección, Opus.
+
+- **Diseño**: en lugar de imitar la heurística de expat por los primeros bytes, una invariante
+  estructural: `_MarkupScanner.feed` rechaza todo fragmento que contenga un byte 0x00, antes de que el
+  parser lo reciba, en cualquier posición de la parte. NUL no es un carácter de XML 1.0, así que una
+  parte UTF-8 válida nunca lo contiene; todo `<` en UTF-16 es `3C 00` o `00 3C`, así que expat en
+  modo UTF-16 nunca recibe una etiqueta que construir. Subsume `_UTF16_STARTS`, que se elimina (un
+  solo mecanismo). Costo: `b"\x00" in chunk` (memchr), una vez por byte.
+- **Otras codificaciones** (medido con `iterparse` de defusedxml): una declaración UTF-16 sobre bytes
+  de 8 bits falla (`encoding specified in XML declaration is incorrect`); `UTF-32`, `shift_jis` y
+  `utf-7` declaradas fallan (`multi-byte encodings are not supported`); `cp037` falla
+  (`unknown encoding`: `XmlInitUnknownEncoding` exige que los bytes ASCII de marcado se mapeen a sí
+  mismos); `cp1252` parsea, con el marcado en sus valores ASCII. UTF-32 con BOM se ve como UTF-16LE
+  seguido de NUL. Un BOM UTF-16 sin ningún carácter ASCII detrás falla en la columna 1.
+- **Todas las lecturas pasan por el scanner**: presentación, rels, diapositivas y notas se leen con
+  `XmlPartReader.parse`, cuyo `_GovernedPartStream.read` alimenta el scanner antes de devolver el
+  fragmento.
+- **RED → GREEN**: 5 tests fallaban antes del fix por la razón esperada (la parte UTF-16 sin BOM, LE
+  y BE, llegaba hasta `pptx_max_part_distinct_names`, es decir después de que expat construyera la
+  etiqueta de 20.000 atributos; el NUL tardío daba el `invalid token` de expat; el scanner no
+  rechazaba NUL); el control UTF-8 pasaba. Después: 51/51 en `test_pptx_parser.py`; 214/214 en PPTX,
+  techo de memoria PPTX, archive bounds, DOCX/texto, XLSX (parser y bounds), contrato de formatos,
+  formatos tabulares y NUL de parsers, con `KB_REQUIRE_INTEGRATION=1 --no-cov`.
+- **Mutación** (rc=1, restaurada por `cp` y verificada por sha256): sin la regla NUL mueren los 5
+  tests nuevos o modificados.
+- Validador acotado (transacción 2): pendiente, sobre el delta `aec90465..` del commit de este
+  ledger.

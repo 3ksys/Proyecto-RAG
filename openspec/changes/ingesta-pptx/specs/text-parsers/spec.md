@@ -238,9 +238,12 @@ con `ParseError` cuyo mensaje nombra su propio setting — nunca truncar en sile
    - `pptx_max_tag_bytes` (64 KiB): bytes de UNA etiqueta, medidos sobre los bytes crudos ANTES de que
      el parser los reciba —expat construye todos los atributos de una etiqueta antes de que corra
      cualquier callback—. Comentarios, secciones CDATA e instrucciones de procesamiento no son sintaxis
-     de etiqueta y MUST NOT contarse. La medición lee UTF-8; como expat detecta UTF-16 por los primeros
-     bytes sin importar lo que se le indique, una parte en UTF-16 MUST rechazarse con `ParseError`
-     antes de parsearla (PowerPoint nunca la escribe).
+     de etiqueta y MUST NOT contarse. La medición lee UTF-8; como expat detecta UTF-16 sin importar lo
+     que se le indique —por un BOM o por un byte 0x00 en cualquiera de los dos primeros bytes, con BOM
+     o sin él—, una parte que contenga un byte NUL (0x00) en cualquier posición MUST rechazarse con
+     `ParseError` antes de que el parser reciba el fragmento que lo trae. NUL no es un carácter de
+     XML 1.0, así que una parte UTF-8 válida nunca lo contiene, y todo `<` en UTF-16 sí (PowerPoint
+     nunca escribe UTF-16).
    - `pptx_max_xml_name_chars` (256): caracteres de una URI de namespace, verificados al DECLARARLA
      (antes de expandir ningún nombre que la use), y de cada nombre expandido.
    - `pptx_max_part_distinct_names` (4096): nombres distintos por parte —de elementos y atributos,
@@ -420,8 +423,28 @@ con `ParseError` cuyo mensaje nombra su propio setting — nunca truncar en sile
 
 - GIVEN una diapositiva codificada en UTF-16 con BOM
 - WHEN se parsea
-- THEN se lanza `ParseError` que nombra UTF-16
+- THEN se lanza `ParseError` por byte NUL que nombra UTF-16
 - _Verificación pytest:_ `test_pptx_utf16_part_is_rejected_before_parsing`
+
+#### Scenario: una parte UTF-16 sin BOM que esconde una inundación de atributos se rechaza por NUL
+
+- GIVEN una diapositiva sin declaración ni BOM que empieza con un salto de línea, en UTF-16LE y en
+  UTF-16BE, con una etiqueta `z="∀>"` seguida de 20.000 atributos (la unidad de U+2200 contiene
+  0x22, que un lector de bytes UTF-8 toma por comilla)
+- WHEN se parsea
+- THEN se lanza `ParseError` por byte NUL, no otro tope; la misma etiqueta en UTF-8 parsea con pocos
+  atributos y con 20.000 la rechaza `pptx_max_tag_bytes`
+- _Verificación pytest:_ `test_pptx_bomless_utf16_part_hiding_a_tag_flood_is_rejected_by_the_nul_rule`
+- _Verificación pytest:_ `test_pptx_same_quote_unit_tag_in_utf8_parses_and_its_flood_hits_the_tag_cap`
+
+#### Scenario: un NUL en cualquier posición de la parte se rechaza
+
+- GIVEN (a) una parte UTF-8 con un NUL a más de 200 KB del inicio y (b) un documento con un NUL al
+  principio, en medio de una etiqueta o al final, partido en fragmentos de todas las formas posibles
+- WHEN se parsea (a) o se escanea (b)
+- THEN se lanza `ParseError` por byte NUL
+- _Verificación pytest:_ `test_pptx_nul_byte_late_in_a_utf8_part_is_rejected_by_the_nul_rule`
+- _Verificación pytest:_ `test_pptx_scanner_rejects_a_nul_byte_at_any_offset_under_every_chunking`
 
 #### Scenario: el pico de memoria en los máximos queda bajo el techo declarado
 
