@@ -90,7 +90,7 @@ Chain strategy: pending
   `test_drive_xls_over_the_xls_cap_fails_as_too_large`,
   `test_drive_previously_failed_xls_with_unchanged_bytes_is_not_reingested`. No production change is
   expected; if one of them needs one, stop and report — it contradicts the spec's Drive paragraph.
-- [ ] B.3 **Frontend mirror.** `NewAreaSourceModal.test.tsx` (CRLF): add `.pptx` (global cap) and
+- [x] B.3 **Frontend mirror.** `NewAreaSourceModal.test.tsx` (CRLF): add `.pptx` (global cap) and
   `.xls`/`.xlt` (`application/vnd.ms-excel`, 12 MiB) to `BACKEND_FORMATS`; update the extension
   lists at the accepted-extensions loop, the hint text, the per-format cap hint (`.xls: 12 MiB`) and
   the `accept` attribute; RED → GREEN

@@ -29,6 +29,7 @@
  *   test_new_area_source_modal_shows_a_size_message_without_retry_on_413
  *   test_new_area_source_modal_shows_non_committal_copy_on_upload_timeout
  *   test_new_area_source_modal_uploads_pdf_docx_and_xlsx_with_their_own_content_type
+ *   test_new_area_source_modal_uploads_an_xls_with_the_ms_excel_content_type
  *   test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones
  *   test_new_area_source_modal_enforces_the_cap_of_the_matched_format
  *   test_new_area_source_modal_accepts_a_file_of_exactly_the_format_cap
@@ -73,6 +74,8 @@ const AREA_DETAIL: AreaDetailResponse = {
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const XLS = "application/vnd.ms-excel";
+const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 /** Mirrors the real backend registry (`api/schemas/formats.py`) and caps (`settings.py`). */
 const BACKEND_FORMATS: SupportedFormatsResponse = {
@@ -85,6 +88,10 @@ const BACKEND_FORMATS: SupportedFormatsResponse = {
     { content_type: "application/json", label: "JSON Document", extensions: [".json"], max_bytes: 6 * MIB },
     { content_type: XLSX, label: "Excel Spreadsheet (XLSX)", extensions: [".xlsx"], max_bytes: 12 * MIB },
     { content_type: "text/csv", label: "CSV Document", extensions: [".csv"], max_bytes: 6 * MIB },
+    // ingesta-pptx: no format-specific cap, so the global one.
+    { content_type: PPTX, label: "PowerPoint Presentation (PPTX)", extensions: [".pptx"], max_bytes: 25 * MIB },
+    // ingesta-xls: `.xlt` shares the MIME; xls_max_upload_bytes = 12 MiB.
+    { content_type: XLS, label: "Excel 97-2003 (XLS)", extensions: [".xls", ".xlt"], max_bytes: 12 * MIB },
   ],
 };
 
@@ -305,6 +312,25 @@ describe("NewAreaSourceModal", () => {
     }
   });
 
+  it("test_new_area_source_modal_uploads_an_xls_with_the_ms_excel_content_type", async () => {
+    withAreaDetail();
+    const user = userEvent.setup();
+    renderModal();
+
+    await chooseFolder(user);
+    // The browser often reports `.xls` as the XLSX type or as nothing at all:
+    // the content_type MUST come from the matched registry entry.
+    await user.upload(fileInput(), buildFile("ventas.xls", 11 * MIB, XLSX));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(submitButton());
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    expect(mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ collection_id: "col-p", name: "ventas.xls", content_type: XLS })
+    );
+    expect(mutateAsync).not.toHaveBeenCalledWith(expect.objectContaining({ content_type: XLSX }));
+  });
+
   it("test_new_area_source_modal_rejects_an_unregistered_extension_listing_the_accepted_ones", async () => {
     withAreaDetail();
     for (const name of ["acta.doc", "video.mp4"]) {
@@ -319,8 +345,9 @@ describe("NewAreaSourceModal", () => {
 
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent(/solo se aceptan archivos/i);
-      for (const ext of [".pdf", ".docx", ".txt", ".md", ".json", ".xlsx", ".csv"]) {
-        expect(alert).toHaveTextContent(ext);
+      for (const ext of [".pdf", ".docx", ".txt", ".md", ".json", ".xlsx", ".csv", ".pptx", ".xls", ".xlt"]) {
+        // Not a bare substring: ".xls" is a prefix of ".xlsx" and would match it.
+        expect(alert).toHaveTextContent(new RegExp(`\\${ext}(?![a-z])`));
       }
       expect(submitButton()).toBeDisabled();
       unmount();
@@ -375,14 +402,16 @@ describe("NewAreaSourceModal", () => {
     await chooseFolder(user);
 
     const hint = screen.getByTestId("new-area-source-modal-formats-hint");
-    expect(hint).toHaveTextContent(".pdf, .docx, .txt, .md, .json, .xlsx, .csv");
+    expect(hint).toHaveTextContent(".pdf, .docx, .txt, .md, .json, .xlsx, .csv, .pptx, .xls, .xlt");
     expect(hint).toHaveTextContent(/máximo 25 MiB/i);
     expect(hint).toHaveTextContent(".json: 6 MiB");
     expect(hint).toHaveTextContent(".xlsx: 12 MiB");
     expect(hint).toHaveTextContent(".csv: 6 MiB");
+    expect(hint).toHaveTextContent(".xls: 12 MiB, .xlt: 12 MiB");
     expect(hint).not.toHaveTextContent(".pdf:");
+    expect(hint).not.toHaveTextContent(".pptx:");
     expect(screen.queryByText(/solo archivos \.csv/i)).not.toBeInTheDocument();
-    expect(fileInput()).toHaveAttribute("accept", ".pdf,.docx,.txt,.md,.json,.xlsx,.csv");
+    expect(fileInput()).toHaveAttribute("accept", ".pdf,.docx,.txt,.md,.json,.xlsx,.csv,.pptx,.xls,.xlt");
     unmount();
 
     // Triangulation: a different registry yields a different copy, so nothing
