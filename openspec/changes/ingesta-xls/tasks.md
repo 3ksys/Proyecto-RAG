@@ -103,7 +103,7 @@ Chain strategy: pending
   calibrate; declare the ceiling (≤ 768 MiB) and the non-vacuity floors from that measurement. The
   full run is deferred to gates. If any shape exceeds 768 MiB, stop and escalate — do not raise the
   ceiling.
-- [ ] B.5 **Mutations** (mandatory; each mutant must die by ASSERTION, rc=1, never by a collection
+- [x] B.5 **Mutations** (mandatory; each mutant must die by ASSERTION, rc=1, never by a collection
   error; back up with `cp` right before each round and verify sha256 before mutating and after
   restoring):
   - M1 magic gate removed → dies on `test_xls_magic_gate_rejects_non_ole2_bytes_before_xlrd_runs`
@@ -122,7 +122,7 @@ Chain strategy: pending
   `.doc` still deferred (reason unchanged); note there that Drive `.xls` files which failed before
   this change are not retried automatically. `docs/architecture/estado-actual.md`: add XLS to the
   ingestion format list.
-- [ ] B.7 **Static gates**: `ruff check`, `ruff format --check`, `mypy src`, `lint-imports`,
+- [x] B.7 **Static gates**: `ruff check`, `ruff format --check`, `mypy src`, `lint-imports`,
   `npm run lint`, `npm run typecheck`, vitest of the modal, `python scripts/check-spec-citations.py`,
   `task ci:validate`.
 
