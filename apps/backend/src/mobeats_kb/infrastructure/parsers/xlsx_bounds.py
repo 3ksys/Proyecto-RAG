@@ -4,8 +4,9 @@ ingest-xlsx-source-type, design.md D1/D7/D8. Mirrors ``json_bounds.py``'s
 discipline (format-agnostic, no ``Settings`` import, only raw bytes + numeric
 bounds in) and ``archive_bounds.py``'s governed-read discipline (never trust
 a header-declared size; only bytes ACTUALLY produced by decompression count
-against a cap). ``XLSXParser`` is the only caller today; it reads ``Settings``
-itself and passes the numbers in.
+against a cap). ``XLSXParser`` calls every helper here; ``XLSParser`` (ingesta-xls)
+reuses only ``ProjectionBudget``, with its own format label. Each reads
+``Settings`` itself and passes the numbers in.
 
 Three independent mechanisms:
 

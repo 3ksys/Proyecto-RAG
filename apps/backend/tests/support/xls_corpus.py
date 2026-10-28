@@ -524,9 +524,9 @@ def empty_sheets(count: int) -> bytes:
     return save(wb)
 
 
-def sheets_with_one_row(count: int) -> bytes:
-    """``count`` sheets, each holding one non-empty cell ``v{index}``."""
-    return build_xls([[[f"v{s}"]] for s in range(count)])
+def sheets_with_one_data_row(count: int) -> bytes:
+    """``count`` sheets, each with a ``Valor`` header and one row ``v{index}``."""
+    return build_xls([[["Valor"], [f"v{s}"]] for s in range(count)])
 
 
 # ===========================================================================

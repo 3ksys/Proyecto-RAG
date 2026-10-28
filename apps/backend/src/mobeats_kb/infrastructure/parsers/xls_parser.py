@@ -1,0 +1,185 @@
+"""Legacy Excel ``.xls`` parser (ingesta-xls).
+
+Specs: ``openspec/changes/ingesta-xls/specs/text-parsers/spec.md``
+(``xls-parser``) and ``specs/xls-ingestion-memory-bound/spec.md``.
+
+Reads BIFF8 (Excel 97-2003) and BIFF5/7 (Excel 95) workbooks with
+``xlrd==2.0.2`` and projects them in the XLSX C1 format, byte for byte, with
+the SAME helpers as ``XLSXParser`` (``_detect_header``, ``_render_line``) and
+the same ``ProjectionBudget`` — so retrieval and the aggregation guard treat
+both spreadsheet formats alike.
+
+``parse()`` runs, in this order:
+
+1. **Optimize guard.** xlrd's only per-sheet size bound is a pair of
+   ``assert`` statements (``colx < 256`` / ``rowx < 65536``,
+   ``xlrd/sheet.py:659-660``). ``python -O`` deletes them, and measured under
+   ``-O`` a 22 KB file pads rows to 65001 columns (183 MB). Every declared
+   peak assumes those asserts run, so the parser refuses to run without them.
+2. **Magic-byte gate.** ``raw[:8]`` must be the OLE2 signature BEFORE xlrd
+   is called. xlrd would otherwise accept a raw BIFF2-4 stream outside any
+   container, and the upload router does not sniff bytes (it validates only
+   the declared ``content_type``), so HTML/XML-2003/CSV files saved as
+   ``.xls`` and a renamed ``.xlsx`` are stopped here — the last one never
+   reaches any XLSX code path, so no XLSX bound can be bypassed by renaming.
+3. **Hardened open.** ``on_demand=True`` (no worksheet loads at open),
+   ``ragged_rows=True`` (a row is only as wide as its own last cell),
+   ``formatting_info=False`` (no per-cell XF table).
+4. **Sheet-count cap** on ``book.nsheets`` before the first sheet loads.
+5. **One sheet resident at a time**: ``sheet_by_index`` -> project ->
+   ``unload_sheet``, then ``release_resources()`` in ``finally``.
+
+``ParseError`` is the only exception ``parse()`` raises. xlrd raises bare
+``IndexError``/``AssertionError``/``struct.error``/``CompDocError`` and
+``XLRDError`` on corrupt input; the broad ``except Exception`` below relabels
+them all as ``Invalid or corrupt XLS``, while the parser's own bound errors
+are re-raised untouched so their message still names their own setting —
+the same shape as ``xlsx_parser.py``'s ``_load_and_project``.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+
+import xlrd
+from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
+
+from mobeats_kb.api.settings import Settings, get_settings
+from mobeats_kb.infrastructure.parsers.base import ParseError, Parser
+from mobeats_kb.infrastructure.parsers.xlsx_bounds import ProjectionBudget
+from mobeats_kb.infrastructure.parsers.xlsx_parser import _detect_header, _render_line
+
+logger = logging.getLogger(__name__)
+
+OLE2_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+# What openpyxl's own worksheet reader renders for a date serial it cannot
+# represent, and what this parser renders for an error code xlrd does not know.
+_VALUE_ERROR_TEXT = "#VALUE!"
+
+_OPTIMIZE_REFUSAL = (
+    "XLS parsing is disabled under python -O: xlrd's per-sheet size bound is an "
+    "assert that -O removes."
+)
+
+
+def _projection_budget(settings: Settings) -> ProjectionBudget:
+    return ProjectionBudget(
+        format_name="XLS",
+        max_rows=settings.xls_max_rows,
+        max_cells=settings.xls_max_cells,
+        max_output_bytes=settings.xls_max_output_bytes,
+    )
+
+
+def _convert_date(value: float, datemode: int) -> object:
+    """``openpyxl.utils.datetime.from_excel`` with the workbook's epoch — NOT
+    ``xlrd.xldate_as_datetime``, which renders a time-only serial as
+    ``1899-12-31T12:00:00`` and dates a negative serial one day apart."""
+    epoch = MAC_EPOCH if datemode == 1 else WINDOWS_EPOCH
+    try:
+        return from_excel(value, epoch)
+    except (OverflowError, ValueError):
+        return _VALUE_ERROR_TEXT
+
+
+def _convert_cell(ctype: int, value: object, datemode: int) -> object:
+    """One xlrd cell -> the value openpyxl would have produced for it."""
+    if ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+        return None
+    if ctype == xlrd.XL_CELL_TEXT:
+        # '' is also what an uncached formula reads as: omitted, not a value.
+        return value if value != "" else None
+    if ctype == xlrd.XL_CELL_NUMBER:
+        number = float(value)  # type: ignore[arg-type]
+        return int(number) if number.is_integer() else number
+    if ctype == xlrd.XL_CELL_DATE:
+        return _convert_date(float(value), datemode)  # type: ignore[arg-type]
+    if ctype == xlrd.XL_CELL_BOOLEAN:
+        return bool(value)
+    if ctype == xlrd.XL_CELL_ERROR:
+        return xlrd.error_text_from_code.get(value, _VALUE_ERROR_TEXT)
+    return value
+
+
+def _project_sheet(sheet: object, datemode: int, budget: ProjectionBudget) -> list[str]:
+    """The loop shape of ``xlsx_parser._project_workbook`` for one sheet.
+
+    ``charge_cells`` gets ``row_len`` — the ragged width xlrd ACTUALLY
+    materialized — not the count of non-empty cells."""
+    lines: list[str] = []
+    header: list[str] | None = None
+    name: str = sheet.name  # type: ignore[attr-defined]
+    for rowx in range(sheet.nrows):  # type: ignore[attr-defined]
+        budget.charge_row()
+        budget.charge_cells(sheet.row_len(rowx))  # type: ignore[attr-defined]
+        types = sheet.row_types(rowx)  # type: ignore[attr-defined]
+        values = sheet.row_values(rowx)  # type: ignore[attr-defined]
+        row = tuple(_convert_cell(t, v, datemode) for t, v in zip(types, values, strict=True))
+        if rowx == 0:
+            header, is_header = _detect_header(row)
+            if is_header:
+                continue  # row 1 IS the header — never rendered as a data line
+            header = None  # fallback: row 1 is DATA, rendered with column letters
+        line = _render_line(name, header, row)
+        if line is not None:
+            budget.charge_output(line)
+            lines.append(line)
+    return lines
+
+
+class XLSParser(Parser):
+    """Projects every worksheet of a BIFF5/BIFF8 workbook into C1 text."""
+
+    def parse(self, raw: bytes) -> str:
+        """Parse and project raw ``.xls`` bytes.
+
+        Returns:
+            One C1-projected line per non-empty row, joined by ``\\n``; ``""``
+            when no cell is projectable (the worker's ``no_text_extracted``).
+
+        Raises:
+            ParseError: running under ``python -O``; the bytes are not an
+                OLE2 compound document; the sheet-count, row, cell or output
+                cap is crossed; or xlrd fails on the contents in any way.
+        """
+        if sys.flags.optimize != 0:
+            logger.error("xls_parse_refused_under_python_optimize: %s", _OPTIMIZE_REFUSAL)
+            raise ParseError(_OPTIMIZE_REFUSAL)
+        if raw[:8] != OLE2_SIGNATURE:
+            raise ParseError(
+                "Not an XLS workbook: the bytes do not start with the OLE2 signature "
+                "(an HTML, XML, CSV or .xlsx file saved with an .xls name?)."
+            )
+
+        settings = get_settings()
+        budget = _projection_budget(settings)
+        book = None
+        try:
+            book = xlrd.open_workbook(
+                file_contents=raw,
+                on_demand=True,
+                ragged_rows=True,
+                formatting_info=False,
+            )
+            if book.nsheets > settings.xls_max_sheets:
+                raise ParseError(
+                    f"XLS workbook has {book.nsheets} worksheets, more than "
+                    f"{settings.xls_max_sheets} (xls_max_sheets exceeded)."
+                )
+            lines: list[str] = []
+            for index in range(book.nsheets):
+                # No local binding of the Sheet: once unload_sheet drops the
+                # book's reference, nothing keeps it alive into the next load.
+                lines.extend(_project_sheet(book.sheet_by_index(index), book.datemode, budget))
+                book.unload_sheet(index)
+        except ParseError:
+            # Our OWN bound errors: never relabelled, the message names its setting.
+            raise
+        except Exception as exc:
+            raise ParseError(f"Invalid or corrupt XLS: {exc}") from exc
+        finally:
+            if book is not None:
+                book.release_resources()
+        return "\n".join(lines)
