@@ -118,7 +118,7 @@ Chain strategy: pending
     budget tests; M6b XLS names leaking into the XLSX budget → dies on
     `test_projection_budget_keeps_the_xlsx_messages_byte_identical`.
   Record each mutant, the killing test and the rc in the batch report.
-- [ ] B.6 **Docs.** `docs/planning/pendientes.md` (CRLF): I-07 — `.xls` done by `ingesta-xls`,
+- [x] B.6 **Docs.** `docs/planning/pendientes.md` (CRLF): I-07 — `.xls` done by `ingesta-xls`,
   `.doc` still deferred (reason unchanged); note there that Drive `.xls` files which failed before
   this change are not retried automatically. `docs/architecture/estado-actual.md`: add XLS to the
   ingestion format list.

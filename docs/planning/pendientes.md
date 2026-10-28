@@ -86,6 +86,12 @@ verificó que siguiera abierto.
   convertir a `.docx`/`.xlsx`. Nota 2026-10-27: `.xls` es el próximo, vía `xlrd` (**Medio**); `.doc`
   queda diferido hasta que Tekiio confirme que lo necesita — no hay biblioteca pura de Python
   mantenida, y un binario externo implica `apt` + `subprocess` + 4R completo.
+  Nota 2026-10-28: **`.xls` (y `.xlt`) implementado** por `ingesta-xls` (`xlrd==2.0.2`, tope de
+  12 MiB, techo de memoria declarado de 256 MiB). Queda abierto solo `.doc`, por la misma razón de
+  arriba. Ojo: los `.xls` de Drive que fallaron **antes** de este cambio **no se reintentan solos** —
+  su fila quedó `ingested` con el hash del intento fallido, así que un re-despacho con los mismos
+  bytes termina en `skipped_same_hash`. Se reingestan solo si cambian en Drive, o con un borrado
+  manual y re-sync; el cambio no trae backfill.
 - [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
   así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
   DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
