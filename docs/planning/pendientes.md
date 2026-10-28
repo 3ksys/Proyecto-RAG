@@ -114,7 +114,21 @@ verificó que siguiera abierto.
   **Medio**. Si el lector gobernado de `pptx_bounds.py` (`_MarkupScanner`, URI acotada al
   declararse, nombres distintos por parte) se extrae a un helper compartido, reusarlo es barato;
   openpyxl no expone su parser, así que las hojas piden otra vía. Review de `ingesta-pptx`,
-  2026-10-27.
+  2026-10-27. **Implementado** por `xlsx-forma-nombres` (2026-10-27, pendiente de archivar): el guard
+  de `pptx_bounds.py` pasó a `xml_shape_guard.py`, compartido con PPTX, y XLSX abre el libro con los
+  tres pasos de `load_workbook` sobre un zip cuyo `open()`/`read()` pasan cada miembro por el guard
+  (`xlsx_max_tag_bytes`, `xlsx_max_xml_name_chars`, `xlsx_max_part_distinct_names`, regla NUL).
+- [ ] **S-08** XLSX: el DOM que lxml construye para `styles.xml`, `workbook.xml`, las relaciones y el
+  manifiesto no tiene tope propio de elementos ni de atributos (PPTX sí: `pptx_max_part_elements`,
+  `pptx_max_part_attributes`), y no lo ve `tracemalloc`, así que el techo de 300 MiB de XLSX no lo
+  cuenta. Medido el 2026-10-27 en `XLSXParser.parse`, por RSS: un `styles.xml` de 11,4 MiB con
+  2.000.000 de `<ext/>` (subida de 19,8 KB) pica en 271 MiB y tarda 4,7 s; uno de 7,4 MiB con 200
+  etiquetas de 4000 atributos —admitidas por los topes de forma de S-07— pica en 188 MiB y tarda
+  16 s (verificación de duplicados cuadrática). El tope de 176 MiB descomprimidos permite ~15× eso:
+  GB de RSS, por encima del límite de 1536 MiB del pod. Preexistente, no es forma de nombres.
+  **Medio**. Vía probable: el guard ya distingue la lectura entera de un miembro (`read()`, lo que
+  openpyxl pasa a lxml) de la incremental (`iterparse`); un tope de elementos y atributos para la
+  entera, calibrado con libros reales. Apply de `xlsx-forma-nombres`, 2026-10-27.
 
 ## Deuda técnica y tooling
 
