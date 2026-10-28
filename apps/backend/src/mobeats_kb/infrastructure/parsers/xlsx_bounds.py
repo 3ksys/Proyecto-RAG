@@ -366,6 +366,14 @@ class ProjectionBudget:
 
     Three INDEPENDENT counters, each with its own cap and its own
     ``ParseError`` message naming its own setting — see module docstring.
+
+    Shared by the two spreadsheet parsers (ingesta-xls, spec
+    xls-projection-budget). ``format_name`` ("XLSX", "XLS") prefixes every
+    message and, lower-cased, names every setting —
+    ``{format}_max_rows``, ``{format}_max_cells``,
+    ``{format}_max_output_bytes`` — the ``NameShapeCaps.format_name``
+    pattern, so a label and its setting names cannot disagree. The default
+    keeps the XLSX messages byte-identical for callers that predate XLS.
     """
 
     __slots__ = (
@@ -375,22 +383,35 @@ class ProjectionBudget:
         "max_rows",
         "max_cells",
         "max_output_bytes",
+        "format_name",
     )
 
-    def __init__(self, *, max_rows: int, max_cells: int, max_output_bytes: int) -> None:
+    def __init__(
+        self,
+        *,
+        max_rows: int,
+        max_cells: int,
+        max_output_bytes: int,
+        format_name: str = "XLSX",
+    ) -> None:
         self.rows = 0
         self.cells = 0
         self.output_bytes = 0
         self.max_rows = max_rows
         self.max_cells = max_cells
         self.max_output_bytes = max_output_bytes
+        self.format_name = format_name
+
+    def _setting(self, cap: str) -> str:
+        return f"{self.format_name.lower()}_{cap}"
 
     def charge_row(self) -> None:
         """Register one more iterated row, BEFORE anything in it is rendered."""
         self.rows += 1
         if self.rows > self.max_rows:
             raise ParseError(
-                f"XLSX worksheet has more than {self.max_rows} rows (xlsx_max_rows exceeded)."
+                f"{self.format_name} worksheet has more than {self.max_rows} rows "
+                f"({self._setting('max_rows')} exceeded)."
             )
 
     def charge_cells(self, n: int) -> None:
@@ -399,8 +420,8 @@ class ProjectionBudget:
         self.cells += n
         if self.cells > self.max_cells:
             raise ParseError(
-                f"XLSX worksheet emits more than {self.max_cells} cell values "
-                "(xlsx_max_cells exceeded)."
+                f"{self.format_name} worksheet emits more than {self.max_cells} cell values "
+                f"({self._setting('max_cells')} exceeded)."
             )
 
     def charge_output(self, line: str) -> None:
@@ -408,6 +429,6 @@ class ProjectionBudget:
         self.output_bytes += len(line.encode("utf-8"))
         if self.output_bytes > self.max_output_bytes:
             raise ParseError(
-                f"XLSX projected output exceeds the configured cap of "
-                f"{self.max_output_bytes} bytes (xlsx_max_output_bytes)."
+                f"{self.format_name} projected output exceeds the configured cap of "
+                f"{self.max_output_bytes} bytes ({self._setting('max_output_bytes')})."
             )

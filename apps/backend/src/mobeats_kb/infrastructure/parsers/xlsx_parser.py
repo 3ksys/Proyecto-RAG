@@ -146,6 +146,17 @@ def _name_shape_caps(settings: Settings) -> NameShapeCaps:
     )
 
 
+def _projection_budget(settings: Settings) -> ProjectionBudget:
+    """The XLSX budget: XLSX label, ``xlsx_*`` caps. ``XLSParser`` builds
+    the same class with its own label and ``xls_*`` caps."""
+    return ProjectionBudget(
+        format_name="XLSX",
+        max_rows=settings.xlsx_max_rows,
+        max_cells=settings.xlsx_max_cells,
+        max_output_bytes=settings.xlsx_max_output_bytes,
+    )
+
+
 def _load_workbook(raw: bytes, *, data_only: bool, caps: NameShapeCaps) -> Workbook:
     """``openpyxl.load_workbook(raw, read_only=True, data_only=...)`` —
     the same three steps, same defaults — reading every member through the
@@ -306,11 +317,7 @@ class XLSXParser(Parser):
     def _load_and_project(
         self, raw: bytes, settings: Settings, caps: NameShapeCaps, *, data_only: bool
     ) -> list[str]:
-        budget = ProjectionBudget(
-            max_rows=settings.xlsx_max_rows,
-            max_cells=settings.xlsx_max_cells,
-            max_output_bytes=settings.xlsx_max_output_bytes,
-        )
+        budget = _projection_budget(settings)
         workbook = None
         try:
             # NOTE (4R review: exception contract, RELI-005/READ-001/
