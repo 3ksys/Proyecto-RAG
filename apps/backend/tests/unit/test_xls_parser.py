@@ -1,6 +1,6 @@
 """Unit tests for XLSParser (ingesta-xls).
 
-Spec: openspec/changes/ingesta-xls/specs/text-parsers/spec.md (requirement
+Spec: openspec/specs/text-parsers/spec.md (requirement
       xls-parser) and specs/xls-ingestion-memory-bound/spec.md (every
       requirement except the peak-memory ceiling, which lives in
       test_xls_memory_ceiling.py).

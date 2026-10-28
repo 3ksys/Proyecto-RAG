@@ -1,6 +1,6 @@
 """Memory ceiling test for XLSParser at the worst shapes measured (ingesta-xls).
 
-Spec: openspec/changes/ingesta-xls/specs/xls-ingestion-memory-bound/spec.md,
+Spec: openspec/specs/xls-ingestion-memory-bound/spec.md,
 requirements ``xls-peak-memory-ceiling`` and
 ``xls-legitimate-large-workbook-not-rejected``.
 

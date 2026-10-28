@@ -152,7 +152,7 @@ verificó que siguiera abierto.
   SigNoz local cuelga el `helm upgrade`. `estado-actual.md` §9.
 - [ ] **T-06** El build corre siempre en CI y ADR-010 está desactualizado. **Chico**.
   `estado-actual.md` §9.
-- [ ] **T-07** Test de integración inestable bajo carga:
+- [ ] **T-08** Test de integración inestable bajo carga:
   `tests/integration/test_reingest_letter_spaced_pdfs.py::test_reingest_apply_times_out_per_source_and_keeps_enqueuing`
   (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
   toca ese archivo. **Chico**: darle margen al timeout o no depender del reloj. Gates de

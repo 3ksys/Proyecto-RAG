@@ -1,7 +1,7 @@
 """Legacy Excel ``.xls`` parser (ingesta-xls).
 
-Specs: ``openspec/changes/ingesta-xls/specs/text-parsers/spec.md``
-(``xls-parser``) and ``specs/xls-ingestion-memory-bound/spec.md``.
+Specs: ``openspec/specs/text-parsers/spec.md``
+(``xls-parser``) and ``openspec/specs/xls-ingestion-memory-bound/spec.md``.
 
 Reads BIFF8 (Excel 97-2003) and BIFF5/7 (Excel 95) workbooks with
 ``xlrd==2.0.2`` and projects them in the XLSX C1 format, byte for byte, with
