@@ -57,6 +57,11 @@ _REC_NUMBER = 0x0203
 _REC_RK = 0x027E
 _REC_BOUNDSHEET = 0x0085
 _REC_LABEL = 0x0204
+_REC_HLINK = 0x01B8
+_REC_QUICKTIP = 0x0800
+
+# The fixed GUID every HLINK record carries (xlrd asserts it, sheet.py:1753).
+_HLINK_GUID = b"\xd0\xc9\xea\x79\xf9\xba\xce\x11\x8c\x82\x00\xaa\x00\x4b\xa9\x0b"
 
 _FAT_END_OF_CHAIN = 0xFFFFFFFE
 _DIR_ENTRY_SIZE = 128
@@ -547,6 +552,97 @@ def empty_sheets(count: int) -> bytes:
 def sheets_with_one_data_row(count: int) -> bytes:
     """``count`` sheets, each with a ``Valor`` header and one row ``v{index}``."""
     return build_xls([[["Valor"], [f"v{s}"]] for s in range(count)])
+
+
+def _insert_before_last_eof(raw: bytes, records: bytes) -> bytes:
+    """Splice ``records`` in just before the LAST ``EOF`` of the Workbook
+    stream, consuming the zero padding xlwt leaves after it so the stream
+    keeps its size (and the OLE2 container needs no change).
+
+    The sheet substream ends ``... EOF <zero padding>``; this rewrites that tail
+    as ``... <records> EOF <zero padding>``, which is where xlrd reads
+    per-cell records during ``Sheet.read`` (before the sheet's EOF)."""
+
+    def patch(stream: bytearray) -> int:
+        eof_offsets = [o for o, rt, _ln in iter_records(stream) if rt == _REC_EOF]
+        last_eof = eof_offsets[-1]
+        block = records + _record(_REC_EOF, b"")
+        tail = stream[last_eof + 4 :]
+        assert set(tail[: len(block)]) <= {0, _REC_EOF}, "no slack to splice into"
+        assert tail.count(0) >= len(block) - 4, "not enough zero padding"
+        stream[last_eof : last_eof + len(block)] = block
+        return 1
+
+    return mutate_workbook_stream(raw, patch)
+
+
+def _hlink_record(frowx: int, lrowx: int, fcolx: int, lcolx: int, options: int) -> bytes:
+    """One HLINK record. ``options=0`` reaches xlrd's ``type='unknown'`` branch,
+    which still fills ``hyperlink_map`` over the whole ``(frowx..lrowx) x
+    (fcolx..lcolx)`` range — the amplification RISK-001 exploits."""
+    data = (
+        struct.pack("<HHHH", frowx, lrowx, fcolx, lcolx)
+        + _HLINK_GUID
+        + b"\x02\x00\x00\x00"  # xlrd asserts this `dummy`
+        + struct.pack("<i", options)
+    )
+    return _record(_REC_HLINK, data)
+
+
+def with_hyperlink_over_range(
+    base: bytes, *, frowx: int = 0, lrowx: int = 65535, fcolx: int = 0, lcolx: int = 65535
+) -> bytes:
+    """``base`` with one HLINK record spanning the given cell range spliced
+    into its first worksheet. The default range is BIFF8's full grid: xlrd
+    would map 65536x65536 cells to the hyperlink before any per-cell bound."""
+    return _insert_before_last_eof(base, _hlink_record(frowx, lrowx, fcolx, lcolx, 0))
+
+
+def with_hyperlink_and_tooltip(base: bytes, *, tip: str = "ir al sitio") -> bytes:
+    """``base`` with a single-cell HLINK at ``A1`` followed by its HLINKTOOLTIP
+    (QUICKTIP) — a LEGITIMATE pairing. xlrd's ``handle_quicktip`` reads the last
+    hyperlink, so a parser that neutralises HLINK must neutralise QUICKTIP too
+    or reject this file."""
+    hlink = _hlink_record(0, 0, 0, 0, 0)
+    encoded = tip.encode("utf-16-le")
+    quicktip = _record(
+        _REC_QUICKTIP, struct.pack("<5H", _REC_QUICKTIP, 0, 0, 0, 0) + encoded + b"\x00\x00"
+    )
+    return _insert_before_last_eof(base, hlink + quicktip)
+
+
+def duplicate_boundsheet_offsets(
+    *, n_sheets: int = 1024, filler_records: int = 10_000, filler_len: int = 2
+) -> bytes:
+    """A BIFF5 workbook whose ``n_sheets`` BOUNDSHEET records ALL point at one
+    worksheet substream (the general overlapping-substream shape of RISK-002).
+
+    The shared substream holds ``filler_records`` records of a type xlrd reads
+    and ignores, so ``nrows`` stays 0 and no projection budget fires; the cost
+    is ``n_sheets`` re-reads of the same substream. A tiny file drives huge
+    record-reading work — the amplification a per-record budget must catch."""
+    name = b"S"
+    codepage = _record(0x0042, struct.pack("<H", 1252))
+    filler = _record(0x0FFF, b"\x00" * filler_len) * filler_records
+    sheet_stream = _biff5_bof(0x0010) + filler + _record(_REC_EOF, b"")
+
+    def globals_stream(sheet_pos: int) -> bytes:
+        boundsheet = _record(
+            _REC_BOUNDSHEET, struct.pack("<IBBB", sheet_pos, 0, 0, len(name)) + name
+        )
+        return _biff5_bof(0x0005) + codepage + boundsheet * n_sheets + _record(_REC_EOF, b"")
+
+    globals_len = len(globals_stream(0))
+    stream = globals_stream(globals_len) + sheet_stream
+
+    # A host OLE2 whose Workbook stream is large enough to hold the crafted
+    # stream; the rest is zero-padded (never reached, xlrd seeks by offset).
+    host = distinct_strings_sst(max(2000, len(stream) // 40))
+    out = bytearray(host)
+    offset, size = _workbook_stream_span(out)
+    assert len(stream) <= size, f"crafted stream {len(stream)} > host stream {size}"
+    out[offset : offset + size] = stream.ljust(size, b"\x00")
+    return _rename_directory_entry(bytes(out), "Workbook", "Book")
 
 
 # ===========================================================================

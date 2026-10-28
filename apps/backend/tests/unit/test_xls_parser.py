@@ -31,6 +31,7 @@ import xlrd.compdoc
 import xlrd.sheet
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
 
+import mobeats_kb.infrastructure.parsers.xls_parser as xls_parser_module
 import mobeats_kb.infrastructure.parsers.xlsx_parser as xlsx_parser_module
 from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.infrastructure.parsers.base import ParseError
@@ -126,6 +127,17 @@ def test_xlrd_assert_bounds_the_optimize_guard_depends_on_still_exist() -> None:
     assert "assert 0 <= colx < self.utter_max_cols" in source
     assert "assert 0 <= rowx < self.utter_max_rows" in source
     assert xlrd.__VERSION__ == "2.0.2"
+
+
+def test_xls_parser_patches_the_unbounded_xlrd_handlers_at_import() -> None:
+    """Importing ``xls_parser`` neutralises the three xlrd behaviours that are
+    unbounded on hostile input (RISK-001, RISK-002). xlrd is pinned 2.0.2 and
+    imported only by this module, so these patches have no other caller; if a
+    future xlrd rewrites these methods the pin must be revisited before relying
+    on the patches, which is why this tripwire sits next to the version pin."""
+    assert xlrd.sheet.Sheet.handle_hlink is xls_parser_module._noop_handle_hlink
+    assert xlrd.sheet.Sheet.handle_quicktip is xls_parser_module._noop_handle_quicktip
+    assert xlrd.book.Book.get_record_parts is xls_parser_module._counting_get_record_parts
 
 
 # ===========================================================================
@@ -835,3 +847,112 @@ def test_xls_col255_on_every_row_is_rejected_by_the_cell_cap() -> None:
 
     with pytest.raises(ParseError, match="xls_max_cells"):
         XLSParser().parse(raw)
+
+
+# ===========================================================================
+# RISK-001 — a HLINK record is not gated by formatting_info, so its hyperlink
+# map can span the whole 65536x65536 grid; RISK-002 — many BOUNDSHEET records
+# pointing at one (or overlapping) substream amplify record-reading work.
+# ===========================================================================
+
+_PARSE_PROBE = textwrap.dedent(
+    """
+    import json
+    import sys
+    import time
+
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.xls_parser import XLSParser
+
+    with open(sys.argv[1], "rb") as handle:
+        raw = handle.read()
+    started = time.time()
+    try:
+        text = XLSParser().parse(raw)
+        result = {"outcome": "ok", "len": len(text), "head": text[:120]}
+    except ParseError as exc:
+        result = {"outcome": "ParseError", "message": str(exc)}
+    result["elapsed"] = round(time.time() - started, 3)
+    print(json.dumps(result))
+    """
+)
+
+
+def _run_parse_probe(fixture: Path, *, timeout: float) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 — fixed argv, our own interpreter
+        [sys.executable, "-c", _PARSE_PROBE, str(fixture)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env={**os.environ, "ANTHROPIC_API_KEY": "sk-test-dummy"},
+    )
+
+
+def test_xls_full_grid_hyperlink_record_is_neutralised_and_the_file_still_parses(
+    tmp_path: Path,
+) -> None:
+    """A single ~36-byte HLINK record with the range ``(0, 65535, 0, 65535)``
+    would make xlrd build a 65536x65536 ``hyperlink_map`` (~4.3e9 entries,
+    hundreds of GiB) — the dispatch is NOT gated by ``formatting_info=False``.
+
+    With the handler neutralised the hyperlink is ignored and the sheet's cells
+    still project. The parse runs in a child process with a timeout: if the
+    no-op were removed the child would exhaust memory or hang instead of
+    returning, and the timeout turns that into a fast, clear failure."""
+    fixture = tmp_path / "hyperlink-bomb.xls"
+    fixture.write_bytes(xls_corpus.with_hyperlink_over_range(xls_corpus.small_base(5)))
+
+    try:
+        completed = _run_parse_probe(fixture, timeout=90)
+    except subprocess.TimeoutExpired:  # pragma: no cover - only without the fix
+        pytest.fail("parse did not return: the full-grid HLINK map was not neutralised")
+
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert report["outcome"] == "ok", report
+    assert report["len"] > 0
+    assert "item1" in report["head"]
+    assert report["elapsed"] < 30  # the explosion took minutes; the no-op is instant
+
+
+def test_xls_legitimate_hyperlink_with_tooltip_still_parses() -> None:
+    """A HLINKTOOLTIP (QUICKTIP) reads the last hyperlink; neutralising HLINK
+    alone leaves ``hyperlink_list`` empty, so xlrd would raise and reject this
+    LEGITIMATE file. The QUICKTIP handler is neutralised too, so it parses."""
+    raw = xls_corpus.with_hyperlink_and_tooltip(xls_corpus.small_base(5))
+
+    text = XLSParser().parse(raw)
+
+    assert text.split("\n")[0] == "Sheet1 | Producto: item1 | Precio: 1."
+
+
+def test_xls_duplicate_boundsheet_offsets_are_rejected_by_the_record_budget() -> None:
+    """Many BOUNDSHEET records pointing at one substream make each
+    ``sheet_by_index`` re-read it; ``nrows`` stays 0 so no projection budget
+    fires. The per-parse record budget refuses once more records are read than
+    the stream can hold. Without it the parse re-reads the substream once per
+    sheet and returns ``""`` instead of raising."""
+    raw = xls_corpus.duplicate_boundsheet_offsets(n_sheets=200, filler_records=2000)
+
+    with pytest.raises(ParseError, match="reads more records than its stream can hold"):
+        XLSParser().parse(raw)
+
+
+def test_xls_legitimate_multi_sheet_workbook_is_not_rejected_by_the_record_budget() -> None:
+    """The record budget (``stream_len // 4``) must leave ample headroom for a
+    legitimate workbook, which reads each record about once. This file reads
+    ~24k records against a ~129k cap; a budget set a factor too tight (the
+    mutation) would reject it here."""
+    sheets, rows = 3, 1000
+    raw = xls_corpus.build_xls(
+        [
+            [["Producto", "Cantidad", "Precio", "Region"]]
+            + [[f"item-{s}-{r:05d}", r, r * 1.25, f"z{r % 7}"] for r in range(1, rows + 1)]
+            for s in range(sheets)
+        ]
+    )
+
+    text = XLSParser().parse(raw)
+
+    assert len(text.split("\n")) == sheets * rows  # header rows are not lines

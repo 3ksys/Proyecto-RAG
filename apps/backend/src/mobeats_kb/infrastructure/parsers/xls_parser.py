@@ -43,8 +43,11 @@ from __future__ import annotations
 
 import logging
 import sys
+from typing import Any
 
 import xlrd
+import xlrd.book
+import xlrd.sheet
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
 
 from mobeats_kb.api.settings import Settings, get_settings
@@ -55,6 +58,73 @@ from mobeats_kb.infrastructure.parsers.xlsx_parser import _detect_header, _rende
 logger = logging.getLogger(__name__)
 
 OLE2_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+# ===========================================================================
+# xlrd hardening applied once at import
+# ===========================================================================
+#
+# xlrd is imported ONLY by this module (import-linter enforces it) and is
+# pinned ``xlrd==2.0.2`` (pyproject.toml), so patching its classes here has no
+# other caller to surprise. Two xlrd behaviours are unsafe on hostile input
+# and are neutralised in place:
+#
+# 1. ``Sheet.handle_hlink`` writes ``hyperlink_map[rowx, colx] = h`` for EVERY
+#    cell of a HLINK record's declared range (``sheet.py:1824-1830`` in 2.0.2).
+#    The dispatch is NOT gated by ``formatting_info=False`` (unlike ROW,
+#    COLINFO, MERGEDCELLS, CF), so one ~36-byte HLINK with the range
+#    ``(0, 65535, 0, 65535)`` builds a 65536x65536 dict — ~4.3e9 entries,
+#    hundreds of GiB, long before xlrd's per-cell asserts can fire. We never
+#    render hyperlinks, so the handler is a no-op.
+# 2. ``Sheet.handle_quicktip`` reads ``hyperlink_list[-1]``; with ``handle_hlink``
+#    a no-op the list is empty, so a HLINKTOOLTIP in a LEGITIMATE file would
+#    raise ``AssertionError`` and be rejected. It is made a no-op too.
+# 3. ``Book.get_record_parts`` is the one per-record reader for globals and for
+#    every sheet (``sheet.py`` binds it once per ``Sheet.read``). About 1024
+#    BOUNDSHEET records can point at one BOF, or BOFs can overlap, so each
+#    ``sheet_by_index`` re-reads the same multi-MB substream. We wrap it with a
+#    per-parse counter and refuse once more records are read than a
+#    non-overlapping stream of this size could contain (each 4-byte header
+#    bounds one record). A legitimate on-demand parse reads globals once and
+#    each sheet once, so it stays well under the bound; a duplicated or
+#    overlapping stream exceeds it in proportion to the amplification. The cap
+#    and the count live on the Book INSTANCE (``_mobeats_record_cap`` /
+#    ``_mobeats_records_read``), set by ``parse()`` after the open, so no state
+#    leaks between parses, threads or the globals read.
+
+_RECORD_BUDGET_REFUSAL = "XLS workbook reads more records than its stream can hold."
+
+_ORIG_GET_RECORD_PARTS = xlrd.book.Book.get_record_parts
+
+
+def _noop_handle_hlink(self: xlrd.sheet.Sheet, data: bytes) -> None:
+    """Replaces ``Sheet.handle_hlink``: hyperlinks are never rendered."""
+    return None
+
+
+def _noop_handle_quicktip(self: xlrd.sheet.Sheet, data: bytes) -> None:
+    """Replaces ``Sheet.handle_quicktip``: with HLINK a no-op, the original
+    would read an empty ``hyperlink_list`` and reject a legitimate tooltip."""
+    return None
+
+
+def _counting_get_record_parts(self: xlrd.book.Book) -> Any:
+    """``Book.get_record_parts`` bounded by a per-parse record budget.
+
+    Counts only while ``parse()`` has armed the cap (after the open), so the
+    globals read and any non-parse xlrd use are never charged."""
+    cap = getattr(self, "_mobeats_record_cap", None)
+    if cap is not None:
+        count = self._mobeats_records_read + 1
+        self._mobeats_records_read = count
+        if count > cap:
+            raise ParseError(_RECORD_BUDGET_REFUSAL)
+    return _ORIG_GET_RECORD_PARTS(self)
+
+
+xlrd.sheet.Sheet.handle_hlink = _noop_handle_hlink
+xlrd.sheet.Sheet.handle_quicktip = _noop_handle_quicktip
+xlrd.book.Book.get_record_parts = _counting_get_record_parts
 
 # What openpyxl's own worksheet reader renders for a date serial it cannot
 # represent, and what this parser renders for an error code xlrd does not know.
@@ -182,6 +252,12 @@ class XLSParser(Parser):
                 logfile=_XLRD_LOG_SINK,
                 verbosity=0,
             )
+            # Arm the per-parse record budget now that the globals are read:
+            # a non-overlapping stream holds at most one record per 4-byte
+            # header, so no legitimate on-demand parse reads this many records,
+            # while a duplicated or overlapping stream exceeds it (see above).
+            book._mobeats_records_read = 0
+            book._mobeats_record_cap = book.stream_len // 4
             if book.nsheets > settings.xls_max_sheets:
                 raise ParseError(
                     f"XLS workbook has {book.nsheets} worksheets, more than "
