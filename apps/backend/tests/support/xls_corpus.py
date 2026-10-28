@@ -211,9 +211,28 @@ def _sector_offset(raw: bytes | bytearray, sector: int) -> int:
     return _sector_size(raw) * (sector + 1)
 
 
+_HEADER_MSAT_ENTRIES = 109
+
+
+def _fat_sector_id(raw: bytes | bytearray, index: int) -> int:
+    """The sector holding the ``index``-th FAT sector. The header lists the
+    first 109; beyond them (files over ~7 MB with 512-byte sectors) the list
+    continues in the DIFAT/MSATX chain, whose sectors hold ``n - 1`` entries
+    and a pointer to the next one."""
+    if index < _HEADER_MSAT_ENTRIES:
+        return int(struct.unpack_from("<I", raw, 0x4C + 4 * index)[0])
+    per_difat = _sector_size(raw) // 4 - 1
+    index -= _HEADER_MSAT_ENTRIES
+    difat = struct.unpack_from("<I", raw, 0x44)[0]
+    while index >= per_difat:
+        difat = struct.unpack_from("<I", raw, _sector_offset(raw, difat) + 4 * per_difat)[0]
+        index -= per_difat
+    return int(struct.unpack_from("<I", raw, _sector_offset(raw, difat) + 4 * index)[0])
+
+
 def _fat_entry_offset(raw: bytes | bytearray, sector: int) -> int:
     per_sector = _sector_size(raw) // 4
-    fat_sector = struct.unpack_from("<I", raw, 0x4C + 4 * (sector // per_sector))[0]
+    fat_sector = _fat_sector_id(raw, sector // per_sector)
     return int(_sector_offset(raw, fat_sector) + 4 * (sector % per_sector))
 
 
@@ -503,15 +522,16 @@ def tiny_strings_sst(count: int) -> bytes:
     return mutate_workbook_stream(distinct_strings_sst(count), patch)
 
 
-def long_repeated_string(cells: int, *, length: int = 32767) -> bytes:
-    """ONE ``length``-character shared string referenced from ``cells`` cells."""
+def long_repeated_string(cells: int, *, length: int = 32767, columns: int = 8) -> bytes:
+    """ONE ``length``-character shared string referenced from ``cells`` cells,
+    ``columns`` per row (one sheet holds at most 65536 rows)."""
     wb = xlwt.Workbook()
     ws = wb.add_sheet("S")
     big = "x" * length
     for i in range(cells):
-        r, c = divmod(i, 8)
+        r, c = divmod(i, columns)
         ws.write(r, c, big)
-        if c == 7 and r % 4096 == 4095:
+        if c == columns - 1 and r % 4096 == 4095:
             ws.flush_row_data()
     return save(wb)
 

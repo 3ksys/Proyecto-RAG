@@ -96,7 +96,7 @@ Chain strategy: pending
   the `accept` attribute; RED → GREEN
   `test_new_area_source_modal_uploads_an_xls_with_the_ms_excel_content_type`. No change to the modal
   itself. UI copy, if any, in voseo.
-- [ ] B.4 **Memory ceiling.** `tests/unit/test_xls_memory_ceiling.py` (`pytest.mark.memory`,
+- [x] B.4 **Memory ceiling.** `tests/unit/test_xls_memory_ceiling.py` (`pytest.mark.memory`,
   fixtures at module level, `tracemalloc` only around `parse()`), the four
   `test_xls_memory_ceiling_*` shapes plus
   `test_xls_legitimate_large_workbook_is_accepted_with_full_text`. Write it and run ONE shape to

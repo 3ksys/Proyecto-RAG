@@ -924,8 +924,10 @@ class Settings(BaseSettings):
     # is 6,606,336 B; open_workbook takes 0.37 s at a 3.3 MiB peak, and
     # loading + unloading every sheet takes 7.8 s at a 3.5 MiB peak. With one
     # sheet resident at a time the many-sheets cost is CPU time, not memory:
-    # at 1024 sheets the same loop takes 0.17 s. The peak-memory ceiling is
-    # declared in tests/unit/test_xls_memory_ceiling.py.
+    # at 1024 sheets the same loop takes 0.17 s. Declared peak-memory ceiling
+    # for XLSParser.parse(): 256 MiB (tests/unit/test_xls_memory_ceiling.py).
+    # Worst measured shape (2026-10-28): the col255 padding attack at 156.7 MiB
+    # -- one whole 65536 x 256 ragged sheet resident when xls_max_cells fires.
     xls_max_sheets: int = 1_024
 
     # --- CSV ingestion memory bound (ingest-csv-source-type, design.md D1-D9) --- #

@@ -224,8 +224,10 @@ that silently shrank cannot pass).
 
 #### Scenario: a large shared-string table stays under the ceiling
 
-- GIVEN an SST that fills the upload cap with (a) distinct strings and (b) the smallest possible
-  strings, referenced by a tiny sheet
+- GIVEN an SST that fills the upload cap with (a) distinct ~32-character strings, each referenced
+  once from a five-column sheet, and (b) the same bytes rewritten in place with the smallest
+  possible strings (2-6 characters), so the table holds far more string objects while the same
+  cells reference only its first entries
 - WHEN each is parsed under `tracemalloc`
 - THEN the peak stays under the declared ceiling
 - _Verificación pytest:_ `test_xls_memory_ceiling_large_shared_string_table`
