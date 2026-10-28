@@ -76,7 +76,7 @@ Chain strategy: pending
 
 ## Batch B — registration, consumers, ceiling, mutations, gates
 
-- [ ] B.1 **Registry and drift gates.** RED: `test_parser_factory_returns_xls_parser_for_vnd_ms_excel`,
+- [x] B.1 **Registry and drift gates.** RED: `test_parser_factory_returns_xls_parser_for_vnd_ms_excel`,
   `test_list_supported_types_includes_xls_mime`,
   `test_xls_sibling_macro_binary_and_template_variants_are_not_registered` (in
   `test_text_parsers.py`), `test_xls_format_metadata_lists_xls_and_xlt_with_the_xls_cap` (in

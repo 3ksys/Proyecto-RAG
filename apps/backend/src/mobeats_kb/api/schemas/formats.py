@@ -66,6 +66,11 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
         "PowerPoint Presentation (PPTX)",
         (".pptx",),
     ),
+    # ingesta-xls: added in the SAME commit as the matching parser_factory.py
+    # `_REGISTRY` entry. `.xlt` (Excel 97-2003 template) shares the MIME and
+    # the binary format, so it is advertised too; the OOXML siblings
+    # (.xlsm/.xlsb/.xltx/.xltm) are not registered.
+    "application/vnd.ms-excel": ("Excel 97-2003 (XLS)", (".xls", ".xlt")),
 }
 
 # review Unit 2 (RESIL-001): content_type -> the Settings attribute name for
@@ -88,6 +93,10 @@ _FORMAT_MAX_BYTES: dict[str, str] = {
     # P4, NOT user-confirmed) is tighter than the global upload_max_bytes —
     # same RESIL-001 rationale as json/xlsx above.
     "text/csv": "csv_max_upload_bytes",
+    # ingesta-xls: xls_max_upload_bytes (12 MiB) is tighter than the global
+    # upload_max_bytes. It is what bounds the SST size and the open time of a
+    # BIFF workbook, and it is also the Drive size ceiling (resolve_max_bytes).
+    "application/vnd.ms-excel": "xls_max_upload_bytes",
 }
 
 

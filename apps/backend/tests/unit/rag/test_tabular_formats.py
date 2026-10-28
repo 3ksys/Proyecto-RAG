@@ -74,6 +74,14 @@ def test_tabular_and_non_tabular_sets_do_not_overlap() -> None:
     assert not overlap, f"Content types classified as BOTH tabular and non-tabular: {overlap}"
 
 
+def test_xls_is_classified_tabular() -> None:
+    """ingesta-xls: `.xls` projects one row per line in the same C1 shape as
+    XLSX, so the aggregation guard declines aggregate questions over it — and
+    the MIME is a real registry key, not a stale entry."""
+    assert "application/vnd.ms-excel" in TABULAR_CONTENT_TYPES
+    assert "application/vnd.ms-excel" in _REGISTRY
+
+
 def test_xlsx_and_json_are_classified_tabular() -> None:
     """Pin the two currently-known tabular formats explicitly (documentation value)."""
     assert "application/json" in TABULAR_CONTENT_TYPES
