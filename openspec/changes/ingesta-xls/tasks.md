@@ -34,13 +34,13 @@ Chain strategy: pending
 
 ## Batch A — parser core (cluster: dependency → settings → budget → parser)
 
-- [ ] A.1 **Dependencies.** `pyproject.toml`: `xlrd==2.0.2` in `[project].dependencies` with a
+- [x] A.1 **Dependencies.** `pyproject.toml`: `xlrd==2.0.2` in `[project].dependencies` with a
   comment citing why it is pinned exactly (the optimize guard and the ceiling depend on 2.0.2's
   `assert` bounds) and why `python-calamine` was rejected; mypy override
   `module = ["xlrd.*"]` next to openpyxl's (`ignore_missing_imports`); `"xlrd"` in the import-linter
   `forbidden_modules` list next to `"openpyxl"`. `xlwt` in the `dev` dependency group only (fixture
   writer for tests; never imported from `src/`). `uv lock` / `uv sync`.
-- [ ] A.2 **Corpus.** `tests/support/xls_corpus.py`, ported from the explore generators: writers
+- [x] A.2 **Corpus.** `tests/support/xls_corpus.py`, ported from the explore generators: writers
   for the C1 parity workbook (also emitted as `.xlsx` with openpyxl), dates in both datemodes,
   booleans, errors, blanks, uncached formulas, merges, hidden sheets; a BIFF record walker plus
   in-place mutators (`DIMENSIONS`, SST count, `BOOLERR` code, `FILEPASS`, FAT cycle/self-loop,
@@ -51,16 +51,16 @@ Chain strategy: pending
   OLE2 container xlwt writes, renaming the stream); if that is not achievable, mark
   `test_xls_biff5_excel95_workbook_is_parsed` as `skip` with the concrete reason and say so in the
   batch report — do not delete the test.
-- [ ] A.3 **Settings.** RED: `test_xls_projection_caps_default_to_the_xlsx_values`. GREEN:
+- [x] A.3 **Settings.** RED: `test_xls_projection_caps_default_to_the_xlsx_values`. GREEN:
   `xls_max_upload_bytes`, `xls_max_rows`, `xls_max_cells`, `xls_max_output_bytes`,
   `xls_max_sheets` in `settings.py`, each with its derivation comment (spec `xls-settings`).
   Re-measure the 20000-empty-sheets file and stamp the number in the `xls_max_sheets` comment.
-- [ ] A.4 **Budget parameterisation.** RED:
+- [x] A.4 **Budget parameterisation.** RED:
   `test_projection_budget_keeps_the_xlsx_messages_byte_identical` (capture the three current
   messages verbatim BEFORE editing). GREEN: `ProjectionBudget` in `xlsx_bounds.py` takes the format
   label and the three setting names (pattern of `NameShapeCaps.format_name`); `XLSXParser` passes
   the XLSX ones. Run the existing XLSX parser and bounds tests unchanged.
-- [ ] A.5 **XLSParser.** RED: `tests/unit/test_xls_parser.py` with every scenario of `xls-parser`
+- [x] A.5 **XLSParser.** RED: `tests/unit/test_xls_parser.py` with every scenario of `xls-parser`
   and of `xls-ingestion-memory-bound` except the ceiling (`ModuleNotFoundError` first, then one
   assertion failure per scenario as the code grows). GREEN:
   `infrastructure/parsers/xls_parser.py`, in this order inside `parse()`: optimize guard → magic
@@ -70,7 +70,7 @@ Chain strategy: pending
   unknown error code → `#VALUE!`; `''` → `None`). Broad `except Exception` → `ParseError`, with
   `except ParseError: raise` first, modelled on `xlsx_parser.py`'s `_load_and_project`. The
   optimize-guard test runs a real `python -O` subprocess.
-- [ ] A.6 **Checkpoint.** Focused run: `test_xls_parser.py`, `test_xlsx_parser.py`,
+- [x] A.6 **Checkpoint.** Focused run: `test_xls_parser.py`, `test_xlsx_parser.py`,
   `test_xlsx_bounds.py`, settings tests, plus the cross-cutting guards. Report to the orchestrator
   before Batch B.
 
