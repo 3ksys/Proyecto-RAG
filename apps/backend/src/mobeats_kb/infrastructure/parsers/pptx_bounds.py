@@ -25,8 +25,12 @@ unmodified and is NOT here):
      attributes cost 26x its size with nothing able to interrupt it. The
      scanner reads UTF-8 (every encoding expat accepts keeps the markup bytes
      ``<``, ``>``, quotes at their ASCII values) EXCEPT UTF-16, which expat
-     auto-detects from the first bytes whatever it is told — so a UTF-16 part
-     is rejected up front. PowerPoint never writes one.
+     auto-detects whatever it is told — from a BOM, or from a 0x00 in either
+     of the first two bytes, BOM or not. So any part holding a NUL byte is
+     rejected, in whichever chunk carries it: NUL is not an XML 1.0
+     character, so a UTF-8 part never holds one, and every UTF-16 ``<``
+     (3C 00 / 00 3C) does — expat in UTF-16 mode never receives a tag to
+     build. PowerPoint never writes UTF-16.
    - When a namespace is DECLARED (expat's ``StartNamespaceDeclHandler``,
      before any name using it is expanded): the URI's length. The pure-Python
      parser defusedxml uses keeps every distinct expanded name ``{uri}local``
@@ -71,8 +75,6 @@ _OPENER_LOOKAHEAD = 9
 # quote whose closing quote is not in the buffer. Always matches (maybe
 # empty); the alternatives start with disjoint bytes, so it never backtracks.
 _TAG_BODY = re.compile(rb"""(?:[^"'>]+|"[^"]*"|'[^']*')*""")
-# First two bytes from which expat infers UTF-16 (BOM, or "<" as a 2-byte unit).
-_UTF16_STARTS = frozenset({b"\xfe\xff", b"\xff\xfe", b"\x00<", b"<\x00"})
 
 
 class _MarkupScanner:
@@ -87,7 +89,6 @@ class _MarkupScanner:
         "_quote",
         "_tag_bytes",
         "_carry",
-        "_started",
     )
 
     def __init__(self, part_name: str, max_tag_bytes: int) -> None:
@@ -97,7 +98,6 @@ class _MarkupScanner:
         self._quote = b'"'
         self._tag_bytes = 0
         self._carry = b""
-        self._started = False
 
     def _charge_tag(self, n: int) -> None:
         self._tag_bytes += n
@@ -108,21 +108,18 @@ class _MarkupScanner:
             )
 
     def feed(self, chunk: bytes) -> None:
+        # Every byte of the part passes here exactly once, BEFORE the parser
+        # sees it; the NUL rule is in the module docstring (SCOPED-001).
+        if b"\x00" in chunk:
+            raise ParseError(
+                f"PPTX part {self._part_name!r} contains a NUL byte (UTF-16 or binary "
+                "content); only UTF-8 parts are supported."
+            )
         # ``_carry`` holds bytes ALREADY handed to the parser but not yet
         # classified (a "<" too near the chunk end, or the tail of a
         # terminator); they are re-read here, never re-charged.
         data = self._carry + chunk if self._carry else chunk
         self._carry = b""
-        if not self._started:
-            if len(data) < 2:
-                self._carry = data
-                return
-            if data[:2] in _UTF16_STARTS:
-                raise ParseError(
-                    f"PPTX part {self._part_name!r} is UTF-16 encoded; only UTF-8 "
-                    "parts are supported."
-                )
-            self._started = True
         i, n = 0, len(data)
         while i < n:
             state = self._state

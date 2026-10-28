@@ -746,6 +746,27 @@ def utf16_slide_deck(text: str) -> bytes:
     return build_deck([Slide(raw_xml=xml.encode("utf-16"))])
 
 
+def quote_unit_tag_flood_deck(*, attributes: int, encoding: str) -> bytes:
+    """SCOPED-001: a slide part with NO XML declaration and NO BOM, starting
+    with whitespace, encoded in ``encoding``. In UTF-16 (either byte order)
+    expat infers the encoding from a 0x00 in either of the first two bytes —
+    not only from a BOM or a 2-byte ``<``. One start tag opens with
+    ``z="∀>"``: U+2200's code unit holds 0x22, a quote to a byte reader, right
+    before the ``>``, so a scanner reading UTF-8 bytes sees the tag end there
+    while expat goes on to build the ``attributes`` that follow (RISK-001
+    shape C). In UTF-8 the same tag is ordinary markup."""
+    attrs = "".join(f' a{i}="1"' for i in range(attributes))
+    xml = slide_xml(title("Hola"), tail=f'<p:extLst><p:ext z="∀>"{attrs}/></p:extLst>')
+    text = "\n" + xml.decode("utf-8").removeprefix(_XML_DECL)
+    return build_deck([Slide(raw_xml=text.encode(encoding))])
+
+
+def late_nul_deck(*, text_bytes: int) -> bytes:
+    """An otherwise ordinary UTF-8 slide whose text run ends in a NUL byte
+    after ``text_bytes`` ASCII characters — far past the first read."""
+    return build_deck([Slide(shapes=text_box("x" * text_bytes + "\x00"))])
+
+
 def legit_many_members_deck(*, slides: int) -> bytes:
     """``slides`` real slides, each with a notes part: 3 members per slide
     (slide, slide rels, notes) plus 4 package members."""

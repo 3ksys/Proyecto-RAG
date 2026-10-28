@@ -668,12 +668,79 @@ def test_pptx_tag_cap_is_exact_across_every_chunk_split_and_skips_comments_cdata
             _scan(chunks, max_tag_bytes=cap)
 
 
+# SCOPED-001: the tag cap reads UTF-8 bytes, and expat auto-detects UTF-16
+# from a BOM OR from a 0x00 in either of the first two bytes, whatever it is
+# told. Sniffing the start cannot follow expat's heuristic; a structural
+# invariant can: NUL is not an XML 1.0 character, so a UTF-8 part never holds
+# one, and every UTF-16 "<" (3C 00 / 00 3C) does. Rejecting any chunk with a
+# 0x00 BEFORE the parser sees it leaves expat nothing but NUL-free bytes.
+_REJECTED_FOR_NUL = r"contains a NUL byte \(UTF-16 or binary content\); only UTF-8"
+
+
 def test_pptx_utf16_part_is_rejected_before_parsing() -> None:
-    """The tag cap reads UTF-8 bytes; expat auto-detects UTF-16 from the
-    first bytes whatever it is told, so a UTF-16 part would be measured in
-    the wrong alphabet. PowerPoint never writes one."""
+    """A UTF-16 part with a BOM: its markup carries NUL bytes, so the NUL
+    rule rejects it before the parser sees a byte. PowerPoint never writes
+    one."""
     raw = c.utf16_slide_deck("Hola")
     assert c.read_part(raw, _SLIDE_PART)[:2] == b"\xff\xfe"
 
-    with pytest.raises(ParseError, match="UTF-16"):
+    with pytest.raises(ParseError, match=_REJECTED_FOR_NUL):
         PPTXParser().parse(raw)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_pptx_bomless_utf16_part_hiding_a_tag_flood_is_rejected_by_the_nul_rule(
+    encoding: str,
+) -> None:
+    """No BOM, no declaration, a leading newline: expat still reads it as
+    UTF-16 (measured below with raw pyexpat), and ``z="∀>"`` makes a UTF-8
+    byte reader see the flood tag end early — the tag cap would never count
+    the 20,000 attributes that follow."""
+    raw = c.quote_unit_tag_flood_deck(attributes=20_000, encoding=encoding)
+    part = c.read_part(raw, _SLIDE_PART)
+    assert part[:2] in (b"\n\x00", b"\x00\n")  # neither a BOM nor a 2-byte "<"
+    assert c.measure_xml_names(part)["attributes"] > 20_000  # expat parses it
+    text = part.decode(encoding)
+    flood_tag = text[text.index("<p:ext ") :]
+    flood_tag = flood_tag[: flood_tag.index("/>") + 2]
+    assert len(flood_tag.encode("utf-8")) > get_settings().pptx_max_tag_bytes
+
+    with pytest.raises(ParseError, match=_REJECTED_FOR_NUL):
+        PPTXParser().parse(raw)
+
+
+def test_pptx_same_quote_unit_tag_in_utf8_parses_and_its_flood_hits_the_tag_cap() -> None:
+    """Control: in UTF-8 ``∀`` is E2 88 80 (no NUL, no quote byte), so the
+    same tag is ordinary markup — a small one parses, the flood is caught by
+    the tag cap, never by the NUL rule."""
+    small = c.quote_unit_tag_flood_deck(attributes=10, encoding="utf-8")
+    assert b"\x00" not in c.read_part(small, _SLIDE_PART)
+    assert PPTXParser().parse(small) == "Diapositiva 1 | Título: Hola."
+
+    flood = c.quote_unit_tag_flood_deck(attributes=20_000, encoding="utf-8")
+    with pytest.raises(ParseError, match="pptx_max_tag_bytes"):
+        PPTXParser().parse(flood)
+
+
+def test_pptx_nul_byte_late_in_a_utf8_part_is_rejected_by_the_nul_rule() -> None:
+    """The rule covers every byte of the stream, not the first read: a NUL
+    200 KB into an ordinary UTF-8 part is rejected by name, not left to
+    expat's generic "invalid token"."""
+    raw = c.late_nul_deck(text_bytes=200_000)
+    part = c.read_part(raw, _SLIDE_PART)
+    assert part.startswith(b"<?xml")
+    assert part.index(b"\x00") > 200_000
+
+    with pytest.raises(ParseError, match=_REJECTED_FOR_NUL):
+        PPTXParser().parse(raw)
+
+
+def test_pptx_scanner_rejects_a_nul_byte_at_any_offset_under_every_chunking() -> None:
+    """First byte, inside a tag, last byte: whatever chunk carries the NUL
+    is rejected — including a chunk that is only the NUL."""
+    doc = b'<?xml version="1.0"?><r a="1">text</r>'
+    for at in (0, len(doc) // 2, len(doc)):
+        poisoned = doc[:at] + b"\x00" + doc[at:]
+        for chunks in _every_chunking(poisoned):
+            with pytest.raises(ParseError, match=_REJECTED_FOR_NUL):
+                _scan(chunks, max_tag_bytes=1_000)
