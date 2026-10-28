@@ -104,20 +104,6 @@ verificó que siguiera abierto.
   la propia pestaña **(sin verificar si alcanza)**.
 - [ ] **S-05** Camino a producción (qa-gate, deploy-prod, security scan, WAF, rotar el secret de RDS,
   runner dentro de la VPC): diferido a propósito por la fase MVP. Engram #1707, 2026-07-28.
-- [ ] **S-07** XLSX: amplificación por la forma de los nombres XML, el mismo mecanismo que RISK-001
-  de `ingesta-pptx`. `xlsx_bounds.py` (~L228, `[Content_Types].xml`) parsea con `defusedxml`
-  `iterparse` acotando solo bytes y elementos, y openpyxl lee hojas y `sharedStrings` con el mismo
-  `iterparse` (`xlsx_parser.py` ~L74-90). El parser conserva cada nombre expandido distinto
-  `{uri}local` toda la parte y expat copia la URI en cada nombre: con la misma primitiva, URI de
-  64 KiB × 200 nombres = parte de 0,06 MiB y pico de 25,5 MiB (397×); URI de 128 KiB × 400 nombres =
-  0,13 MiB y 100,9 MiB (786×); un mismo nombre repetido es CPU ∝ URI × elementos. Preexistente.
-  **Medio**. Si el lector gobernado de `pptx_bounds.py` (`_MarkupScanner`, URI acotada al
-  declararse, nombres distintos por parte) se extrae a un helper compartido, reusarlo es barato;
-  openpyxl no expone su parser, así que las hojas piden otra vía. Review de `ingesta-pptx`,
-  2026-10-27. **Implementado** por `xlsx-forma-nombres` (2026-10-27, pendiente de archivar): el guard
-  de `pptx_bounds.py` pasó a `xml_shape_guard.py`, compartido con PPTX, y XLSX abre el libro con los
-  tres pasos de `load_workbook` sobre un zip cuyo `open()`/`read()` pasan cada miembro por el guard
-  (`xlsx_max_tag_bytes`, `xlsx_max_xml_name_chars`, `xlsx_max_part_distinct_names`, regla NUL).
 - [ ] **S-08** XLSX: el DOM que lxml construye para `styles.xml`, `workbook.xml`, las relaciones y el
   manifiesto no tiene tope propio de elementos ni de atributos (PPTX sí: `pptx_max_part_elements`,
   `pptx_max_part_attributes`), y no lo ve `tracemalloc`, así que el techo de 300 MiB de XLSX no lo
@@ -199,3 +185,20 @@ verificó que siguiera abierto.
   `apply:dev` y `deploy:dev` (revisión 105) OK; envío real desde la UI entregado en 4 s a la bandeja de
   entrada, con SPF, DKIM y DMARC en pass, y el nombre visible NO choca con `ses:FromAddress`; el reenvío
   antes de 60 s devuelve 429
+- [x] **S-07** XLSX: amplificación por la forma de los nombres XML, el mismo mecanismo que RISK-001
+  de `ingesta-pptx`. `xlsx_bounds.py` (~L228, `[Content_Types].xml`) parsea con `defusedxml`
+  `iterparse` acotando solo bytes y elementos, y openpyxl lee hojas y `sharedStrings` con el mismo
+  `iterparse` (`xlsx_parser.py` ~L74-90). El parser conserva cada nombre expandido distinto
+  `{uri}local` toda la parte y expat copia la URI en cada nombre: con la misma primitiva, URI de
+  64 KiB × 200 nombres = parte de 0,06 MiB y pico de 25,5 MiB (397×); URI de 128 KiB × 400 nombres =
+  0,13 MiB y 100,9 MiB (786×); un mismo nombre repetido es CPU ∝ URI × elementos. Preexistente.
+  **Medio**. Si el lector gobernado de `pptx_bounds.py` (`_MarkupScanner`, URI acotada al
+  declararse, nombres distintos por parte) se extrae a un helper compartido, reusarlo es barato;
+  openpyxl no expone su parser, así que las hojas piden otra vía. Review de `ingesta-pptx`,
+  2026-10-27. **Implementado** por `xlsx-forma-nombres` (2026-10-27): el guard
+  de `pptx_bounds.py` pasó a `xml_shape_guard.py`, compartido con PPTX, y XLSX abre el libro con los
+  tres pasos de `load_workbook` sobre un zip cuyo `open()`/`read()` pasan cada miembro por el guard
+  (`xlsx_max_tag_bytes`, `xlsx_max_xml_name_chars`, `xlsx_max_part_distinct_names`, regla NUL).
+  — cerrado 2026-10-28 por `xlsx-forma-nombres` (commits `e3d56e3b`, `75a2e4b7`, `4c0bbee5`; RISK-001
+  corregido en `cb99f1d7`; archivado en `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/`).
+  S-08 y S-09 siguen abiertos.

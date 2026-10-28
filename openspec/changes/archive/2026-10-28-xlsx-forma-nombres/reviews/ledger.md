@@ -5,7 +5,7 @@ Findings froze after the initial sweep; one correction transaction fixed RISK-00
 
 | id | lens | location | severity | evidence_class | status |
 |---|---|---|---|---|---|
-| RISK-001 | risk | `apps/backend/src/mobeats_kb/infrastructure/parsers/xml_shape_guard.py` (`XmlShapeGuard.__init__`, `feed`) | CRITICAL | deterministic | fixed (`cb99f1d7`) |
+| RISK-001 | risk | `apps/backend/src/mobeats_kb/infrastructure/parsers/xml_shape_guard.py` (`XmlShapeGuard.__init__`, `feed`) | CRITICAL | deterministic | verified (fixed in `cb99f1d7`) |
 | RISK-002 | risk | `apps/backend/src/mobeats_kb/infrastructure/parsers/xml_shape_guard.py` (every `ParseError` message) | WARNING | deterministic | info |
 | RISK-003 | risk | XLSX whole-member lxml DOM (`styles.xml`, `workbook.xml`, rels, manifest) | SUGGESTION | inferential | info |
 
@@ -91,3 +91,13 @@ corrected in this change; tracked as S-09 in `docs/planning/pendientes.md`.
 The S-08 class. The lxml DOM built for `styles.xml`, `workbook.xml`, the relationships and the
 manifest has no element or attribute cap of its own. Out of scope for a name-shape change; tracked as
 S-08 in `docs/planning/pendientes.md`.
+
+## Scoped fix-delta validation
+
+One detached, read-only scoped validator over the frozen ledger and the fix delta `cb99f1d7`.
+
+- **Verdict: `approve`.** No `SCOPED-*` findings were appended.
+- **RISK-001: `verified`.** The fix-touched lines resolve the finding.
+- Two earlier validator runs stalled with no output. They produced no result and do not count.
+
+**Terminal state: `approved`** (mirror only; no native content-bound receipt exists).

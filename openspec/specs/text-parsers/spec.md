@@ -40,6 +40,9 @@
 >
 > **Modificado por `ingesta-pptx`** (carril Medio, archivado el 2026-10-27). **Agregó 3**: `pptx-parser`, `pptx-projection-bounds`, `pptx-format-registration` (extractor PPTX escrito a mano con `zipfile` + `defusedxml`, sin dependencias nuevas; acotamiento en tres capas, incluida la forma de los nombres XML de RISK-001 y la regla del byte NUL de SCOPED-001; solo se registra el MIME de `.pptx`). 0 MODIFIED, 0 REMOVED, 0 RENAMED. Se transcriben verbatim al final de `## Requirements`.
 > Delta de origen: `openspec/changes/archive/2026-10-27-ingesta-pptx/specs/text-parsers/spec.md`. Evidencia, review (espejo `openspec/changes/archive/2026-10-27-ingesta-pptx/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/ingesta-pptx/archive-report` (Engram).
+>
+> **Modified by `xlsx-forma-nombres`** (Medio lane, archived 2026-10-28). **Modified 1**: `xlsx-parser` (whole block replaced; only the first paragraph changes: the workbook is opened through the same three steps as `openpyxl.load_workbook` over a guarded zip archive, and the parser MUST NOT call `openpyxl.load_workbook` itself; the reconciliation note and every scenario are carried over unchanged).
+> Source delta: `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/specs/text-parsers/spec.md`. Review mirror `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/reviews/ledger.md` (no native receipt).
 
 ---
 
@@ -382,8 +385,12 @@ Before constructing `docx.Document(...)`, `DOCXParser` MUST pass the raw bytes t
 ### Requirement: xlsx-parser
 
 `XLSXParser` MUST parse `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
-via `openpyxl.load_workbook(raw, read_only=True, data_only=...)`, streaming every worksheet
-with `iter_rows(values_only=True)`. Text projection MUST follow the frozen C1 convention: one
+with openpyxl in read-only mode (`read_only=True`, `data_only=...`), through the same three steps
+as `openpyxl.load_workbook` (`ExcelReader(...)`, `.read()`, `.wb`) but with the reader's archive
+replaced, before `read()`, by one whose every member read passes the XML name-shape guard
+(capability `xlsx-ingestion-memory-bound`, requirement `xlsx-xml-name-shape-bound`); it MUST NOT
+call `openpyxl.load_workbook` itself. Every worksheet is streamed with
+`iter_rows(values_only=True)`. Text projection MUST follow the frozen C1 convention: one
 line per row, the header row's column labels repeated on every data line, each line
 terminated with a real sentence-ending character — e.g.
 `Sheet1 | Producto: Widget A | Precio: 120 | Stock: 45.`. `isinstance(value, bool)` MUST be
