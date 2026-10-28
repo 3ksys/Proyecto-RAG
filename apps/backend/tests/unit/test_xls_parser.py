@@ -275,8 +275,20 @@ def test_xls_empty_blank_and_empty_text_cells_are_omitted() -> None:
     assert text == "Sheet1 | Uno: a | Cinco: e."
 
 
-def test_xls_uncached_formula_is_omitted_and_has_no_formula_text_fallback() -> None:
-    raw = xls_corpus.build_xls([[[UncachedFormula("1+1")]]])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param([[UncachedFormula("1+1")]], id="only-cell"),
+        # Under a header the '' -> None mapping is what omits it: alone, the
+        # '' cell would be consumed as a header row and hide that mapping
+        # (a mutant keeping '' survived the only-cell case).
+        pytest.param([["Total"], [UncachedFormula("1+1")]], id="under-a-header"),
+    ],
+)
+def test_xls_uncached_formula_is_omitted_and_has_no_formula_text_fallback(
+    rows: list[list[object]],
+) -> None:
+    raw = xls_corpus.build_xls([rows])
 
     assert XLSParser().parse(raw) == ""
 
