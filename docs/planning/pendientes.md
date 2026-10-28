@@ -129,6 +129,11 @@ verificó que siguiera abierto.
   **Medio**. Vía probable: el guard ya distingue la lectura entera de un miembro (`read()`, lo que
   openpyxl pasa a lxml) de la incremental (`iterparse`); un tope de elementos y atributos para la
   entera, calibrado con libros reales. Apply de `xlsx-forma-nombres`, 2026-10-27.
+- [ ] **S-09** Guard de forma XML: los mensajes de `ParseError` de `xml_shape_guard.py` interpolan
+  `{part_name!r}` sin acotar, a diferencia de `xlsx_bounds._truncate_for_message`, que acota todo
+  string controlado por el atacante antes de un mensaje, un log o el campo de error persistido. El
+  nombre de la parte sale del zip subido. **Chico**, no bloqueante. RISK-002 del review de
+  `xlsx-forma-nombres`, 2026-10-28.
 
 ## Deuda técnica y tooling
 
