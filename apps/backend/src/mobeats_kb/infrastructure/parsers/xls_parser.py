@@ -43,6 +43,8 @@ from __future__ import annotations
 
 import logging
 import sys
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 import xlrd
@@ -87,14 +89,42 @@ OLE2_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 #    non-overlapping stream of this size could contain (each 4-byte header
 #    bounds one record). A legitimate on-demand parse reads globals once and
 #    each sheet once, so it stays well under the bound; a duplicated or
-#    overlapping stream exceeds it in proportion to the amplification. The cap
-#    and the count live on the Book INSTANCE (``_mobeats_record_cap`` /
-#    ``_mobeats_records_read``), set by ``parse()`` after the open, so no state
-#    leaks between parses, threads or the globals read.
+#    overlapping stream exceeds it in proportion to the amplification. The
+#    budget lives in a ``ContextVar`` that ``parse()`` sets BEFORE
+#    ``open_workbook`` and resets in ``finally``: the globals read is charged
+#    too (SCOPED-001), nothing leaks between parses or threads, and xlrd used
+#    outside ``parse()`` is never counted. The globals and every sheet occupy
+#    disjoint regions of a legitimate stream, so charging the globals keeps a
+#    legitimate parse under the same bound.
+# 4. ``Book.getbof`` decides the BIFF version from the first BOF, before any
+#    record is read. BIFF2-4 load a sheet at open, and BIFF4W (version 45)
+#    forces ``on_demand`` off and reads every sheet inside ``parse_globals``,
+#    seeking by an untrusted SHEETHDR length (``book.py:88-102, 1133-1152``).
+#    Only Excel 95 (BIFF5/7) and 97-2003 (BIFF8) are supported, so a workbook
+#    older than BIFF5 is refused right there.
 
 _RECORD_BUDGET_REFUSAL = "XLS workbook reads more records than its stream can hold."
+_PRE_BIFF5_REFUSAL = "XLS workbook is older than Excel 95 (BIFF5); only Excel 95-2003 is supported."
+_FIRST_SUPPORTED_BIFF = 50
+
+
+@dataclass
+class _RecordBudget:
+    """Records read in ONE ``parse()``; the cap is known at the first read."""
+
+    read: int = 0
+    cap: int | None = None
+
+
+_RECORD_BUDGET: ContextVar[_RecordBudget | None] = ContextVar("xls_record_budget", default=None)
 
 _ORIG_GET_RECORD_PARTS = xlrd.book.Book.get_record_parts
+_ORIG_GETBOF = xlrd.book.Book.getbof
+
+
+def _record_cap(stream_len: int) -> int:
+    """At most one record per 4-byte header in a non-overlapping stream."""
+    return stream_len // 4
 
 
 def _noop_handle_hlink(self: xlrd.sheet.Sheet, data: bytes) -> None:
@@ -109,22 +139,37 @@ def _noop_handle_quicktip(self: xlrd.sheet.Sheet, data: bytes) -> None:
 
 
 def _counting_get_record_parts(self: xlrd.book.Book) -> Any:
-    """``Book.get_record_parts`` bounded by a per-parse record budget.
+    """``Book.get_record_parts`` bounded by the active parse's record budget.
 
-    Counts only while ``parse()`` has armed the cap (after the open), so the
-    globals read and any non-parse xlrd use are never charged."""
-    cap = getattr(self, "_mobeats_record_cap", None)
-    if cap is not None:
-        count = self._mobeats_records_read + 1
-        self._mobeats_records_read = count
-        if count > cap:
+    Charges from the first record of the open, globals included. The cap is
+    computed then: ``biff2_8_load`` sets ``stream_len`` before any record is
+    read (``getbof`` reads through ``get2bytes``/``read``, not this method)."""
+    budget = _RECORD_BUDGET.get()
+    if budget is not None:
+        if budget.cap is None:
+            budget.cap = _record_cap(self.stream_len)
+        budget.read += 1
+        if budget.read > budget.cap:
             raise ParseError(_RECORD_BUDGET_REFUSAL)
     return _ORIG_GET_RECORD_PARTS(self)
+
+
+def _versioned_getbof(self: xlrd.book.Book, rqd_stream: int) -> Any:
+    """``Book.getbof`` refusing a pre-BIFF5 workbook before xlrd reads a record."""
+    version = _ORIG_GETBOF(self, rqd_stream)
+    if (
+        _RECORD_BUDGET.get() is not None
+        and rqd_stream == xlrd.book.XL_WORKBOOK_GLOBALS
+        and 0 < version < _FIRST_SUPPORTED_BIFF
+    ):
+        raise ParseError(_PRE_BIFF5_REFUSAL)
+    return version
 
 
 xlrd.sheet.Sheet.handle_hlink = _noop_handle_hlink
 xlrd.sheet.Sheet.handle_quicktip = _noop_handle_quicktip
 xlrd.book.Book.get_record_parts = _counting_get_record_parts
+xlrd.book.Book.getbof = _versioned_getbof
 
 # What openpyxl's own worksheet reader renders for a date serial it cannot
 # represent, and what this parser renders for an error code xlrd does not know.
@@ -243,6 +288,8 @@ class XLSParser(Parser):
         settings = get_settings()
         budget = _projection_budget(settings)
         book = None
+        # Live before the open, so the globals read is charged (see above).
+        record_budget_token = _RECORD_BUDGET.set(_RecordBudget())
         try:
             book = xlrd.open_workbook(
                 file_contents=raw,
@@ -252,12 +299,6 @@ class XLSParser(Parser):
                 logfile=_XLRD_LOG_SINK,
                 verbosity=0,
             )
-            # Arm the per-parse record budget now that the globals are read:
-            # a non-overlapping stream holds at most one record per 4-byte
-            # header, so no legitimate on-demand parse reads this many records,
-            # while a duplicated or overlapping stream exceeds it (see above).
-            book._mobeats_records_read = 0
-            book._mobeats_record_cap = book.stream_len // 4
             if book.nsheets > settings.xls_max_sheets:
                 raise ParseError(
                     f"XLS workbook has {book.nsheets} worksheets, more than "
@@ -275,6 +316,7 @@ class XLSParser(Parser):
         except Exception as exc:
             raise ParseError(f"Invalid or corrupt XLS: {exc}") from exc
         finally:
+            _RECORD_BUDGET.reset(record_budget_token)
             if book is not None:
                 book.release_resources()
         return "\n".join(lines)

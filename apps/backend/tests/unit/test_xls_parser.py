@@ -138,6 +138,7 @@ def test_xls_parser_patches_the_unbounded_xlrd_handlers_at_import() -> None:
     assert xlrd.sheet.Sheet.handle_hlink is xls_parser_module._noop_handle_hlink
     assert xlrd.sheet.Sheet.handle_quicktip is xls_parser_module._noop_handle_quicktip
     assert xlrd.book.Book.get_record_parts is xls_parser_module._counting_get_record_parts
+    assert xlrd.book.Book.getbof is xls_parser_module._versioned_getbof
 
 
 # ===========================================================================
@@ -956,3 +957,106 @@ def test_xls_legitimate_multi_sheet_workbook_is_not_rejected_by_the_record_budge
     text = XLSParser().parse(raw)
 
     assert len(text.split("\n")) == sheets * rows  # header rows are not lines
+
+
+# ===========================================================================
+# SCOPED-001 — nothing xlrd reads escapes the budget, and pre-BIFF5 is refused
+# ===========================================================================
+
+
+def _small_legitimate_workbook() -> bytes:
+    return xls_corpus.build_xls(
+        [[["Producto", "Precio"]] + [[f"item-{r}", r] for r in range(1, 21)]]
+    )
+
+
+@pytest.mark.parametrize(
+    ("bof_opcode", "substream_type"),
+    [
+        pytest.param(0x0409, 0x0100, id="biff4w-workbook"),
+        pytest.param(0x0409, 0x0010, id="biff4-worksheet"),
+        pytest.param(0x0209, 0x0010, id="biff3-worksheet"),
+        pytest.param(0x0009, 0x0010, id="biff2-worksheet"),
+    ],
+)
+def test_xls_pre_biff5_versions_are_rejected_before_any_record_is_read(
+    monkeypatch: pytest.MonkeyPatch, bof_opcode: int, substream_type: int
+) -> None:
+    """BIFF4W reads its sheets inside ``open_workbook`` (``on_demand`` is
+    forced off and SHEETHDR seeks by an untrusted length), and BIFF2-4 load a
+    sheet at open too. The version is decided from the first BOF, so it is
+    refused there: xlrd must not read a single record."""
+    records_read = 0
+    original = xls_parser_module._ORIG_GET_RECORD_PARTS
+
+    def spy(book: xlrd.book.Book) -> object:
+        nonlocal records_read
+        records_read += 1
+        return original(book)
+
+    monkeypatch.setattr(xls_parser_module, "_ORIG_GET_RECORD_PARTS", spy)
+    raw = xls_corpus.pre_biff5_workbook(bof_opcode, substream_type)
+
+    with pytest.raises(ParseError, match="older than Excel 95"):
+        XLSParser().parse(raw)
+    assert records_read == 0
+
+
+def test_xls_record_budget_charges_the_globals_read_inside_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget is live from the first record xlrd reads, globals included,
+    so nothing read during ``open_workbook`` escapes it. With the cap forced
+    below the globals' own record count, the refusal must come before any
+    worksheet is loaded."""
+    monkeypatch.setattr(xls_parser_module, "_record_cap", lambda stream_len: 3)
+    sheet_loads = 0
+    original_sheet_by_index = xlrd.book.Book.sheet_by_index
+
+    def counting_sheet_by_index(self: xlrd.book.Book, sheetx: int) -> object:
+        nonlocal sheet_loads
+        sheet_loads += 1
+        return original_sheet_by_index(self, sheetx)
+
+    monkeypatch.setattr(xlrd.book.Book, "sheet_by_index", counting_sheet_by_index)
+
+    with pytest.raises(ParseError, match="reads more records than its stream can hold"):
+        XLSParser().parse(_small_legitimate_workbook())
+    assert sheet_loads == 0
+
+
+def test_xls_record_budget_accepts_the_densest_non_overlapping_stream() -> None:
+    """``stream_len // 4`` is exact, not generous: a stream filled with
+    header-only records, each read once, reads about that many records
+    (globals included) and must still parse. A tighter cap rejects it."""
+    raw = xls_corpus.dense_minimal_records_workbook()
+
+    assert XLSParser().parse(raw) == ""
+
+
+def test_xls_record_budget_does_not_leak_between_parses() -> None:
+    """A refused parse leaves no budget behind: the next legitimate parse
+    starts from zero, and no budget is active once ``parse()`` returns."""
+    hostile = xls_corpus.duplicate_boundsheet_offsets(n_sheets=200, filler_records=2000)
+    with pytest.raises(ParseError, match="reads more records than its stream can hold"):
+        XLSParser().parse(hostile)
+    assert xls_parser_module._RECORD_BUDGET.get() is None
+
+    text = XLSParser().parse(_small_legitimate_workbook())
+
+    assert text.split("\n")[0] == "Sheet1 | Producto: item-1 | Precio: 1."
+    assert xls_parser_module._RECORD_BUDGET.get() is None
+
+
+def test_xls_record_budget_is_inert_outside_a_parse() -> None:
+    """The patched reader only counts inside ``XLSParser.parse``: xlrd used
+    directly reads the same amplified file to the end without a refusal."""
+    hostile = xls_corpus.duplicate_boundsheet_offsets(n_sheets=200, filler_records=2000)
+
+    book = xlrd.open_workbook(file_contents=hostile, on_demand=True, logfile=io.StringIO())
+    try:
+        for index in range(book.nsheets):
+            book.sheet_by_index(index)
+            book.unload_sheet(index)
+    finally:
+        book.release_resources()

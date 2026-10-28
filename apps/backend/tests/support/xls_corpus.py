@@ -645,6 +645,35 @@ def duplicate_boundsheet_offsets(
     return _rename_directory_entry(bytes(out), "Workbook", "Book")
 
 
+def dense_minimal_records_workbook() -> bytes:
+    """A BIFF5 workbook whose ONE worksheet fills its stream with header-only
+    (4-byte) records, each read exactly once: the densest NON-overlapping
+    stream there is. It reads about ``stream_len // 4`` records, so it is the
+    boundary the record budget must still accept."""
+    name = b"S"
+    codepage = _record(0x0042, struct.pack("<H", 1252))
+
+    def globals_stream(sheet_pos: int) -> bytes:
+        boundsheet = _record(
+            _REC_BOUNDSHEET, struct.pack("<IBBB", sheet_pos, 0, 0, len(name)) + name
+        )
+        return _biff5_bof(0x0005) + codepage + boundsheet + _record(_REC_EOF, b"")
+
+    host = distinct_strings_sst(2000)
+    out = bytearray(host)
+    offset, size = _workbook_stream_span(out)
+    globals_len = len(globals_stream(0))
+    frame = len(_biff5_bof(0x0010)) + len(_record(_REC_EOF, b""))
+    filler_records = (size - globals_len - frame) // 4
+    sheet_stream = (
+        _biff5_bof(0x0010) + _record(0x0FFF, b"") * filler_records + _record(_REC_EOF, b"")
+    )
+    stream = globals_stream(globals_len) + sheet_stream
+    assert size - 4 < len(stream) <= size, "the minimal records must fill the stream"
+    out[offset : offset + size] = stream.ljust(size, b"\x00")
+    return _rename_directory_entry(bytes(out), "Workbook", "Book")
+
+
 # ===========================================================================
 # Non-OLE2 decoys
 # ===========================================================================
@@ -731,3 +760,20 @@ def biff5_workbook(sheet_name: str, rows: Sequence[Sequence[str]]) -> bytes:
     assert len(stream) <= size, "BIFF5 stream larger than the host stream"
     out[offset : offset + size] = stream.ljust(size, b"\x00")
     return _rename_directory_entry(bytes(out), "Workbook", "Book")
+
+
+def pre_biff5_workbook(bof_opcode: int, substream_type: int) -> bytes:
+    """A minimal pre-BIFF5 stream (BIFF2/3/4/4W) in an OLE2 container: one BOF
+    and one EOF, nothing else — enough for xlrd to decode the version, nothing
+    for it to do afterwards.
+
+    ``bof_opcode`` carries the version in its high byte (0x0009 BIFF2,
+    0x0209 BIFF3, 0x0409 BIFF4); ``substream_type`` 0x0100 with BIFF4 is the
+    4W workbook-globals stream that xlrd reports as version 45."""
+    bof = _record(bof_opcode, struct.pack("<HHH", 0, substream_type, 0))
+    stream = bof + _record(_REC_EOF, b"")
+
+    out = bytearray(small_base(2))
+    offset, size = _workbook_stream_span(out)
+    out[offset : offset + size] = stream.ljust(size, b"\x00")
+    return bytes(out)
