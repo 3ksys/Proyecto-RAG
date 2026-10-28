@@ -196,7 +196,10 @@ class MarkupScanner:
             pos += 1 + len(gap)
         return last  # unreachable: some gap was not under the cap
 
-    def feed(self, chunk: bytes) -> None:
+    def feed(self, chunk: bytes) -> bool:
+        """Scans ``chunk``. Returns whether it lay wholly inside ONE comment,
+        CDATA section or PI that began before it: such a chunk neither
+        completes nor starts any tag, so it adds no name."""
         # Every byte of the part passes here exactly once, BEFORE a parser
         # sees it; the NUL rule is in the module docstring (SCOPED-001).
         if b"\x00" in chunk:
@@ -215,10 +218,10 @@ class MarkupScanner:
             if state == _TEXT:
                 j = data.find(b"<", self._skip_short_tags(data, i, n))
                 if j < 0:
-                    return
+                    return False
                 if n - j < _OPENER_LOOKAHEAD:
                     self._carry = data[j:]
-                    return
+                    return False
                 if data.startswith(b"<!--", j):
                     self._state, i = _COMMENT, j + 4
                 elif data.startswith(b"<![CDATA[", j):
@@ -232,19 +235,19 @@ class MarkupScanner:
                 end = body.end() if body else i
                 if end == n:
                     self._charge_tag(n - i)
-                    return
+                    return False
                 if data[end] == 0x3E:  # ">" — the tag is complete
                     self._charge_tag(end + 1 - i)
                     self._state, i = _TEXT, end + 1
                 else:  # an opening quote whose closing quote is in a later chunk
                     self._charge_tag(n - i)
                     self._state, self._quote = _QUOTED, data[end : end + 1]
-                    return
+                    return False
             elif state == _QUOTED:
                 j = data.find(self._quote, i)
                 if j < 0:
                     self._charge_tag(n - i)
-                    return
+                    return False
                 self._charge_tag(j + 1 - i)
                 self._state, i = _TAG, j + 1
             else:
@@ -252,8 +255,11 @@ class MarkupScanner:
                 j = data.find(terminator, i)
                 if j < 0:
                     self._carry = data[max(i, n - len(terminator) + 1) :]
-                    return
+                    # i == 0 only on the first pass: the chunk opened inside
+                    # this markup and never left it.
+                    return i == 0
                 self._state, i = _TEXT, j + len(terminator)
+        return False
 
 
 class XmlShapeGuard:
@@ -279,10 +285,6 @@ class XmlShapeGuard:
         parser.StartElementHandler = _IGNORE_START_ELEMENT
         parser.StartNamespaceDeclHandler = self._on_namespace
         parser.StartDoctypeDeclHandler = self._forbid_dtd
-        # Parse every slice as soon as it arrives (expat >= 2.6 may defer a
-        # large token to a later call), so a check never waits for the end.
-        if hasattr(parser, "SetReparseDeferralEnabled"):
-            parser.SetReparseDeferralEnabled(False)
         self._parser: expat.XMLParserType | None = parser
 
     @property
@@ -337,10 +339,18 @@ class XmlShapeGuard:
                 raise self._name_chars_error("an XML name")
         self._checked = len(names)
 
-    def _parse(self, data: bytes | memoryview, *, final: bool) -> None:
+    def _parse(self, data: bytes, *, final: bool, defer: bool = False) -> None:
         parser = self._parser
         if parser is None:
             raise ValueError("the guard is closed")
+        # Reparse deferral (expat >= 2.6) lets expat skip a whole call until
+        # its buffer doubles: the names in that call would reach the real
+        # parser unchecked. It is allowed ONLY for a slice wholly inside one
+        # comment, CDATA section or PI, which adds no name. Without it, each
+        # such slice would re-tokenize the whole open comment or PI from its
+        # start: quadratic in its size (RISK-001, xlsx-forma-nombres).
+        if hasattr(parser, "SetReparseDeferralEnabled"):
+            parser.SetReparseDeferralEnabled(defer)
         try:
             parser.Parse(data, final)
         except expat.ExpatError as exc:
@@ -350,10 +360,13 @@ class XmlShapeGuard:
             raise err from None
 
     def feed(self, chunk: bytes) -> None:
-        self._scanner.feed(chunk)
-        view = memoryview(chunk)
-        for start in range(0, len(view), _PARSE_SLICE):
-            self._parse(view[start : start + _PARSE_SLICE], final=False)
+        # The scanner sees each slice just before expat: both run before the
+        # caller releases the chunk, and the scanner's verdict on the slice
+        # decides whether expat may defer it.
+        for start in range(0, len(chunk), _PARSE_SLICE):
+            piece = chunk[start : start + _PARSE_SLICE]
+            inert = self._scanner.feed(piece)
+            self._parse(piece, final=False, defer=inert)
             self._check_names()
 
     def close(self) -> None:

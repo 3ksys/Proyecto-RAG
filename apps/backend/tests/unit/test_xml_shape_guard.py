@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import io
 import itertools
+import time
 import zipfile
+from collections.abc import Callable
 from xml.etree.ElementTree import ParseError as ElementTreeParseError
 from xml.parsers import expat
 
@@ -23,7 +25,9 @@ from defusedxml.common import DTDForbidden
 from lxml import etree
 
 from mobeats_kb.infrastructure.parsers.base import ParseError
+from mobeats_kb.infrastructure.parsers.pptx_bounds import XmlPartReader, _GovernedPartStream
 from mobeats_kb.infrastructure.parsers.xml_shape_guard import (
+    GuardedPartStream,
     GuardedZipFile,
     MarkupScanner,
     NameShapeCaps,
@@ -290,3 +294,109 @@ def test_guarded_zip_returns_xml_and_binary_members_byte_identical() -> None:
         assert archive.read("xl/media/image1.png") == png
         with archive.open("xl/a.xml") as member:
             assert b"".join(iter(lambda: member.read(1_000), b"")) == xml
+
+
+# --- RISK-001 (xlsx-forma-nombres review): one comment or PI is ONE expat
+# token. Parsed slice by slice with reparse deferral off, every slice
+# re-tokenizes the whole incomplete token, which is quadratic in its size.
+# Turning deferral on everywhere fixes the cost but lets expat skip whole
+# slices, so tags AFTER a large comment reach the real parser unchecked. The
+# guard defers only the slices that lie wholly inside one comment, PI or
+# CDATA section; these two tests pin both halves.
+
+
+def _guard_seconds(doc: bytes) -> float:
+    """Best of three: the guard over ``doc`` in 64 KiB reads (the size
+    ``GuardedPartStream`` and PPTX read)."""
+    best = float("inf")
+    for _ in range(3):
+        guard = XmlShapeGuard(_PART, _caps())
+        started = time.perf_counter()
+        for start in range(0, len(doc), 65_536):
+            guard.feed(doc[start : start + 65_536])
+        guard.close()
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"), [(b"<!--", b"-->"), (b"<?p ", b"?>")], ids=["comment", "pi"]
+)
+def test_guard_cost_is_linear_in_the_size_of_one_comment_or_pi(
+    opener: bytes, closer: bytes
+) -> None:
+    """Quadrupling one comment or PI must roughly quadruple the guard's time,
+    not multiply it by sixteen. A ratio, not a time limit: absolute times on
+    this machine vary 2.5x with load, the exponent does not. Measured with
+    deferral off on every slice: 14x to 17x; with the fix: about 4x."""
+
+    def doc(mib: int) -> bytes:
+        return b"<r>" + opener + b"a" * (mib * 2**20) + closer + b"</r>"
+
+    ratio = _guard_seconds(doc(8)) / _guard_seconds(doc(2))
+
+    assert ratio < 8, f"8 MiB took {ratio:.1f}x the time of 2 MiB: quadratic"
+
+
+def _read_xlsx(doc: bytes) -> Callable[[], bytes]:
+    stream = GuardedPartStream(io.BytesIO(doc), _PART, _caps())
+    return lambda: stream.read(65_536)
+
+
+def _read_pptx(doc: bytes) -> Callable[[], bytes]:
+    reader = XmlPartReader(
+        zipfile.ZipFile(io.BytesIO(_package({}))),
+        max_part_bytes=2**30,
+        max_part_elements=2**30,
+        max_part_attributes=2**30,
+        max_tag_bytes=65_536,
+        max_xml_name_chars=256,
+        max_part_distinct_names=4_096,
+        max_xml_bytes=2**30,
+    )
+    stream = _GovernedPartStream(io.BytesIO(doc), reader, "ppt/slides/slide1.xml")
+    return lambda: stream.read(65_536)
+
+
+_OVER_CAP_NAME = b"<" + b"n" * 300 + b"/>"
+_AFTER = b"<c/>" * 262_144  # 1 MiB of ordinary tags the real parser must not see
+
+
+def _leak_case(opener: bytes, closer: bytes, tail: bytes) -> tuple[bytes, int]:
+    """``<r>``, a 1 MiB comment/PI/CDATA, the over-cap name, then ``tail``;
+    and the offset just past the over-cap name."""
+    head = b"<r>" + opener + b"a" * 2**20 + closer + _OVER_CAP_NAME
+    return head + tail + b"</r>", len(head)
+
+
+_LEAK_CASES = {
+    "comment": _leak_case(b"<!--", b"-->", _AFTER),
+    "pi": _leak_case(b"<?p ", b"?>", _AFTER),
+    "cdata": _leak_case(b"<![CDATA[", b"]]>", _AFTER),
+    # The slice that ends the first comment also opens a second one: a guard
+    # that defers whenever a slice ENDS inside a comment skips the name.
+    "comment-then-new-comment": _leak_case(b"<!--", b"-->", b"<!--" + b"b" * 2**21 + b"-->"),
+}
+
+
+@pytest.mark.parametrize("read", [_read_xlsx, _read_pptx], ids=["xlsx", "pptx"])
+@pytest.mark.parametrize("case", list(_LEAK_CASES))
+def test_no_byte_past_an_over_cap_name_after_a_long_comment_reaches_the_real_parser(
+    read: Callable[[bytes], Callable[[], bytes]], case: str
+) -> None:
+    """The real parser receives only what the stream returns. Every byte up to
+    the rejection must stop before the end of the offending tag, however long
+    the comment, PI or CDATA section before it."""
+    doc, offending_tag_end = _LEAK_CASES[case]
+    next_chunk = read(doc)
+    released = 0
+
+    with pytest.raises(ParseError, match="xlsx_max_xml_name_chars|pptx_max_xml_name_chars"):
+        while chunk := next_chunk():
+            released += len(chunk)
+        next_chunk()  # end of part: the guard's close()
+
+    assert released < offending_tag_end, (
+        f"{released - offending_tag_end + 1} bytes from the end of the over-cap name on "
+        "reached the real parser before the guard rejected it"
+    )
