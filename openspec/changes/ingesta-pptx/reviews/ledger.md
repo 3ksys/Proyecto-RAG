@@ -108,5 +108,8 @@ corrección, Opus.
   formatos tabulares y NUL de parsers, con `KB_REQUIRE_INTEGRATION=1 --no-cov`.
 - **Mutación** (rc=1, restaurada por `cp` y verificada por sha256): sin la regla NUL mueren los 5
   tests nuevos o modificados.
-- Validador acotado (transacción 2): pendiente, sobre el delta `aec90465..` del commit de este
-  ledger.
+- Validador acotado (transacción 2): **`approve`** sobre `aec90465..ad2fda28`, sin hallazgos nuevos
+  (Opus, effort `high`, solo lectura: todo byte pasa por la regla NUL antes de expat, el orden del
+  chequeo es correcto, ningún UTF-16 con markup evita el `0x00`, los tests aseveran el mensaje
+  específico y el control UTF-8 prueba que el tope de etiqueta sigue activo).
+- Estado terminal: `approved`. RISK-001 y SCOPED-001 en `fixed`.
