@@ -138,5 +138,20 @@ before the first row is projected. The lens's allocation-size estimates at 12 Mi
 this is WARNING / `info`, non-blocking, and NOT corrected here. Tracked as `S-10` in
 `docs/planning/pendientes.md`.
 
-**Terminal state: `approved`** (mirror only; no native content-bound receipt exists for this
-lineage — see MEMORY.md "Review chains never advance past genesis").
+## SCOPED-001 — BIFF4W reads sheets inside `open_workbook`, before the record budget is armed
+
+The scoped fix-delta validator returned **escalate**: RISK-001 verified, RISK-002 NOT verified.
+For a BIFF4W workbook (BOF 0x0409, streamtype 0x0100 → biff 45, in xlrd's `SUPPORTED_VERSIONS`),
+`open_workbook` forces `on_demand=False` and reads sheets inside `parse_globals` via
+`handle_sheethdr`, whose next position comes from an untrusted `sheet_len`
+(`xlrd/book.py:88-102, 1133-1152`). `xls_parser.py` arms the record budget only after the open, so
+that work is uncounted. CRITICAL, inferential (code reading; two later correction agents confirmed
+the mechanism by reading).
+
+The user authorized correction 2 and accepted the finding on code reading. Both correction attempts
+were halted by a safety classifier before any edit (the first while building a reproduction, the
+second while reading xlrd's source); no code changed. **Open — not corrected.**
+
+**Terminal state: `escalated`** (mirror only; no native content-bound receipt exists for this
+lineage — see MEMORY.md "Review chains never advance past genesis"). This branch must not be
+merged while SCOPED-001 is open.
