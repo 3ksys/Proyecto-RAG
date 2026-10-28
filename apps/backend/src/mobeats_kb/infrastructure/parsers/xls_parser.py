@@ -24,7 +24,9 @@ both spreadsheet formats alike.
    reaches any XLSX code path, so no XLSX bound can be bypassed by renaming.
 3. **Hardened open.** ``on_demand=True`` (no worksheet loads at open),
    ``ragged_rows=True`` (a row is only as wide as its own last cell),
-   ``formatting_info=False`` (no per-cell XF table).
+   ``formatting_info=False`` (no per-cell XF table), ``logfile`` a sink that
+   drops every write and ``verbosity=0`` (xlrd's FAT dump on a corrupt
+   compound document never reaches the worker's stdout).
 4. **Sheet-count cap** on ``book.nsheets`` before the first sheet loads.
 5. **One sheet resident at a time**: ``sheet_by_index`` -> project ->
    ``unload_sheet``, then ``release_resources()`` in ``finally``.
@@ -57,6 +59,21 @@ OLE2_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # What openpyxl's own worksheet reader renders for a date serial it cannot
 # represent, and what this parser renders for an error code xlrd does not know.
 _VALUE_ERROR_TEXT = "#VALUE!"
+
+
+class _DiscardingLog:
+    """xlrd's ``logfile``: every write is dropped.
+
+    xlrd defaults ``logfile`` to ``sys.stdout`` and, on a corrupt compound
+    document (``CompDocError``), dumps the FAT there even at ``verbosity=0`` —
+    a hostile upload would write into the worker's logs. Not a ``StringIO``:
+    a growing buffer would be unbounded memory."""
+
+    def write(self, _text: str) -> None:
+        return None
+
+
+_XLRD_LOG_SINK = _DiscardingLog()
 
 _OPTIMIZE_REFUSAL = (
     "XLS parsing is disabled under python -O: xlrd's per-sheet size bound is an "
@@ -162,6 +179,8 @@ class XLSParser(Parser):
                 on_demand=True,
                 ragged_rows=True,
                 formatting_info=False,
+                logfile=_XLRD_LOG_SINK,
+                verbosity=0,
             )
             if book.nsheets > settings.xls_max_sheets:
                 raise ParseError(

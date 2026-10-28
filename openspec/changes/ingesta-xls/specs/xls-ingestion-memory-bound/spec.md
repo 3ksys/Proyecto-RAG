@@ -18,12 +18,17 @@ ceiling test pins the peak under the worst shapes measured during explore.
 ### Requirement: xls-hardened-open-mode
 
 `XLSParser` MUST open the workbook with exactly
-`xlrd.open_workbook(file_contents=raw, on_demand=True, ragged_rows=True, formatting_info=False)`:
+`xlrd.open_workbook(file_contents=raw, on_demand=True, ragged_rows=True, formatting_info=False, logfile=<sink>, verbosity=0)`:
 
 - `on_demand=True` so no worksheet is loaded at open time;
 - `ragged_rows=True` so a row is only as wide as its own last cell, instead of every row being
   padded to the widest row of the sheet;
-- `formatting_info=False` so no per-cell XF index table is built.
+- `formatting_info=False` so no per-cell XF index table is built;
+- `logfile=<sink>`, an object whose `write` discards its argument, and `verbosity=0`. xlrd's
+  `logfile` defaults to `sys.stdout`, and on a corrupt compound document (`CompDocError`) it
+  dumps the FAT there even at `verbosity=0` (measured: 169 B for a FAT cycle in a 79872-byte file,
+  growing with the sector count), so a hostile upload would write into the worker's logs. The
+  sink MUST NOT be a growing buffer such as `io.StringIO`, which would be unbounded memory.
 
 Worksheets MUST be loaded one at a time with `book.sheet_by_index(i)` and released with
 `book.unload_sheet(i)` after that sheet is projected and BEFORE the next one is loaded, so at most
@@ -34,9 +39,19 @@ whether projection succeeded or raised.
 
 - GIVEN `xlrd.open_workbook` replaced by a spy that delegates to the real function
 - WHEN a valid workbook is parsed
-- THEN the spy received `file_contents=raw`, `on_demand=True`, `ragged_rows=True` and
-  `formatting_info=False`, and nothing else
+- THEN the spy received `file_contents=raw`, `on_demand=True`, `ragged_rows=True`,
+  `formatting_info=False`, `verbosity=0` and a `logfile` that is neither `sys.stdout` nor an
+  `io` stream and discards what it is given, and nothing else
 - _Verificación pytest:_ `test_xls_workbook_is_opened_with_the_fixed_hardened_mode`
+
+#### Scenario: a corrupt compound document writes nothing to stdout or stderr
+
+- GIVEN a FAT cycle and a self-looping FAT sector, each parsed in a real subprocess (xlrd binds
+  its `sys.stdout` default at import, so pytest's `capfd` cannot see the dump)
+- WHEN each is parsed
+- THEN `ParseError("Invalid or corrupt XLS: ...")` is raised and the process's stdout and stderr
+  are both empty
+- _Verificación pytest:_ `test_xls_corrupt_compound_document_writes_nothing_to_stdout_or_stderr`
 
 #### Scenario: each sheet is unloaded before the next is loaded
 
@@ -100,8 +115,11 @@ call. Exceeding it MUST raise `ParseError` naming `xls_max_sheets`.
 ### Requirement: xls-projection-budget
 
 The `.xls` projection MUST be charged with the same `ProjectionBudget` as XLSX
-(`xlsx_bounds.py`), parameterised with a format label and the three setting names — following the
-`NameShapeCaps.format_name` pattern — instead of a copy. One budget spans the whole workbook:
+(`xlsx_bounds.py`), parameterised with a `format_name` label instead of a copy. Following the
+`NameShapeCaps.format_name` pattern, the three setting names are DERIVED from the label
+(`{format_name.lower()}_max_rows`, `_max_cells`, `_max_output_bytes`), so a label and its setting
+names cannot disagree; the default `format_name="XLSX"` keeps every existing caller unchanged. One
+budget spans the whole workbook:
 
 - `charge_row()` once per row in `range(sheet.nrows)`, empty gap rows included, against
   `xls_max_rows`;

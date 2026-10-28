@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime
 import functools
 import inspect
+import io
 import json
 import os
 import struct
@@ -458,6 +459,65 @@ def test_xls_bare_xlrd_exceptions_on_corrupt_input_become_parse_error(
     assert type(info.value.__cause__) is cause
 
 
+_SILENCE_PROBE = textwrap.dedent(
+    """
+    import sys
+
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.xls_parser import XLSParser
+
+    with open(sys.argv[1], "rb") as handle:
+        raw = handle.read()
+    try:
+        XLSParser().parse(raw)
+    except ParseError as exc:
+        if not str(exc).startswith("Invalid or corrupt XLS: "):
+            sys.exit(3)
+    else:
+        sys.exit(4)
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            lambda: xls_corpus.with_fat_cycle(xls_corpus.multi_sector_base()), id="fat-cycle"
+        ),
+        pytest.param(
+            lambda: xls_corpus.with_fat_self_loop(xls_corpus.multi_sector_base()),
+            id="fat-self-loop",
+        ),
+    ],
+)
+def test_xls_corrupt_compound_document_writes_nothing_to_stdout_or_stderr(
+    build: Callable[[], bytes], tmp_path: Path
+) -> None:
+    """xlrd's ``logfile`` defaults to ``sys.stdout``, and on ``CompDocError``
+    it dumps the FAT there — a hostile upload could flood the worker's logs.
+
+    A real subprocess, not ``capfd``: xlrd binds that default when it is
+    imported, which under pytest is the session's capture object, so ``capfd``
+    never sees the dump and the assertion would pass with the leak in place
+    (measured). The subprocess's stdout/stderr are the real descriptors."""
+    fixture = tmp_path / "corrupt.xls"
+    fixture.write_bytes(build())
+
+    completed = subprocess.run(  # noqa: S603 — fixed argv, our own interpreter
+        [sys.executable, "-c", _SILENCE_PROBE, str(fixture)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, "ANTHROPIC_API_KEY": "sk-test-dummy"},
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == ""
+    assert completed.stderr == ""
+
+
 @pytest.mark.parametrize(
     "build",
     [
@@ -529,11 +589,25 @@ def test_xls_workbook_is_opened_with_the_fixed_hardened_mode(open_spy: _OpenSpy)
     assert len(open_spy.calls) == 1
     args, kwargs = open_spy.calls[0]
     assert args == ()
-    assert kwargs.keys() == {"file_contents", "on_demand", "ragged_rows", "formatting_info"}
+    assert kwargs.keys() == {
+        "file_contents",
+        "on_demand",
+        "ragged_rows",
+        "formatting_info",
+        "logfile",
+        "verbosity",
+    }
     assert kwargs["file_contents"] is raw
     assert kwargs["on_demand"] is True
     assert kwargs["ragged_rows"] is True
     assert kwargs["formatting_info"] is False
+    assert kwargs["verbosity"] == 0
+    # A sink that discards writes — never stdout, never a growing buffer.
+    sink = kwargs["logfile"]
+    assert sink is not sys.stdout
+    assert sink is not sys.__stdout__
+    assert not isinstance(sink, io.IOBase)
+    assert sink.write("x" * 1_000_000) in (None, 0)  # type: ignore[attr-defined]
 
 
 def test_xls_each_sheet_is_unloaded_before_the_next_is_loaded(sheet_log: list[str]) -> None:

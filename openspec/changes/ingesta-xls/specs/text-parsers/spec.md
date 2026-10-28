@@ -26,14 +26,17 @@ byte for byte, so retrieval and the aggregation guard treat both spreadsheet for
 `XLSParser` MUST parse `application/vnd.ms-excel` (BIFF8, Excel 97-2003, and BIFF5/7, Excel
 95) with `xlrd`, through these steps in this order:
 
-1. **Magic-byte gate.** Before `xlrd` is called at all, `raw[:8]` MUST equal the OLE2 compound
+1. **Optimize guard** — capability `xls-ingestion-memory-bound`. It runs first: it depends on
+   nothing in `raw`, and a process that cannot parse `.xls` safely refuses every input alike.
+2. **Magic-byte gate.** Before `xlrd` is called at all, `raw[:8]` MUST equal the OLE2 compound
    document signature `D0 CF 11 E0 A1 B1 1A E1`; otherwise `parse()` MUST raise `ParseError`. This
    rejects raw BIFF2-4 streams (xlrd would otherwise accept them outside any OLE2 container),
    HTML, XML Spreadsheet 2003 and CSV files saved with an `.xls` name, and a renamed `.xlsx` — the
    last one MUST NOT reach any XLSX code path, so no XLSX bound can be bypassed by renaming. The
    upload router does not sniff bytes (`api/routers/sources.py` validates only the declared
-   `content_type` against the registry), which is why this gate lives in the parser.
-2. **Optimize guard and hardened open mode** — capability `xls-ingestion-memory-bound`.
+   `content_type` against the registry), which is why this gate lives in the parser. Both the
+   guard and the gate run before `xlrd` is called.
+   Then the **hardened open mode** — capability `xls-ingestion-memory-bound`.
 3. **Projection.** Every worksheet, in workbook order, hidden sheets included, projected with the
    frozen C1 convention and the SAME helpers as `XLSXParser` (`_detect_header`, `_render_cell`,
    `_render_line`, and the loop shape of `_project_workbook`), so the same cell content produces
@@ -63,7 +66,8 @@ byte for byte, so retrieval and the aggregation guard treat both spreadsheet for
 A workbook with no projectable cell MUST return `""`, so the worker takes the existing
 `no_text_extracted` path. `ParseError` MUST be the only exception `parse()` raises: any exception
 from xlrd or from the cell conversion — including the bare `IndexError`, `AssertionError`,
-`struct.error` and `XLRDError` xlrd raises on corrupt input — MUST be re-raised as
+`struct.error`, `xlrd.compdoc.CompDocError` and `XLRDError` xlrd raises on corrupt input — MUST be
+re-raised as
 `ParseError("Invalid or corrupt XLS: ...")`, so the source fails with the closed-set
 `parse_failed`, mirroring `xlsx_parser.py`'s broad `except Exception`. A `ParseError` raised by the
 parser's own bounds MUST be re-raised untouched, so its message still names its own setting. An
@@ -224,8 +228,16 @@ the existing precedent for an encrypted `.xlsx`.
 
 #### Scenario: xlrd's bare exceptions on corrupt input become ParseError
 
-- GIVEN inputs that make xlrd raise a bare `IndexError`, `AssertionError` and `struct.error`
-  (a truncated record, a FAT cycle, a self-looping FAT sector)
+- GIVEN inputs that make xlrd raise each of its bare exceptions, as measured on `xlrd==2.0.2`:
+
+  | Input | Exception |
+  |---|---|
+  | FAT cycle, self-looping FAT sector | `xlrd.compdoc.CompDocError` |
+  | SST count in the billions | `IndexError` |
+  | Cell at column 65000 | `AssertionError` |
+  | Truncated `LABELSST` record | `struct.error` |
+
+  (an SST unique count of 2^31 also raises `AssertionError`; it is part of the hostile corpus)
 - WHEN each is parsed
 - THEN each raises `ParseError("Invalid or corrupt XLS: ...")` chained to the original exception
 - _Verificación pytest:_ `test_xls_bare_xlrd_exceptions_on_corrupt_input_become_parse_error`
