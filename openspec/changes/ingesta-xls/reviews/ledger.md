@@ -148,10 +148,57 @@ For a BIFF4W workbook (BOF 0x0409, streamtype 0x0100 → biff 45, in xlrd's `SUP
 that work is uncounted. CRITICAL, inferential (code reading; two later correction agents confirmed
 the mechanism by reading).
 
-The user authorized correction 2 and accepted the finding on code reading. Both correction attempts
-were halted by a safety classifier before any edit (the first while building a reproduction, the
-second while reading xlrd's source); no code changed. **Open — not corrected.**
+The user authorized correction 2 and accepted the finding on code reading. Two delegated attempts
+were halted by a safety classifier before any edit (the first while building an amplifying
+reproduction, the second while reading xlrd's source). By user decision the orchestrator then wrote
+the structural fix inline, with NO amplifying payload: the tests use a minimal BOF+EOF file and a
+forced-low cap. The one execution-level fact established: a BIFF4W workbook inside an OLE2
+container passes the magic gate and is parsed by the pre-fix code without error (the RED of the
+version test), so the path is reachable; the amplification itself was never measured.
 
-**Terminal state: `escalated`** (mirror only; no native content-bound receipt exists for this
-lineage — see MEMORY.md "Review chains never advance past genesis"). This branch must not be
-merged while SCOPED-001 is open.
+**Fix (`913066e7`).**
+1. The record budget is a `ContextVar` set BEFORE `open_workbook` and reset in `finally`, so the
+   globals read is charged and nothing read inside the open escapes it. The cap is computed at the
+   first read (`stream_len` is set by `biff2_8_load` before any `get_record_parts`). The per-Book
+   attributes from `8ebf0cef` are gone.
+2. `Book.getbof` is wrapped: a workbook-globals BOF that decodes to a version below 50 (BIFF2-4,
+   BIFF4W) raises `ParseError` before xlrd reads a record. Excel 95 and 97-2003 stay accepted.
+
+**Headroom with the globals charged** (records read / cap): 3×1000 mixed 0.189, 1×20000 numbers
+0.190, 50 sheets × 200 0.252, BIFF5 0.008. A new boundary test (`dense_minimal_records_workbook`,
+header-only records filling the stream) parses at the exact `stream_len // 4` bound, which is what
+kills a tighter cap.
+
+**RED → GREEN.** Before the fix: 6 failed (the 4 pre-BIFF5 cases, the globals-charged test, the
+no-leak test). After: 269 passed across the focused set.
+
+**Mutations** (`scratchpad/xls-corr2-mutants.py`; a MISS counts as a failure; fresh `cp` backup,
+single match asserted, sha256 restored every time):
+
+| id | mutation | result |
+|---|---|---|
+| a | remove the HLINK no-op | rc=1 |
+| b | remove the QUICKTIP no-op | rc=1 |
+| c | cap unreachable | rc=1 |
+| d | cap `// 40` | rc=1 |
+| e | arm the budget after the open | rc=1 |
+| f | remove the pre-BIFF5 refusal | rc=1 (4 failed) |
+| g | cap `// 8` | rc=1 |
+| h | never reset the `ContextVar` | rc=1 |
+
+Batch B's harness (M1–M14, incl. M4a, M4b, M6b, M12, M12b) re-run against the final code: all
+rc=1, sha-ok.
+
+**Correction to the RISK-001/002 mutation table above.** Correction 1's harness searched mutants a
+and b with a `# type: ignore[method-assign]` suffix that the file does not carry, and c/d with the
+per-Book attribute lines; its harness printed MISS and skipped instead of failing. Mutants a–d were
+therefore not actually executed by correction 1. They were executed for the first time here, against
+the final code, and all die.
+
+**Gates.** `ruff check`, `ruff format --check`, `mypy src`, `lint-imports`: all clean. Focused set
+(`test_xls_parser`, `test_text_parsers`, `test_formats_contract`, `rag/test_tabular_formats`,
+`test_xlsx_parser`, `test_xlsx_bounds`, `test_settings_xls`): 269 passed.
+
+**Terminal state: pending** — correction 2 authorized by the user after the scoped validator
+escalated; the fix awaits its scoped validation (mirror only; no native content-bound receipt
+exists for this lineage — see MEMORY.md "Review chains never advance past genesis").

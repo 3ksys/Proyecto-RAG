@@ -35,7 +35,9 @@ byte for byte, so retrieval and the aggregation guard treat both spreadsheet for
    last one MUST NOT reach any XLSX code path, so no XLSX bound can be bypassed by renaming. The
    upload router does not sniff bytes (`api/routers/sources.py` validates only the declared
    `content_type` against the registry), which is why this gate lives in the parser. Both the
-   guard and the gate run before `xlrd` is called.
+   guard and the gate run before `xlrd` is called. A BIFF2-4 or BIFF4W stream INSIDE an OLE2
+   container passes this gate and is refused by the pre-BIFF5 version check instead (requirement
+   `xls-record-budget`), before xlrd reads a record.
    Then the **hardened open mode** — capability `xls-ingestion-memory-bound`.
 3. **Projection.** Every worksheet, in workbook order, hidden sheets included, projected with the
    frozen C1 convention and the SAME helpers as `XLSXParser` (`_detect_header`, `_render_cell`,

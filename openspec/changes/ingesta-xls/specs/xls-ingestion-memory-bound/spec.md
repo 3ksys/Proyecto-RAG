@@ -304,10 +304,21 @@ overlapping-substream form.
 once more records are read than a non-overlapping stream of this size can contain —
 `book.stream_len // 4`, since each record header is 4 bytes. A legitimate on-demand parse reads
 globals once and each sheet once, staying well under the bound; a duplicated or overlapping stream
-exceeds it in proportion to the amplification. The counter MUST be per-parse state on the `Book`
-instance, not global, so counts do not leak between parses or threads, and MUST be armed AFTER the
-open so the globals read is not charged. The refusal MUST map to `ParseError` with a short fixed
-message carrying no input-derived content. No new setting is introduced: the bound is structural.
+exceeds it in proportion to the amplification. The counter MUST be per-parse state (a `ContextVar`
+set before `open_workbook` and reset when `parse()` ends), so counts do not leak between parses or
+threads and xlrd used outside `parse()` is never counted. It MUST be live from the FIRST record xlrd
+reads, globals included: some BIFF versions read worksheets inside `open_workbook` itself
+(SCOPED-001). The globals and every sheet occupy disjoint regions of a legitimate stream, so the
+same `stream_len // 4` bound still holds with the globals charged; the cap is computed at the
+first read, when `stream_len` is already known. The refusal MUST map to `ParseError` with a short
+fixed message carrying no input-derived content. No new setting is introduced: the bound is
+structural.
+
+`XLSParser` MUST also refuse, with `ParseError`, any workbook whose first BOF decodes to a BIFF
+version older than BIFF5, before xlrd reads a single record. BIFF2-4 load a sheet at open, and
+BIFF4W (version 45) forces `on_demand` off and reads every sheet inside `parse_globals`, seeking by
+an untrusted SHEETHDR length (`xlrd/book.py:88-102, 1133-1152`). Only Excel 95 (BIFF5/7) and
+97-2003 (BIFF8) are supported.
 
 #### Scenario: duplicate BOUNDSHEET offsets are rejected by the record budget
 
@@ -323,3 +334,38 @@ message carrying no input-derived content. No new setting is introduced: the bou
 - WHEN it is parsed
 - THEN the record budget leaves ample headroom and the full projection is returned
 - _Verificación pytest:_ `test_xls_legitimate_multi_sheet_workbook_is_not_rejected_by_the_record_budget`
+
+#### Scenario: the densest non-overlapping stream is still accepted
+
+- GIVEN a workbook whose one worksheet fills the stream with header-only records, each read once
+- WHEN it is parsed
+- THEN it parses: `stream_len // 4` is the exact bound, and a tighter cap would reject it
+- _Verificación pytest:_ `test_xls_record_budget_accepts_the_densest_non_overlapping_stream`
+
+#### Scenario: the globals read inside the open is charged
+
+- GIVEN a legitimate workbook and a record cap below its globals' own record count
+- WHEN it is parsed
+- THEN `ParseError` is raised by the record budget before any worksheet is loaded
+- _Verificación pytest:_ `test_xls_record_budget_charges_the_globals_read_inside_open`
+
+#### Scenario: the record budget does not leak between parses
+
+- GIVEN a parse refused by the record budget
+- WHEN a legitimate workbook is parsed next
+- THEN it parses in full, and no budget is active once either `parse()` returns
+- _Verificación pytest:_ `test_xls_record_budget_does_not_leak_between_parses`
+
+#### Scenario: the record budget is inert outside a parse
+
+- GIVEN xlrd used directly, outside `XLSParser.parse`
+- WHEN it reads an amplifying workbook
+- THEN nothing is counted and no refusal is raised
+- _Verificación pytest:_ `test_xls_record_budget_is_inert_outside_a_parse`
+
+#### Scenario: a workbook older than Excel 95 is refused before any record is read
+
+- GIVEN an OLE2 workbook whose first BOF is BIFF4W, BIFF4, BIFF3 or BIFF2
+- WHEN it is parsed
+- THEN `ParseError` is raised from the version check and xlrd reads zero records
+- _Verificación pytest:_ `test_xls_pre_biff5_versions_are_rejected_before_any_record_is_read`
