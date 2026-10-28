@@ -871,6 +871,28 @@ class Settings(BaseSettings):
     # re-verified with M6-level rigour, so it is added ADDITIVELY here as
     # the conservative choice rather than asserted disjoint on reasoning
     # alone.
+    #
+    # Name shape of every XML part openpyxl reads (xlsx-forma-nombres, backlog
+    # S-07): the same three caps as PPTX's, applied by the shared guard
+    # (infrastructure/parsers/xml_shape_guard.py) to the bytes BEFORE any parser
+    # sees them. openpyxl parses shared strings and worksheets with expat via
+    # defusedxml, which keeps every distinct expanded name {uri}local alive for
+    # the whole part (measured: a 0.13 MiB sharedStrings.xml with a 128 KiB URI
+    # x 400 names peaked at 101 MiB), and every other part (manifest, workbook,
+    # rels, styles) with lxml, whose duplicate-attribute check is quadratic in
+    # the attributes of one tag (40,000 attributes: 13.8 s). Values measured on
+    # 41 real workbooks (2026-10-27): URI 75 chars, expanded name 99, 142
+    # distinct names, 719-byte start tag. Kept equal to the pptx_* values.
+    #
+    # Bytes of ONE markup tag; a part holding a NUL byte is rejected too (expat
+    # auto-detects UTF-16 from it, and the tag count reads UTF-8).
+    xlsx_max_tag_bytes: int = 65_536  # 64 KiB
+    # Characters of a namespace URI (checked when DECLARED, before any name uses
+    # it) and of an expanded name {uri}local or a prefix.
+    xlsx_max_xml_name_chars: int = 256
+    # Distinct names held for the whole part: element and attribute names,
+    # namespace prefixes and URIs.
+    xlsx_max_part_distinct_names: int = 4_096
 
     # --- CSV ingestion memory bound (ingest-csv-source-type, design.md D1-D9) --- #
     # Five INDEPENDENT caps, every one NOT MEASURED — chosen conservatively

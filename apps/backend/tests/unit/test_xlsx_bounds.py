@@ -42,12 +42,18 @@ from mobeats_kb.infrastructure.parsers.xlsx_bounds import (
     ProjectionBudget,
     assert_shared_strings_within_bounds,
 )
+from mobeats_kb.infrastructure.parsers.xml_shape_guard import NameShapeCaps
 from tests.support import xlsx_attack_corpus
 
 # Generous defaults for the two new [Content_Types].xml caps, used in every
 # test below that is not itself exercising THOSE caps.
 _GENEROUS_CONTENT_TYPES_BYTES = 1_048_576
 _GENEROUS_CONTENT_TYPES_MEMBERS = 1024
+# The shipped name-shape caps (xlsx-forma-nombres): every manifest here has an
+# ordinary name shape, so none of them is what a test below exercises.
+_NAME_SHAPE_CAPS = NameShapeCaps(
+    format_name="XLSX", max_tag_bytes=65_536, max_xml_name_chars=256, max_part_distinct_names=4_096
+)
 
 
 def _openpyxl_resolve_shared_strings_part_name(raw: bytes) -> str | None:
@@ -98,6 +104,7 @@ def test_shared_strings_charge_targets_the_member_openpyxl_actually_reads() -> N
             max_shared_strings_bytes=1024,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 
@@ -114,6 +121,7 @@ def test_shared_strings_at_nonconventional_path_under_cap_does_not_raise() -> No
             max_shared_strings_bytes=1_000_000,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
         is None
     )
@@ -130,6 +138,7 @@ def test_missing_shared_strings_part_charges_zero_and_does_not_raise() -> None:
             max_shared_strings_bytes=0,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
         is None
     )
@@ -155,6 +164,7 @@ def test_shared_strings_conventional_path_over_cap_raises() -> None:
             max_shared_strings_bytes=len(strings_xml) - 1,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 
@@ -194,6 +204,7 @@ def _resolve_via_ours(raw: bytes) -> str | None:
             archive,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 
@@ -291,6 +302,7 @@ def test_oversized_manifest_rejected_by_content_types_byte_cap() -> None:
             max_shared_strings_bytes=6_291_456,
             max_content_types_bytes=1_048_576,
             max_content_types_members=1024,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 
@@ -310,6 +322,7 @@ def test_oversized_manifest_rejected_by_content_types_element_cap() -> None:
             max_shared_strings_bytes=6_291_456,
             max_content_types_bytes=1_048_576,
             max_content_types_members=1024,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 
@@ -335,6 +348,7 @@ def test_deeply_nested_manifest_rejected_by_element_cap_regardless_of_depth() ->
             max_shared_strings_bytes=6_291_456,
             max_content_types_bytes=1_048_576,
             max_content_types_members=1024,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 
@@ -360,6 +374,7 @@ def test_manifest_with_exactly_max_members_real_entries_is_accepted_not_off_by_o
             max_shared_strings_bytes=6_291_456,
             max_content_types_bytes=1_048_576,
             max_content_types_members=1024,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
         is None
     )
@@ -378,6 +393,7 @@ def test_manifest_at_or_under_both_caps_resolves_normally() -> None:
             max_shared_strings_bytes=1_000_000,
             max_content_types_bytes=1_048_576,
             max_content_types_members=1024,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
         is None
     )
@@ -404,6 +420,7 @@ def test_missing_declared_part_error_message_truncates_long_part_name() -> None:
             max_shared_strings_bytes=6_291_456,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
     message = str(exc_info.value)
     assert len(message) < 1_000, (
@@ -430,6 +447,7 @@ def test_malformed_content_types_xml_raises_parse_error_not_a_raw_exception() ->
             max_shared_strings_bytes=1000,
             max_content_types_bytes=_GENEROUS_CONTENT_TYPES_BYTES,
             max_content_types_members=_GENEROUS_CONTENT_TYPES_MEMBERS,
+            name_shape_caps=_NAME_SHAPE_CAPS,
         )
 
 

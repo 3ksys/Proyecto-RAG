@@ -12,6 +12,8 @@ Strict TDD: this file MUST fail (RED, ModuleNotFoundError) before
 from __future__ import annotations
 
 import datetime
+import re
+import time
 from unittest.mock import Mock
 
 import openpyxl
@@ -19,9 +21,11 @@ import pytest
 from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 
 import mobeats_kb.infrastructure.parsers.xlsx_parser as xlsx_parser_module
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.infrastructure.parsers.base import ParseError
 from mobeats_kb.infrastructure.parsers.xlsx_parser import XLSXParser, _render_cell
 from tests.support import xlsx_attack_corpus
+from tests.support.xml_shape import measure_xml_names, read_part
 
 # ===========================================================================
 # C1 rendering (task 2.1/2.2)
@@ -460,7 +464,7 @@ def test_zip_cap_over_cap_never_calls_load_workbook(monkeypatch) -> None:
     raw = xlsx_attack_corpus.build_simple_workbook([[["A"], ["x"]]])
 
     load_workbook_spy = Mock(side_effect=AssertionError("load_workbook must not be called"))
-    monkeypatch.setattr(openpyxl, "load_workbook", load_workbook_spy)
+    monkeypatch.setattr(xlsx_parser_module, "_load_workbook", load_workbook_spy)
 
     with pytest.raises(ParseError, match="cap"):
         XLSXParser().parse(raw)
@@ -473,9 +477,9 @@ def test_zip_cap_within_bound_calls_load_workbook(monkeypatch) -> None:
     bound proceeds to shared-strings and row processing' — load_workbook
     IS invoked once parsing proceeds past the zip-layer check."""
     raw = xlsx_attack_corpus.build_simple_workbook([[["A"], ["x"]]])
-    original_load_workbook = openpyxl.load_workbook
+    original_load_workbook = xlsx_parser_module._load_workbook
     load_workbook_spy = Mock(side_effect=original_load_workbook)
-    monkeypatch.setattr(openpyxl, "load_workbook", load_workbook_spy)
+    monkeypatch.setattr(xlsx_parser_module, "_load_workbook", load_workbook_spy)
 
     XLSXParser().parse(raw)
 
@@ -535,7 +539,7 @@ def test_zip_bound_check_runs_before_load_workbook_in_call_order(monkeypatch) ->
     order: list[str] = []
 
     original_check = xlsx_parser_module.assert_decompression_within_bounds
-    original_load_workbook = openpyxl.load_workbook
+    original_load_workbook = xlsx_parser_module._load_workbook
 
     def recording_check(*args: object, **kwargs: object) -> None:
         order.append("decompression_check")
@@ -546,7 +550,7 @@ def test_zip_bound_check_runs_before_load_workbook_in_call_order(monkeypatch) ->
         return original_load_workbook(*args, **kwargs)
 
     monkeypatch.setattr(xlsx_parser_module, "assert_decompression_within_bounds", recording_check)
-    monkeypatch.setattr(openpyxl, "load_workbook", recording_load_workbook)
+    monkeypatch.setattr(xlsx_parser_module, "_load_workbook", recording_load_workbook)
 
     XLSXParser().parse(raw)
 
@@ -749,3 +753,165 @@ def test_c1_terminal_punctuation_lets_chunking_service_snap_boundaries_to_row_ed
             "to snap a chunk boundary to a row edge; if this ever regresses, "
             "chunks silently start cutting rows in half"
         )
+
+
+# ===========================================================================
+# XML name shape (xlsx-forma-nombres, backlog S-07). openpyxl parses shared
+# strings and worksheets with expat (defusedxml) and the manifest, workbook,
+# rels and styles with lxml; neither can be hooked. Every member openpyxl
+# reads therefore passes the shared guard (``xml_shape_guard``) on its BYTES,
+# before either parser sees them — and so does the manifest that
+# ``xlsx_bounds`` parses itself. Each shape is placed in each kind of part.
+# ===========================================================================
+
+_NAME_SHAPE_PARTS = list(xlsx_attack_corpus.NAME_SHAPE_PARTS)
+_REJECTED_FOR_NUL = r"contains a NUL byte \(UTF-16 or binary content\); only UTF-8"
+
+
+def _member(part: str) -> str:
+    return xlsx_attack_corpus.NAME_SHAPE_PARTS[part]
+
+
+def _part_shape(raw: bytes, part: str) -> dict[str, int]:
+    return measure_xml_names(read_part(raw, _member(part)))
+
+
+def _rejected_at_declaration(member: str) -> str:
+    return (
+        f"XLSX part {re.escape(repr(member))} has a namespace URI longer than 256 "
+        r"characters \(xlsx_max_xml_name_chars exceeded\)"
+    )
+
+
+def test_xlsx_real_excel_namespaces_in_every_part_still_parse() -> None:
+    """Control: the root namespaces, ``mc:Ignorable``, ``xr:uid`` GUIDs and
+    GUID extension URIs Excel 2016+ writes stay inside every name-shape cap,
+    and the projection is exact."""
+    raw = xlsx_attack_corpus.legit_namespaces_workbook()
+    for part in ("shared_strings", "worksheet", "styles", "workbook"):
+        shape = _part_shape(raw, part)
+        assert shape["ns_declarations"] >= 6, part
+        assert 50 <= shape["max_uri_chars"] < 100, part
+
+    assert XLSXParser().parse(raw) == xlsx_attack_corpus.NAME_SHAPE_WORKBOOK_TEXT
+
+
+@pytest.mark.parametrize("part", _NAME_SHAPE_PARTS)
+def test_xlsx_long_namespace_uri_with_distinct_names_is_rejected_by_the_name_cap(
+    part: str,
+) -> None:
+    """Shape A: a 16 KiB URI behind 400 distinct names. Through expat a
+    0.13 MiB part of this shape (128 KiB URI) peaked at 101 MiB; the URI is
+    rejected when DECLARED, before any name using it is expanded."""
+    raw = xlsx_attack_corpus.long_namespace_distinct_names_workbook(
+        part, uri_chars=16_384, names=400
+    )
+    shape = _part_shape(raw, part)
+    assert shape["max_uri_chars"] == 16_384
+    assert shape["distinct_names"] > 400
+
+    with pytest.raises(ParseError, match=_rejected_at_declaration(_member(part))):
+        XLSXParser().parse(raw)
+
+
+@pytest.mark.parametrize("part", _NAME_SHAPE_PARTS)
+def test_xlsx_same_long_name_repeated_is_rejected_fast_by_the_name_cap(part: str) -> None:
+    """Shape B: one name in a 16 KiB namespace repeated 20,000 times. Memory
+    is flat, CPU is uri x elements (13 s for a 2.6 KB upload with a 128 KiB
+    URI). It must fail BY THE CAP, at the declaration."""
+    raw = xlsx_attack_corpus.same_long_name_repeated_workbook(
+        part, uri_chars=16_384, repeats=20_000
+    )
+    shape = _part_shape(raw, part)
+    assert shape["max_uri_chars"] == 16_384
+    assert shape["elements"] > 20_000
+
+    started = time.perf_counter()
+    with pytest.raises(ParseError, match=_rejected_at_declaration(_member(part))):
+        XLSXParser().parse(raw)
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("part", _NAME_SHAPE_PARTS)
+def test_xlsx_attribute_flood_on_one_element_is_rejected_by_the_tag_cap(part: str) -> None:
+    """Shape C: 20,000 distinct attributes on ONE element (a ~190 KB start
+    tag). expat builds them all before any callback runs (~25x the tag's
+    bytes) and lxml checks them for duplicates in quadratic time, so only a
+    bound on the bytes BEFORE the parser sees them can stop it."""
+    raw = xlsx_attack_corpus.attribute_flood_workbook(part, attributes=20_000)
+    assert _part_shape(raw, part)["max_tag_bytes"] > 150_000
+
+    with pytest.raises(ParseError, match=r"\(xlsx_max_tag_bytes exceeded\)") as excinfo:
+        XLSXParser().parse(raw)
+    assert repr(_member(part)) in str(excinfo.value)
+
+
+@pytest.mark.parametrize("part", _NAME_SHAPE_PARTS)
+def test_xlsx_distinct_name_flood_is_rejected_by_the_distinct_names_cap(part: str) -> None:
+    """5,000 distinct attribute names in a short namespace on one element of
+    ~50 KB: under the tag cap, no long URI — the distinct-name count alone
+    trips it."""
+    raw = xlsx_attack_corpus.attribute_flood_workbook(part, attributes=5_000)
+    shape = _part_shape(raw, part)
+    assert shape["distinct_names"] > 5_000
+    assert shape["max_uri_chars"] < 100
+    assert shape["max_tag_bytes"] < get_settings().xlsx_max_tag_bytes
+
+    with pytest.raises(ParseError, match=r"\(xlsx_max_part_distinct_names exceeded\)"):
+        XLSXParser().parse(raw)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("part", _NAME_SHAPE_PARTS)
+def test_xlsx_bomless_utf16_part_hiding_a_tag_flood_is_rejected_by_the_nul_rule(
+    part: str, encoding: str
+) -> None:
+    """Shape D: no BOM, no declaration, a leading newline — expat still
+    reads the part as UTF-16, and ``z="∀>"`` makes a UTF-8 byte reader see
+    the flood tag end early, so the tag cap alone would never count the
+    20,000 attributes that follow. The NUL rule rejects the part first."""
+    raw = xlsx_attack_corpus.bomless_utf16_tag_flood_workbook(
+        part, attributes=20_000, encoding=encoding
+    )
+    data = read_part(raw, _member(part))
+    assert data[:2] in (b"\n\x00", b"\x00\n")  # neither a BOM nor a 2-byte "<"
+    assert measure_xml_names(data)["attributes"] > 20_000  # expat parses it
+    text = data.decode(encoding)
+    flood_tag = text[text.index("<x:ext ") :]
+    flood_tag = flood_tag[: flood_tag.index("/>") + 2]
+    assert len(flood_tag.encode("utf-8")) > get_settings().xlsx_max_tag_bytes
+
+    with pytest.raises(ParseError, match=_REJECTED_FOR_NUL) as excinfo:
+        XLSXParser().parse(raw)
+    assert repr(_member(part)) in str(excinfo.value)
+
+
+def test_xlsx_worksheet_under_a_non_xml_member_name_is_read_and_still_guarded() -> None:
+    """openpyxl opens whatever member the workbook relationship targets, so
+    a guard that chose members by name would miss this one: the same
+    worksheet stored as ``.bin`` parses, and its long URI is still
+    rejected."""
+    member = "xl/worksheets/sheet1.bin"
+    plain = xlsx_attack_corpus.name_shape_workbook("worksheet", sheet_member=member)
+    assert XLSXParser().parse(plain) == xlsx_attack_corpus.NAME_SHAPE_WORKBOOK_TEXT
+
+    uri = "urn:" + "u" * 16_380
+    hostile = xlsx_attack_corpus.name_shape_workbook(
+        "worksheet",
+        root_attrs=f' xmlns:x="{uri}"',
+        children="".join(f"<x:n{i}/>" for i in range(400)),
+        sheet_member=member,
+    )
+    with pytest.raises(ParseError, match=_rejected_at_declaration(member)):
+        XLSXParser().parse(hostile)
+
+
+def test_xlsx_parser_never_calls_the_unguarded_openpyxl_load_workbook(monkeypatch) -> None:
+    """``openpyxl.load_workbook`` opens its own ``ZipFile``, whose reads no
+    guard can see; the parser must load through ``_load_workbook``."""
+    load_workbook_spy = Mock(side_effect=AssertionError("unguarded load_workbook"))
+    monkeypatch.setattr(openpyxl, "load_workbook", load_workbook_spy)
+    raw = xlsx_attack_corpus.name_shape_workbook("worksheet")
+
+    assert XLSXParser().parse(raw) == xlsx_attack_corpus.NAME_SHAPE_WORKBOOK_TEXT
+    load_workbook_spy.assert_not_called()
