@@ -894,6 +894,40 @@ class Settings(BaseSettings):
     # namespace prefixes and URIs.
     xlsx_max_part_distinct_names: int = 4_096
 
+    # --- XLS ingestion memory bound (ingesta-xls, spec xls-ingestion-memory-bound) --- #
+    # Legacy BIFF5/8 workbooks read with xlrd==2.0.2. BIFF is not compressed,
+    # so there is no zip-bomb layer; xlrd materializes a whole worksheet before
+    # the parser sees its first row, and loads the shared-string table while
+    # opening the workbook. The four caps equal to XLSX are their OWN fields,
+    # not aliases, so the two formats can diverge without touching XLSX.
+    #
+    # Same value as xlsx_max_upload_bytes. 12 MiB of uncompressed BIFF holds
+    # less content than 12 MiB of .xlsx; this cap is what bounds the SST size
+    # and the open time. Wired through _FORMAT_MAX_BYTES.
+    xls_max_upload_bytes: int = 12_582_912  # 12 MiB
+    # Same value as xlsx_max_rows, so both spreadsheet formats admit the same
+    # amount of projected text. Charged once per row in range(sheet.nrows),
+    # empty gap rows included.
+    xls_max_rows: int = 220_000
+    # Same value as xlsx_max_cells. Charged with sheet.row_len(r): the ragged
+    # width xlrd ACTUALLY materialized, not the count of non-empty cells, so
+    # one cell at column 255 costs 256.
+    xls_max_cells: int = 8_000_000
+    # Same value as xlsx_max_output_bytes; charged per rendered line, before
+    # it is appended. Fails closed, never truncates.
+    xls_max_output_bytes: int = 83_886_080  # 80 MiB
+    # New, no XLSX counterpart. Checked against book.nsheets BEFORE the first
+    # sheet loads. Explore measured 1000 sheets at ~7 MB and 20000 empty sheets
+    # fitting in a 6.6 MB file, so without a cap a file's cost is its sheet
+    # count, not its size. Re-measured in apply (2026-10-28, tracemalloc,
+    # on_demand + unload_sheet after each sheet): the 20000-empty-sheet file
+    # is 6,606,336 B; open_workbook takes 0.37 s at a 3.3 MiB peak, and
+    # loading + unloading every sheet takes 7.8 s at a 3.5 MiB peak. With one
+    # sheet resident at a time the many-sheets cost is CPU time, not memory:
+    # at 1024 sheets the same loop takes 0.17 s. The peak-memory ceiling is
+    # declared in tests/unit/test_xls_memory_ceiling.py.
+    xls_max_sheets: int = 1_024
+
     # --- CSV ingestion memory bound (ingest-csv-source-type, design.md D1-D9) --- #
     # Five INDEPENDENT caps, every one NOT MEASURED — chosen conservatively
     # (design.md's own honesty declaration: no instrument ran for this
