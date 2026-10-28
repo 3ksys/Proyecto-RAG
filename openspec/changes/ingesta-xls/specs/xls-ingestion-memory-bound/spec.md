@@ -250,3 +250,76 @@ no shape crossing any individual cap, MUST be accepted and projected in full.
 - WHEN it is parsed
 - THEN parsing succeeds and the line count equals its non-empty data rows
 - _Verificación pytest:_ `test_xls_legitimate_large_workbook_is_accepted_with_full_text`
+
+### Requirement: xls-hyperlink-map-not-amplified
+
+xlrd dispatches the `HLINK` record to `Sheet.handle_hlink` unconditionally — the dispatch is NOT
+gated by `formatting_info=False`, unlike `ROW`, `COLINFO`, `MERGEDCELLS` and `CF`. `handle_hlink`
+writes `hyperlink_map[rowx, colx]` for EVERY cell of the record's declared
+`(frowx..lrowx) x (fcolx..lcolx)` range, so one ~36-byte `HLINK` with the range
+`(0, 65535, 0, 65535)` builds a 65536×65536 dict (~4.3e9 entries, hundreds of GiB) before any
+per-cell `assert` can fire, OOMing the worker on a single upload or an auto-ingested Drive `.xls`.
+
+`XLSParser` MUST neutralise xlrd's hyperlink handling at module import, since hyperlinks are never
+rendered: `Sheet.handle_hlink` AND `Sheet.handle_quicktip` are both replaced with no-ops. The second
+is required because `handle_quicktip` (HLINKTOOLTIP) reads `hyperlink_list[-1]`; with `HLINK` a
+no-op the list is empty, so a LEGITIMATE file that carries a tooltip would otherwise raise and be
+rejected. xlrd is imported only by this module (import-linter) and is pinned `==2.0.2`; a tripwire
+MUST assert that the two handlers and the record reader are the patched versions, so a future xlrd
+that rewrites them is caught before the pin is relaxed.
+
+#### Scenario: a full-grid hyperlink record is neutralised and the file still parses
+
+- GIVEN a workbook with one `HLINK` record spanning the full `(0, 65535, 0, 65535)` grid, parsed in
+  a real subprocess with a timeout (the un-neutralised map would exhaust memory, not merely be slow)
+- WHEN it is parsed
+- THEN the hyperlink is ignored, the sheet's cells still project, and the parse returns promptly
+- _Verificación pytest:_ `test_xls_full_grid_hyperlink_record_is_neutralised_and_the_file_still_parses`
+
+#### Scenario: a legitimate hyperlink with a tooltip still parses
+
+- GIVEN a workbook with a single-cell `HLINK` at `A1` followed by its `HLINKTOOLTIP`
+- WHEN it is parsed
+- THEN parsing succeeds (the no-op `handle_quicktip` does not read the empty hyperlink list)
+- _Verificación pytest:_ `test_xls_legitimate_hyperlink_with_tooltip_still_parses`
+
+#### Scenario: the import-time xlrd patches are in place
+
+- GIVEN the imported `xls_parser` module
+- WHEN `Sheet.handle_hlink`, `Sheet.handle_quicktip` and `Book.get_record_parts` are inspected
+- THEN each is the module's patched callable, and the installed xlrd version is `2.0.2`
+- _Verificación pytest:_ `test_xls_parser_patches_the_unbounded_xlrd_handlers_at_import`
+
+### Requirement: xls-record-budget
+
+A `.xls` can force unbounded record-reading work without crossing any projection budget: about 1024
+`BOUNDSHEET` records (within `xls_max_sheets`) can all point at one `BOF`, or `BOF`s can overlap, so
+each `sheet_by_index` re-reads the same multi-MB substream to EOF. `nrows` stays 0, so no row/cell/
+output budget fires, and parsing is synchronous in the single-job worker (`max_jobs=1`), so
+`job_timeout` does not bound it. Deduplicating offsets alone would not close the general
+overlapping-substream form.
+
+`XLSParser` MUST bound total record work at the source: xlrd's per-record reader
+(`Book.get_record_parts`) is wrapped with a per-parse counter, and parsing MUST raise `ParseError`
+once more records are read than a non-overlapping stream of this size can contain —
+`book.stream_len // 4`, since each record header is 4 bytes. A legitimate on-demand parse reads
+globals once and each sheet once, staying well under the bound; a duplicated or overlapping stream
+exceeds it in proportion to the amplification. The counter MUST be per-parse state on the `Book`
+instance, not global, so counts do not leak between parses or threads, and MUST be armed AFTER the
+open so the globals read is not charged. The refusal MUST map to `ParseError` with a short fixed
+message carrying no input-derived content. No new setting is introduced: the bound is structural.
+
+#### Scenario: duplicate BOUNDSHEET offsets are rejected by the record budget
+
+- GIVEN a workbook whose many `BOUNDSHEET` records all point at one substream of filler records
+  (so `nrows` stays 0 and no projection budget fires)
+- WHEN it is parsed
+- THEN `ParseError` is raised by the record budget instead of the substream being re-read per sheet
+- _Verificación pytest:_ `test_xls_duplicate_boundsheet_offsets_are_rejected_by_the_record_budget`
+
+#### Scenario: a legitimate multi-sheet workbook is not rejected by the record budget
+
+- GIVEN a dense multi-sheet workbook that reads each record about once
+- WHEN it is parsed
+- THEN the record budget leaves ample headroom and the full projection is returned
+- _Verificación pytest:_ `test_xls_legitimate_multi_sheet_workbook_is_not_rejected_by_the_record_budget`

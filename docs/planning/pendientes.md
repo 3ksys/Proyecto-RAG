@@ -126,6 +126,13 @@ verificó que siguiera abierto.
   string controlado por el atacante antes de un mensaje, un log o el campo de error persistido. El
   nombre de la parte sale del zip subido. **Chico**, no bloqueante. RISK-002 del review de
   `xlsx-forma-nombres`, 2026-10-28.
+- [ ] **S-10** XLS: el techo de 256 MiB de `test_xls_memory_ceiling.py` no cuenta las
+  estructuras globales que xlrd carga al abrir el workbook, antes de proyectar la primera fila.
+  El lente de RISK-003 del review de `ingesta-xls` estimó, por tamaño de asignación a 12 MiB de
+  entrada: NAME ~450-550 MiB, runs de rich-text de la SST ~360 MiB, EXTERNSHEET ~300 MiB,
+  LABELRANGES ~290 MiB y las listas de BOUNDSHEET ~100-180 MiB. Todas quedan bajo los 768 MiB
+  que permite el spec y los 1536 MiB del pod, así que no bloquea. **Chico**, no bloqueante.
+  RISK-003 del review de `ingesta-xls`, 2026-10-28.
 
 ## Deuda técnica y tooling
 
