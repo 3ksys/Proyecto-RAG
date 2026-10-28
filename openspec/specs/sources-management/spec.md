@@ -57,6 +57,8 @@
 > Delta de origen: `openspec/changes/archive/2026-10-22-alta-de-fuente-formatos-del-backend/specs/sources-management/spec.md`. Evidencia, review (espejo `reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/alta-de-fuente-formatos-del-backend/archive-report` (Engram).
 > **Modificado por `ingesta-pptx`** (carril Medio, archivado el 2026-10-27). **Modificó 1**: `alta-por-area-valida-contra-los-formatos-del-backend` (reemplazo del bloque entero: `.pptx` deja de figurar entre los formatos no registrados porque `PPTXParser` quedó registrado; entra `.mp4` como ejemplo y cambia el `WHEN` del escenario de extensión no registrada). 0 ADDED, 0 REMOVED, 0 RENAMED.
 > Delta de origen: `openspec/changes/archive/2026-10-27-ingesta-pptx/specs/sources-management/spec.md`. Evidencia, review (espejo `openspec/changes/archive/2026-10-27-ingesta-pptx/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/ingesta-pptx/archive-report` (Engram).
+> **Modificado por `ingesta-xls`** (carril Medio, archivado el 2026-10-28). **Modificó 1**: `alta-por-area-valida-contra-los-formatos-del-backend` (reemplazo del bloque entero: `.xls` deja de figurar entre los formatos no registrados porque `XLSParser` quedó registrado con `.xls` y `.xlt` y tope propio de 12 MiB; se agrega el escenario del upload de un `.xls` con `application/vnd.ms-excel`, y el escenario del texto de ayuda nombra `.pptx`, `.xls`, `.xlt` y `.xls: 12 MiB`). 0 ADDED, 0 REMOVED, 0 RENAMED.
+> Delta de origen: `openspec/changes/archive/2026-10-28-ingesta-xls/specs/sources-management/spec.md`. Evidencia, review (espejo `openspec/changes/archive/2026-10-28-ingesta-xls/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/ingesta-xls/archive-report` (Engram).
 
 ---
 
@@ -2108,10 +2110,10 @@ componente MUST NOT hardcodear ninguna extensión, `content_type` ni tope.
 - Si la consulta de formatos falla, el modal MUST mostrar un error que no afirme qué formatos se
   aceptan y MUST mantener el submit deshabilitado. MUST NOT caer en silencio a una lista por defecto.
 
-Los formatos que el backend no registra (por ejemplo `.doc`, `.xls` o `.mp4`) quedan fuera por
+Los formatos que el backend no registra (por ejemplo `.doc` o `.mp4`) quedan fuera por
 construcción: no figuran en la respuesta y por lo tanto no figuran en el texto ni pasan la validación.
-`.pptx` está registrado desde `ingesta-pptx` y entra por la misma vía que el resto, sin cambios en el
-modal.
+`.pptx` está registrado desde `ingesta-pptx`, y `.xls` y `.xlt` desde `ingesta-xls` (con su propio
+tope de 12 MiB); entran por la misma vía que el resto, sin cambios en el modal.
 
 #### Scenario: PDF, DOCX y XLSX se aceptan y se suben con su content_type
 
@@ -2120,6 +2122,14 @@ modal.
 - **THEN** la mutación de upload recibe el `content_type` del formato correspondiente
   (`application/pdf`, el de Word, el de Excel), nunca `text/csv`
 - _Verificación vitest:_ `test_new_area_source_modal_uploads_pdf_docx_and_xlsx_with_their_own_content_type`
+
+#### Scenario: un .xls se acepta y se sube con application/vnd.ms-excel
+
+- **GIVEN** Área y Tipo de carpeta elegidos y los formatos del backend cargados
+- **WHEN** el usuario adjunta un `.xls` de 11 MiB y envía
+- **THEN** la mutación de upload recibe `application/vnd.ms-excel`, nunca el `content_type` de
+  `.xlsx`
+- _Verificación vitest:_ `test_new_area_source_modal_uploads_an_xls_with_the_ms_excel_content_type`
 
 #### Scenario: una extensión no registrada se rechaza nombrando las aceptadas
 
@@ -2139,8 +2149,9 @@ modal.
 
 - **GIVEN** los formatos del backend cargados
 - **WHEN** se renderiza la zona de carga
-- **THEN** lista las extensiones recibidas, el tope global y los topes propios que difieren, y no
-  contiene el texto fijo "Solo archivos .csv"
+- **THEN** lista las extensiones recibidas (`.pptx`, `.xls` y `.xlt` incluidas), el tope global y
+  los topes propios que difieren (`.xls: 12 MiB` incluido), y no contiene el texto fijo
+  "Solo archivos .csv"
 - _Verificación vitest:_ `test_new_area_source_modal_derives_the_dropzone_copy_from_the_formats`
 
 #### Scenario: un archivo elegido antes de los formatos se valida cuando llegan

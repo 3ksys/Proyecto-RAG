@@ -199,6 +199,33 @@ the final code, and all die.
 (`test_xls_parser`, `test_text_parsers`, `test_formats_contract`, `rag/test_tabular_formats`,
 `test_xlsx_parser`, `test_xlsx_bounds`, `test_settings_xls`): 269 passed.
 
-**Terminal state: pending** — correction 2 authorized by the user after the scoped validator
+**Interim state (superseded by the section below): pending** — correction 2 authorized by the user after the scoped validator
 escalated; the fix awaits its scoped validation (mirror only; no native content-bound receipt
 exists for this lineage — see MEMORY.md "Review chains never advance past genesis").
+
+## Scoped validation of correction 2 (`913066e7` + `abe852c6`)
+
+Second scoped fix-delta validator: **approve**. SCOPED-001 → `verified`. No new SCOPED findings.
+
+| id | lens | severity | status |
+|---|---|---|---|
+| RISK-001 | risk | CRITICAL | verified (correction 1, first scoped validator) |
+| RISK-002 | risk | CRITICAL | NOT verified by the first validator because of SCOPED-001; its residual is SCOPED-001, closed below |
+| RISK-003 | risk | WARNING | info — tracked as S-10 in `docs/planning/pendientes.md` |
+| SCOPED-001 | scoped-fix-validator | CRITICAL | verified (second scoped validator) |
+
+**Non-blocking gap (info).** No test covers the `_RECORD_BUDGET.get() is not None` condition in
+`_versioned_getbof` (`xls_parser.py`). Dropping it would make plain xlrd used outside `parse()`
+refuse BIFF2-4 workbooks too; nothing else in the codebase imports xlrd (import-linter confines it
+to `infrastructure/parsers/`), so no caller is affected today.
+
+**Gates at `abe852c6`.** Backend 4110 collected: 1105 passed / 1 failed / 1 skipped, 2978 passed,
+25 memory-ceiling passed (6 XLS). The one failure,
+`tests/integration/test_reingest_letter_spaced_pdfs.py::test_reingest_apply_times_out_per_source_and_keeps_enqueuing`,
+is load-sensitive (`stuck_after=0.5`), passed 3/3 in isolation, and the branch does not touch that
+file (`git diff --name-only origin/dev...HEAD`): pre-existing flake, not a regression. Frontend 213
+files, 2332 passed, 2 skipped, coverage 94.57%. Static gates (ruff, format, mypy, lint-imports,
+eslint, typecheck, typecheck:e2e), citations at the 27-unresolved baseline and `ci:validate`: pass.
+
+**Terminal state: approved** — mirror only; no native content-bound receipt exists for this
+lineage (see MEMORY.md "Review chains never advance past genesis").

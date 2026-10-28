@@ -92,6 +92,9 @@ verificó que siguiera abierto.
   su fila quedó `ingested` con el hash del intento fallido, así que un re-despacho con los mismos
   bytes termina en `skipped_same_hash`. Se reingestan solo si cambian en Drive, o con un borrado
   manual y re-sync; el cambio no trae backfill.
+  `.xls` — cerrado 2026-10-28 por `ingesta-xls` (commits `12150091` parser, `3f120405` registro,
+  `8ebf0cef` y `913066e7` correcciones del review; archivado en
+  `openspec/changes/archive/2026-10-28-ingesta-xls/`). El punto sigue abierto por `.doc`, diferido.
 - [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
   así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
   DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
@@ -149,6 +152,11 @@ verificó que siguiera abierto.
   SigNoz local cuelga el `helm upgrade`. `estado-actual.md` §9.
 - [ ] **T-06** El build corre siempre en CI y ADR-010 está desactualizado. **Chico**.
   `estado-actual.md` §9.
+- [ ] **T-07** Test de integración inestable bajo carga:
+  `tests/integration/test_reingest_letter_spaced_pdfs.py::test_reingest_apply_times_out_per_source_and_keeps_enqueuing`
+  (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
+  toca ese archivo. **Chico**: darle margen al timeout o no depender del reloj. Gates de
+  `ingesta-xls`, 2026-10-28.
 
 ## Proceso
 
