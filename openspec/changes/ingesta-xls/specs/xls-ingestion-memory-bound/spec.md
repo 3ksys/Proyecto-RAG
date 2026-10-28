@@ -1,0 +1,232 @@
+# Delta for xls-ingestion-memory-bound
+
+New capability, parallel to `xlsx-ingestion-memory-bound`. Lane **Medio**.
+
+## Purpose
+
+Bounds worker peak memory and CPU for `.xls` ingestion. A BIFF workbook is not compressed, so
+there is no zip-bomb layer; the costs are elsewhere: xlrd materializes a WHOLE worksheet (every
+cell of every row, padded to the row's last column) before the parser sees its first row, it loads
+the shared-string table (SST) while opening the workbook, and its only per-sheet size bound is an
+`assert` that `python -O` deletes. The bound therefore has five layers: an upload cap, a hardened
+open mode with one sheet resident at a time, a sheet-count cap checked before any sheet loads, the
+row/cell/output projection budget shared with XLSX, and a refusal to run under `-O`. A memory
+ceiling test pins the peak under the worst shapes measured during explore.
+
+## ADDED Requirements
+
+### Requirement: xls-hardened-open-mode
+
+`XLSParser` MUST open the workbook with exactly
+`xlrd.open_workbook(file_contents=raw, on_demand=True, ragged_rows=True, formatting_info=False)`:
+
+- `on_demand=True` so no worksheet is loaded at open time;
+- `ragged_rows=True` so a row is only as wide as its own last cell, instead of every row being
+  padded to the widest row of the sheet;
+- `formatting_info=False` so no per-cell XF index table is built.
+
+Worksheets MUST be loaded one at a time with `book.sheet_by_index(i)` and released with
+`book.unload_sheet(i)` after that sheet is projected and BEFORE the next one is loaded, so at most
+one materialized worksheet is resident. `book.release_resources()` MUST run in a `finally`,
+whether projection succeeded or raised.
+
+#### Scenario: the workbook is opened with the fixed hardened mode
+
+- GIVEN `xlrd.open_workbook` replaced by a spy that delegates to the real function
+- WHEN a valid workbook is parsed
+- THEN the spy received `file_contents=raw`, `on_demand=True`, `ragged_rows=True` and
+  `formatting_info=False`, and nothing else
+- _Verificación pytest:_ `test_xls_workbook_is_opened_with_the_fixed_hardened_mode`
+
+#### Scenario: each sheet is unloaded before the next is loaded
+
+- GIVEN a three-sheet workbook and a book whose `sheet_by_index`/`unload_sheet` calls are recorded
+- WHEN it is parsed
+- THEN the call log is `load 0, unload 0, load 1, unload 1, load 2, unload 2`
+- _Verificación pytest:_ `test_xls_each_sheet_is_unloaded_before_the_next_is_loaded`
+
+#### Scenario: resources are released even when projection fails
+
+- GIVEN a workbook that crosses `xls_max_rows` on its first sheet
+- WHEN it is parsed
+- THEN `ParseError` is raised and `release_resources()` was called exactly once
+- _Verificación pytest:_ `test_xls_release_resources_runs_even_when_projection_fails`
+
+### Requirement: xls-optimize-flag-guard
+
+`XLSParser.parse()` MUST refuse to parse when `sys.flags.optimize != 0`, BEFORE calling xlrd,
+raising `ParseError` whose message names `python -O` and logging the refusal at `ERROR`. xlrd's
+per-sheet bound is `assert 0 <= colx < 256` / `assert 0 <= rowx < 65536`
+(`xlrd/sheet.py:659-660` in 2.0.2); `-O` strips those asserts, and measured under `-O` a 22 KB file
+pads rows to 65001 columns (183 MB). Every peak this capability declares assumes those asserts run.
+The guard MUST be proved by running the parser in a real `python -O` subprocess, not by patching
+`sys.flags`. A tripwire MUST fail if the installed xlrd no longer contains those two asserts.
+
+#### Scenario: the parser refuses to run under python -O
+
+- GIVEN a valid small `.xls`
+- WHEN it is parsed in a `python -O` subprocess
+- THEN `ParseError` naming `python -O` is raised and xlrd's `open_workbook` was never called
+- _Verificación pytest:_ `test_xls_parser_refuses_to_parse_under_python_optimize`
+
+#### Scenario: the xlrd assert bounds the guard depends on still exist
+
+- GIVEN the installed `xlrd.sheet` module
+- WHEN its `put_cell_ragged` source is inspected
+- THEN it still asserts `colx < self.utter_max_cols` and `rowx < self.utter_max_rows`, and the
+  installed version is `2.0.2`
+- _Verificación pytest:_ `test_xlrd_assert_bounds_the_optimize_guard_depends_on_still_exist`
+
+### Requirement: xls-sheet-count-cap
+
+The number of worksheets (`book.nsheets`, known after the workbook globals are read and before any
+worksheet is loaded) MUST be checked against `xls_max_sheets` BEFORE the first `sheet_by_index`
+call. Exceeding it MUST raise `ParseError` naming `xls_max_sheets`.
+
+#### Scenario: more sheets than xls_max_sheets are rejected before any sheet loads
+
+- GIVEN a workbook with `xls_max_sheets + 1` empty sheets and a spy on `sheet_by_index`
+- WHEN it is parsed
+- THEN `ParseError` naming `xls_max_sheets` is raised and the spy was never called
+- _Verificación pytest:_ `test_xls_sheet_count_over_xls_max_sheets_is_rejected_before_any_sheet_loads`
+
+#### Scenario: a workbook at the sheet cap is accepted
+
+- GIVEN `xls_max_sheets = 5` and a workbook with exactly 5 non-empty sheets
+- WHEN it is parsed
+- THEN all 5 sheets are projected
+- _Verificación pytest:_ `test_xls_sheet_count_at_the_cap_is_accepted`
+
+### Requirement: xls-projection-budget
+
+The `.xls` projection MUST be charged with the same `ProjectionBudget` as XLSX
+(`xlsx_bounds.py`), parameterised with a format label and the three setting names — following the
+`NameShapeCaps.format_name` pattern — instead of a copy. One budget spans the whole workbook:
+
+- `charge_row()` once per row in `range(sheet.nrows)`, empty gap rows included, against
+  `xls_max_rows`;
+- `charge_cells(sheet.row_len(r))` — the ragged width xlrd actually materialized, not the count of
+  non-empty cells — against `xls_max_cells`;
+- `charge_output(line)` per rendered line, before it is appended, against `xls_max_output_bytes`.
+
+Crossing any of them MUST raise `ParseError` naming its own `xls_*` setting, with no partial output.
+The XLSX messages MUST stay byte-identical to the current ones (`xlsx_max_rows`, `xlsx_max_cells`,
+`xlsx_max_output_bytes`).
+
+#### Scenario: the row cap names xls_max_rows
+
+- GIVEN `xls_max_rows = 100` and a sheet of 101 rows
+- WHEN it is parsed
+- THEN `ParseError` naming `xls_max_rows` is raised
+- _Verificación pytest:_ `test_xls_row_cap_names_xls_max_rows`
+
+#### Scenario: the cell cap charges the ragged row width
+
+- GIVEN `xls_max_cells = 1000` and 5 rows each holding one cell at column 255
+- WHEN it is parsed
+- THEN `ParseError` naming `xls_max_cells` is raised, although only 5 cells hold a value
+- _Verificación pytest:_ `test_xls_cell_cap_charges_the_ragged_row_width_and_names_xls_max_cells`
+
+#### Scenario: the output cap fails closed and never truncates
+
+- GIVEN `xls_max_output_bytes` 20 bytes smaller than the full projection
+- WHEN it is parsed
+- THEN `ParseError` naming `xls_max_output_bytes` is raised and no partial text is returned
+- _Verificación pytest:_ `test_xls_output_cap_fails_closed_naming_xls_max_output_bytes`
+
+#### Scenario: the budget is shared across sheets
+
+- GIVEN `xls_max_rows = 100` and three sheets of 40 rows
+- WHEN it is parsed
+- THEN `ParseError` naming `xls_max_rows` is raised on the third sheet
+- _Verificación pytest:_ `test_xls_budget_is_shared_across_sheets`
+
+#### Scenario: the XLSX budget messages stay byte-identical
+
+- GIVEN a `ProjectionBudget` built the way `XLSXParser` builds it
+- WHEN each of its three caps is crossed
+- THEN each message equals, byte for byte, the message the unparameterised class produced
+- _Verificación pytest:_ `test_projection_budget_keeps_the_xlsx_messages_byte_identical`
+
+#### Scenario: one cell at column 255 on every row is rejected by the cell cap
+
+- GIVEN the padding attack: one one-character cell at column 255 on each of 65536 rows (2.2 MB)
+- WHEN it is parsed with the default settings
+- THEN `ParseError` naming `xls_max_cells` is raised
+- _Verificación pytest:_ `test_xls_col255_on_every_row_is_rejected_by_the_cell_cap`
+
+### Requirement: xls-settings
+
+`Settings` MUST expose, each with a comment citing its derivation:
+
+| Setting | Default | Derivation |
+|---|---|---|
+| `xls_max_upload_bytes` | 12 MiB | Same as `xlsx_max_upload_bytes`. BIFF is uncompressed, so 12 MiB of `.xls` holds less content than 12 MiB of `.xlsx`; the cap is what bounds SST size and open time |
+| `xls_max_rows` | `xlsx_max_rows` (220000) | Same value, so the two spreadsheet formats admit the same amount of projected text |
+| `xls_max_cells` | `xlsx_max_cells` (8000000) | Same value |
+| `xls_max_output_bytes` | `xlsx_max_output_bytes` (80 MiB) | Same value |
+| `xls_max_sheets` | 1024 | New. Measured in explore: 1000 sheets cost ~7 MB; 20000 empty sheets fit in a 6.6 MB file, so without a cap the cost of a file is its sheet count, not its size. Apply re-measures the 20000-sheet file and stamps the number in the comment |
+
+The four values equal to XLSX MUST be their own fields, not aliases, so the formats can diverge
+later without touching XLSX.
+
+#### Scenario: the XLS projection caps default to the XLSX values
+
+- GIVEN default `Settings()`
+- WHEN the XLS and XLSX caps are compared
+- THEN `xls_max_upload_bytes`, `xls_max_rows`, `xls_max_cells` and `xls_max_output_bytes` equal
+  their `xlsx_*` counterparts and `xls_max_sheets` is 1024
+- _Verificación pytest:_ `test_xls_projection_caps_default_to_the_xlsx_values`
+
+### Requirement: xls-peak-memory-ceiling
+
+No `.xls` accepted by `xls_max_upload_bytes` MUST drive parse-plus-projection peak memory above a
+declared ceiling. The ceiling is fixed in apply from measurement, MUST be at most 768 MiB (half of
+the worker pod's 1536 MiB limit; explore estimated a peak of ~450 MB), and is written in the test
+module's docstring and in the `xls_max_sheets` comment. Measured with `tracemalloc`, like the
+XLSX and PPTX ceilings, so the numbers are comparable. The test lives in its own file,
+`tests/unit/test_xls_memory_ceiling.py`, marked `pytest.mark.memory`, with fixtures built at
+module level outside every traced window. Each shape is sized to the cap that binds it, and each
+assertion also checks a non-vacuity floor (the peak must exceed a stated minimum, so a fixture
+that silently shrank cannot pass).
+
+#### Scenario: the padding attack across sheets stays under the ceiling
+
+- GIVEN one cell at column 255 on every row, repeated over N sheets, within the upload cap
+- WHEN it is parsed under `tracemalloc`
+- THEN it is rejected or accepted, and either way the peak stays under the declared ceiling
+- _Verificación pytest:_ `test_xls_memory_ceiling_col255_padding_across_sheets`
+
+#### Scenario: corner cells on many sheets stay under the ceiling
+
+- GIVEN cells at `A1` and `IV65536` on each of 50 sheets
+- WHEN it is parsed under `tracemalloc`
+- THEN the peak stays under the declared ceiling
+- _Verificación pytest:_ `test_xls_memory_ceiling_corner_cells_on_many_sheets`
+
+#### Scenario: a large shared-string table stays under the ceiling
+
+- GIVEN an SST that fills the upload cap with (a) distinct strings and (b) the smallest possible
+  strings, referenced by a tiny sheet
+- WHEN each is parsed under `tracemalloc`
+- THEN the peak stays under the declared ceiling
+- _Verificación pytest:_ `test_xls_memory_ceiling_large_shared_string_table`
+
+#### Scenario: one long string repeated stays under the ceiling
+
+- GIVEN one long shared string referenced from every cell of a sheet, within the upload cap
+- WHEN it is parsed under `tracemalloc`
+- THEN the peak stays under the declared ceiling
+- _Verificación pytest:_ `test_xls_memory_ceiling_one_long_string_repeated`
+
+### Requirement: xls-legitimate-large-workbook-not-rejected
+
+A workbook that is large only because it legitimately holds many rows across several sheets, with
+no shape crossing any individual cap, MUST be accepted and projected in full.
+
+#### Scenario: a legitimately large workbook is accepted
+
+- GIVEN a dense numeric-and-text workbook of several sheets, at most 12 MiB and under every cap
+- WHEN it is parsed
+- THEN parsing succeeds and the line count equals its non-empty data rows
+- _Verificación pytest:_ `test_xls_legitimate_large_workbook_is_accepted_with_full_text`
