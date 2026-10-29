@@ -205,6 +205,12 @@ verificó que siguiera abierto.
   forma de nombres XLSX, matriz y reporte de accesos); el resto del trabajo posterior al 2026-09-02
   (Drive, Áreas, streaming, usuarios e invitaciones, entre otros) sigue sin reflejarse ahí ni en
   `[Unreleased]` del `CHANGELOG.md`.
+  Nota 2026-10-29 (auditoría completa contra `origin/dev` en `cd11c20c`): **la parte de documentación
+  quedó hecha** — `[Unreleased]` del `CHANGELOG.md` cubre todo lo posterior a `v0.12.0` (Drive, Áreas y
+  Niveles, proyectos personales, streaming, usuarios e invitaciones, PPTX, XLS, migraciones) y
+  `estado-actual.md` se re-auditó entero (rutas, puertos, values, jobs de CI, §9 apuntando a esta lista).
+  **Queda abierto solo el release**: decidir versión, bumpear `apps/backend/pyproject.toml` y
+  `apps/frontend/package.json`, mover `[Unreleased]` a su sección y taggear.
 - [ ] **X-02** La nota de `CLAUDE.md` sobre "10% de citas sin resolver" quedó vieja: hoy son 27 de
   2126 (ver T-02).
 - [ ] **X-03** Registrar los nuevos requerimientos de UAT. Engram #3293, 2026-10-22.

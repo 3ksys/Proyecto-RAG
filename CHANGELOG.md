@@ -12,6 +12,15 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+> **Estado al 2026-10-29 (auditado contra `origin/dev` en `cd11c20c`).** Todo lo de esta sección
+> está **mergeado en `dev` y desplegado en AWS `dev`** (último deploy: merge `20d0f114`, Helm
+> revisión 107, 2026-10-29), y **nada está liberado bajo un tag**: el último release sigue siendo
+> `v0.12.0` (2026-08-18) y la versión canónica sigue en `0.12.0`. Los bloques en prosa de abajo
+> cubren hasta el 2026-09-02 más `evaluate_answers`; lo entregado entre el 2026-09-03 y el
+> 2026-10-28 (Drive, Áreas y Niveles, proyectos personales, streaming e hilo, usuarios e
+> invitaciones, PPTX, XLS, etc.) está en las subsecciones **Added / Changed / Fixed / Security**,
+> agrupado por tema. El detalle de cada cambio vive en `openspec/changes/archive/<fecha>-<cambio>/`.
+
 **Evaluación de respuestas: herramienta de operador `evaluate_answers`; se retiran RAGAS y `eval/`**
 
 `python -m mobeats_kb.infrastructure.ops.evaluate_answers` corre un dataset de conversaciones
@@ -158,6 +167,105 @@ El sidebar adopta una segunda variante bajo `/chat` que renderiza la lista de co
 
 ### Added
 
+**Identidad — IdP Google Workspace y token de sesión propio** (`identity-authz-and-areas`,
+`google-idp-and-backend-session`; ADR-038)
+
+- En AWS `dev` el IdP pasa de Cognito a **Google Workspace** (`auth.issuer:
+  "https://accounts.google.com"` en `values-dev.yaml`; los valores de Cognito quedan comentados
+  como rollback). `POST /auth/session` canjea el code (`HttpCodeExchangeAdapter`), valida el ID
+  token de Google, resuelve la persona contra Postgres y recién entonces emite un **token de sesión
+  propio RS256** de 8 h (`RS256SessionTokenAdapter`, `session_token_ttl_seconds`). La autorización
+  se lee de la base en cada request, no de claims del IdP.
+- **Revocación por estado** (`users.status` + `users.tokens_valid_from`) en lugar de la blacklist de
+  `jti` en Valkey, que se retira junto con `POST /auth/logout`.
+
+**Áreas, Niveles y Proyectos personales (MVP1, código)** (`areas-niveles-proyectos-mvp1`,
+`adr-040-rename-restante`; ADR-040)
+
+- Rename `projects → collections` y `role → level` en esquema, código y API (`GET /collections`,
+  `/collections/{collection_id}/sources/...`). Acceso por **sujeto** (Área + Nivel, o Admin) contra
+  la matriz dispersa `level_area_access` (área destino × sensibilidad P/R/C); se dropea
+  `role_grants`.
+- Pantallas de administración (solo Admin): **Áreas** y Subáreas (`/areas`, `/subareas`), alias de
+  Nivel, **Roles y permisos** (`/areas/{area_id}/levels/{level_number}/...`, `/admin/permissions`,
+  `/admin/content-access/...`) y **Usuarios** (`/users`, `PATCH /users/{user_id}` asigna sujeto).
+- **Proyectos personales** (`/personal-projects`, adjuntar/desadjuntar conversaciones) y "Nueva
+  consulta" dentro de un proyecto (`nueva-consulta-en-proyecto-personal`).
+- **Asignar o quitar el rol Administrador** desde Usuarios (`PUT /users/{user_id}/admin`), con
+  auditoría `admin_role_changed`, cierre de sesión del degradado y protección del último Admin
+  (`asignar-rol-administrador`).
+- **Borrar Áreas** (`DELETE /areas/{area_id}`) con motivos de "en uso" cerrados en un 409, y orden
+  de las listas (`areas-eliminar-y-ordenar`); los accesos de Nivel ya no bloquean el borrado y se
+  eliminan en la misma transacción (`areas-accesos-no-bloquean-borrado`).
+
+**Google Drive — sincronización de unidad compartida** (`drive-shared-drive-sync`,
+`drive-sync-event-log`, `drive-sync-cambios-de-la-unidad`, `drive-sync-aislar-cambio-y-alertar`)
+
+- Vincular una carpeta de Drive por Área y sensibilidad (`PUT /areas/{area_id}/folders/{sensitivity}/link`),
+  validada con una lectura real; sincronización incremental por cursor vía Workload Identity
+  Federation, sin claves guardadas. Corre como cron de `arq` en el worker (`run_drive_sync`,
+  minutos 5/20/35/50) y al vincular. Los nativos de Google se exportan: Docs → DOCX, Sheets → XLSX,
+  **Slides → PDF** (`NATIVE_EXPORT_MIMES`). Nunca borra fuentes.
+- Apagado por defecto (`driveSyncEnabled: false` en `values.yaml`), **encendido solo en `dev`**.
+  Necesita además `DRIVE_SYNC_DATABASE_URL` (rol `mobeats_drive_sync`); sin él el cron sale
+  `disabled`.
+- **Bitácora "Sincronización de documentos"** (`/drive-sync-log`, solo Admin) sobre un log de
+  eventos append-only con RLS (`GET /drive-sync-events`), con selección de varias colecciones,
+  nombre de archivo por evento y aviso de "N corridas fallidas seguidas" (`run_health`).
+
+**Consulta**
+
+- **Alcance de la consulta**: "General" o una selección de varias Áreas y carpetas (P/R/C),
+  persistida en la conversación; la revocación de accesos aplica retroactivamente
+  (`consulta-multi-area-coleccion`).
+- **Streaming de la respuesta** por SSE (`POST /query/stream`; `POST /query` sigue como fallback) e
+  **hilo de conversación**: las repreguntas ven los últimos `historyTurns` turnos (3 en `dev`) y se
+  reescriben antes del retrieval. **Voto de feedback persistido**
+  (`PUT /conversations/{conversation_id}/messages/{message_id}/feedback`)
+  (`streaming-e-hilo-de-conversacion`).
+- **Fragmento exacto en el panel de Fuentes**: cada chip de cita abre el texto del chunk citado
+  (`fragmentos-en-panel-de-fuentes`).
+- El historial de conversaciones es **por persona** (`/conversations`, ya no
+  `/projects/{id}/conversations`).
+
+**Usuarios e invitaciones** (`usuarios-invitacion-y-borrado`, `encender-invitaciones-dev`,
+`texto-invitacion`, `usuarios-buscador-orden-y-alta-honesta`)
+
+- Invitación por mail vía **AWS SES**, reenvío para pendientes (`POST /users/{user_id}/invitation`),
+  borrado de pendientes (`DELETE /users/{user_id}`) y desactivar/reactivar
+  (`PUT /users/{user_id}/deactivation`, corta las sesiones). El envío está apagado en el chart base
+  (`invitationEmailEnabled: false`) y **encendido en `dev`**.
+- Buscador (sin acentos) y orden por columna en la tabla de Usuarios; el alta muestra el link para
+  copiar en vez de prometer un mail.
+
+**Ingesta — PPTX y XLS** (`ingesta-pptx`, `ingesta-xls`)
+
+- **`.pptx`** con extractor propio (`PPTXParser`, `zipfile` + `defusedxml`): texto de diapositivas,
+  tablas y notas del orador; clasificado no tabular; rige el tope global de 25 MiB.
+- **`.xls` / `.xlt`** (Excel 97-2003) con `xlrd==2.0.2` (`XLSParser`), compuerta de firma OLE2,
+  tope de 12 MiB y proyección C1 idéntica a XLSX; clasificado tabular (le aplica el guard de
+  agregación).
+- El backend acepta hoy 9 tipos de contenido (`_REGISTRY` en `parser_factory.py`): PDF, DOCX, TXT,
+  Markdown, JSON, XLSX, CSV, PPTX y XLS. Validados en `dev` el 2026-10-29 PPTX y XLS.
+
+**Operación**
+
+- `python -m mobeats_kb.infrastructure.ops.access_report --org-id <uuid>`: reporte de solo lectura
+  de quién alcanza qué colección por Área, Nivel y sensibilidad, sin emails (`reporte-accesos`).
+- `python -m mobeats_kb.infrastructure.ops.reingest_letter_spaced_pdfs`: re-ingesta de PDFs
+  afectados por texto con letras separadas.
+- La imagen del api lleva el commit (`GIT_SHA`, label OCI `revision`), que `evaluate_answers`
+  registra en su reporte (`git-sha-en-la-imagen`).
+- Jobs manuales de CI `reset:dev-wipe` / `reset:dev-seed` (vaciado y resiembra de `dev`, runbook
+  `docs/setup/reset-dev-runbook.md`) y `logs:worker-dev`.
+- Migraciones nuevas desde `v0.12.0`, en orden: `f7a8b9c0d1e2`, `a8b9c0d1e2f3` (conversaciones),
+  `b9c0d1e2f3a4`, `c0d1e2f3a4b5`, `d1e2f3a4b5c6`, `e2f3a4b5c6d7`, `f3a4b5c6d7e8` (identidad),
+  `a4b5c6d7e8f9`, `b5c6d7e8f9a0`, `c6d7e8f9a0b1` (dropea `role_grants`, destructiva),
+  `d7e8f9a0b1c2`, `e8f9a0b1c2d3`, `f9a0b1c2d3e4` (MVP1), `a0b1c2d3e4f5`, `b1c2d3e4f5a6`,
+  `c2d3e4f5a6b7`, `d3e4f5a6b7c8` (Drive), `e4f5a6b7c8d9` (backfill de accesos Admin),
+  `f5a6b7c8d9e0` (Drive), `a6b7c8d9e0f1` (alcance de conversación), `b7c8d9e0f1a2` (feedback) y
+  `c8d9e0f1a2b3` (estado de invitación).
+
 **Identidad — multi-dominio, self-service y observabilidad del arranque**
 
 - **Multi-dominio de Workspace** (`oidc-jwks-validation`): `GOOGLE_WORKSPACE_HD` acepta una lista
@@ -207,13 +315,71 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 
 ### Changed
 
+- **Autoprovisionamiento sin acceso por defecto** (MVP1): la fila de `users` del self-service se
+  crea **sin sujeto y sin ningún acceso**; ya no existe el grant `viewer` org-scoped que se
+  expandía a toda colección. Alguien tiene que asignarle Área y Nivel.
+- **Rebrand Tekiio** de la UI (paleta, tipografía, wordmark) y **un único sidebar** en toda la app,
+  con la pregunta de cada turno fija mientras se lee su respuesta (`rebrand-tekiio-ui`,
+  `chat-shell-unificado`). Se quita el selector "Colección" del chat, que no filtraba nada
+  (`hide-chat-collection-selector`); lo reemplaza el selector de alcance por Área y carpeta.
+- Administración (Áreas, Usuarios, Roles, Fuentes, Sincronización) **solo para Admin**
+  (`admin-acceso-completo-y-shell`); "proyecto" pasa a "colección" en Fuentes y el menú de Drive se
+  llama "Sincronización de documentos" (`bitacora-usable-y-colecciones`).
+- **Sesión compartida entre pestañas** por `BroadcastChannel` (el token sigue fuera de
+  `localStorage`) y **logout que revoca en el servidor** (`DELETE /auth/session`, sube
+  `tokens_valid_from`); un Admin puede crear proyectos personales
+  (`sesion-multipestana-y-proyectos-admin`).
+- **Latencia de `/query`**: el `query_analyzer` corre en paralelo con un nodo compuesto
+  `retrieval` (embedder → retriever → reranker); en las repreguntas el retrieval espera la
+  reescritura del analyzer. Trazas de `dev` a signoz-dev con un span por paso
+  (`query-latency-baseline`, `paralelo-retrieval-y-conteo-fuentes`). La píldora de fuentes cuenta
+  documentos, no fragmentos.
+- **Gestión de fuentes**: selector de varias colecciones ("Todas" por defecto)
+  (`selector-multiple-de-colecciones`); el alta de fuente acepta los formatos y topes que publica
+  `GET /collections/{collection_id}/sources/formats` en vez de solo CSV
+  (`alta-de-fuente-formatos-del-backend`, UAT-54777).
+- Gate de CI `lint:spec-citations` (`scripts/check-spec-citations.py`) también lee citas con
+  calificador y multilínea.
+
 **Requirement `post-query` en `api-endpoints`** — amplía payload y salida con `conversation_id` y `message_id`, reconcilia el stub de B3 con la respuesta real de B5; ahora también responde 403 (no 500) si el `project_id` existe en el token pero no en la tabla `projects`, ANTES de invocar retrieval o generación (fix W8, `query-project-existence-check`).
 
 **Requirement `router-composition-root-set-tenant-guc-antes-de-retrieval` en `query-answering`** — expande la secuencia de 7 a 12 pasos: guarda de `sub` vacío en borde, verificación de existencia de `project_id` contra `projects` (nuevo paso 6, fix W8), resolución de `conversation_id` bajo RLS ANTES de retrieval, y persistencia de turno en la transacción viva con touch explícito del padre.
 
 **Requirement `jwt-decodificado-a-claims` en `frontend-auth`** — `authStore.setSession` valida la FORMA de `project_ids`, no solo su presencia: normaliza string único a array de 1, rechaza forma inesperada/array con elementos no-string/elemento en blanco (`frontend-claims-shape-guard`).
 
+### Fixed
+
+- **Drive**: un cambio a nivel de unidad (sin id de archivo) hacía que Drive respondiera 400 y el
+  cursor se trabara en cada corrida; se saltean y se loguean (`drive_sync_change_skipped`). Un
+  cambio problemático ya no aborta la corrida entera (evento `change_isolated`). Vincular una
+  carpeta ya vinculada devuelve 409 `drive-folder-already-linked` nombrando dónde está.
+- **Áreas**: `POST /areas` crea las filas de acceso del Admin (con backfill en la migración
+  `e4f5a6b7c8d9`), que faltaban y producían un falso "ninguna de tus colecciones tiene una carpeta
+  vinculada". Los path params de Áreas y Roles son UUID y la sensibilidad se limita a P/R/C (422 en
+  vez de 500), y una carrera contra `DELETE /areas` da 404.
+- **Citas**: los chips se resuelven antes del markdown (el énfasis junto a una cita ya no se
+  rompe), y se reconocen citas "(fuente: X)" con paréntesis en el nombre del archivo
+  (`citas-antes-del-markdown`, `citas-con-parentesis`).
+- **Chat**: markdown con estilos explícitos y sin desborde horizontal de la página
+  (`chat-markdown-y-desborde`); scroll del chat (`bitacora-nombres-y-scroll-del-chat`).
+- **PDF**: el parser re-une texto con letras separadas ("l e t r a s") respetando los límites de
+  palabra (`extraccion-pdf-letras-separadas`, `predicado-letras-un-caracter`).
+- **Fuentes**: como mucho 4 pedidos de listado por colección en vuelo (`fuentes-carga-acotada`).
+
 ### Security
+
+- **Forma de nombres XML en XLSX** (`xlsx-forma-nombres`, cierra S-07): el guard de forma de PPTX
+  pasa a `xml_shape_guard.py`, compartido con XLSX (`xlsx_max_tag_bytes`,
+  `xlsx_max_xml_name_chars`, `xlsx_max_part_distinct_names`, regla NUL); el libro se abre siempre
+  por `_load_workbook` sobre el zip gobernado. S-08 y S-09 siguen abiertos
+  (`docs/planning/pendientes.md`).
+- **Matriz de accesos en el retrieval** (`matriz-acceso-retrieval`): test de integración exhaustivo
+  Área × Nivel × sensibilidad contra pgvector y OpenSearch reales, sin fugas; verificado además de
+  punta a punta en `dev` el 2026-10-29 con un usuario real.
+- **Sin acceso por defecto al autoaprovisionarse** (ver Changed): cierra la restricción "el modelo
+  de sensibilidad tiene que aterrizar antes de ingestar contenido restringido" de los abiertos al
+  2026-09-02.
+- Desactivar un usuario o quitarle el rol Admin **corta sus sesiones** (sube `tokens_valid_from`).
 
 - **Fail-open por blancos en la frontera de autenticación (cerrado):** `not valor.strip()` **no** es
   equivalente a "el conjunto parseado está vacío". Medido: `','`, `' , '` y `',,'` hacen que la
@@ -263,7 +429,7 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
   larga que cruce el vencimiento desaparece en silencio**, sin decirle a la persona que su sesión
   terminó ni que su pregunta se perdió. Sobrevivió al archivado a propósito: archivar mergea specs,
   no cierra hallazgos. Requiere decidir qué ve el usuario, no un fix técnico.
-- **Contradicción viva en `openspec/specs/frontend-auth/spec.md`** — **un spec que se contradice a sí
+- ~~**Contradicción viva en `openspec/specs/frontend-auth/spec.md`**~~ — **resuelta el 2026-09-02** (el spec dice hoy "cuerpo reconciliado" en las dos filas). Texto original: **un spec que se contradice a sí
   mismo no sirve como línea base, y la próxima feature se va a escribir contra él.** Tres
   referencias a `silentRenew` siguen exigiendo "llamar `authStore.clear()` y luego intentar
   `silentRenew()`" (`api-client-adjunta-bearer-y-maneja-errores-http`) y "llamar `silentRenew()` o
@@ -271,12 +437,12 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
   `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`. Ningún delta autorizaba editarlas al
   archivar, así que quedaron. **Sexta instancia** de la clase MUST-colgado que el `CLAUDE.md`
   rastrea. Necesita su propio cambio.
-- **`openspec/specs/jwt-revocation/spec.md` quedó como capability VACÍA** — sus cuatro requirements
+- ~~**`openspec/specs/jwt-revocation/spec.md` quedó como capability VACÍA**~~ — **borrado el 2026-09-07** por decisión del usuario (razonamiento en ADR-038). Texto original: sus cuatro requirements
   se retiraron con `REMOVED` + `Reason` + `Migration` (Google no emite `jti`, así que no hay clave
   estable para blacklistear; la revocación se mudó a `users.status` / `users.tokens_valid_from`). El
   archivo se conservó con un registro no normativo en vez de borrarlo, porque `openspec/config.yaml:73`
   exige avisar antes de un merge destructivo. **Borrarlo o dejarlo es decisión del usuario.**
-- **El modelo de sensibilidad MUST aterrizar ANTES de ingestar contenido restringido.** El grant por
+- ~~**El modelo de sensibilidad MUST aterrizar ANTES de ingestar contenido restringido.**~~ **Resuelto por MVP1**: el self-service ya no crea ningún grant y el acceso sale de la matriz Área × Nivel × sensibilidad (ver Changed y Security). Texto original: El grant por
   defecto del self-service es `viewer` **org-scoped**, y se expande **dinámicamente** a toda
   colección de la org, incluidas las que todavía no existen. Hoy resolvió a exactamente una porque
   solo hay una. Consecuencia: el momento en que se ingesta contenido restringido, queda legible por
@@ -323,7 +489,7 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
   cuesta plata. **Decisión del usuario (2026-09-02): NO se retira, puede servir a futuro.** Queda
   registrado acá para que no se vuelva a levantar como hallazgo. Nota: el bloque comentado de
   `values-dev.yaml:151-157` es el plan de rollback declarado, así que el módulo tiene un destino real.
-- **Ningún ADR documenta la adopción de Bedrock, y el repo ya tiene tres ADRs sobre ese mismo eje.**
+- ~~**Ningún ADR documenta la adopción de Bedrock, y el repo ya tiene tres ADRs sobre ese mismo eje.**~~ **Resuelto**: existe `docs/adr/ADR-039-bedrock-como-proveedor-de-llm-y-embeddings-en-dev.md`. Texto original:
   ADR-022 (embeddings bge-m3), ADR-023 (adapter Ollama) y ADR-026 (puerto LLM con adapter Claude)
   describen configuración que **no está desplegada**: `values-dev.yaml` elige Bedrock tres veces.
   Alguien que lea ADR-023 concluiría que Ollama sirve los embeddings en dev. Es la misma clase de

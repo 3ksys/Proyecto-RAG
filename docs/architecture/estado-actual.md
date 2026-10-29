@@ -3,13 +3,13 @@
 | Campo | Valor |
 |-------|-------|
 | Versión | **0.12.0** — liberada como `v0.12.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`) |
-| Fecha | 2026-08-18 (release) · **doc revisado 2026-09-02** (auditoría de docs: identidad, sesión propia y conversaciones) · **actualización parcial 2026-10-29** (ingesta PPTX/XLS y matriz de accesos, desplegadas y probadas en `dev`; el resto del doc no se re-auditó, ver pendiente X-01) |
-| Rama | `dev` **ya NO coincide** con el release: sobre `v0.12.0` entró la cadena de identidad completa (IdP **Google Workspace**, token de sesión propio, self-service) y las **conversaciones**, todo sin tag (`[Unreleased]` en el CHANGELOG). Último commit del release: `e4dab62` |
+| Fecha | 2026-08-18 (release) · **doc auditado completo el 2026-10-29 contra `origin/dev` en `cd11c20c`** (rutas, migraciones, puertos, values de Helm, jobs de CI y pendientes contra el código; las cifras de tests de §7 se actualizaron con su fecha y su fuente) |
+| Rama | `dev` **ya NO coincide** con el release: sobre `v0.12.0` entraron la cadena de identidad (Google Workspace + token propio), el modelo de **Áreas, Niveles y Proyectos personales**, la **sincronización de Google Drive**, streaming e hilo de conversación, usuarios e invitaciones e ingesta **PPTX/XLS**, todo sin tag (`[Unreleased]` en el CHANGELOG). Último commit del release: `e4dab62` |
 | Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.12.0`) |
 | Último release | **`v0.12.0`** — ingesta tabular y respuesta honesta: entran **Markdown, JSON, XLSX y CSV** (de 3 a 7 tipos de archivo), las preguntas de agregación sobre una fuente tabular se **rechazan** en vez de contestarse con un total calculado sobre una muestra, y el badge del chat pasa a decir lo que realmente mide (`retrieval_agreement`) |
-| Trabajo posterior al tag | **Sí, y es sustancial.** Sobre `v0.12.0` entraron la cadena de identidad (IdP **Google Workspace**, token de sesión propio RS256, aprovisionamiento self-service, multi-dominio `hd`) y las **conversaciones** (RLS de dos ejes + 5 rutas). Mergeado en `dev` y desplegado en AWS `dev`, **sin tag**: la versión canónica sigue en `0.12.0` (ver §1.2) |
+| Trabajo posterior al tag | **Sí, y es sustancial** (ver §1.2). Todo está mergeado en `dev` y **desplegado en AWS `dev`** (último deploy: merge `20d0f114`, revisión 107, 2026-10-29; `cd11c20c` es solo documentación), **sin tag**: la versión canónica sigue en `0.12.0` |
 | Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con **Google Workspace** como IdP) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
-| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. **Formatos de ingesta**: MD, JSON, XLSX y CSV están mergeados y desplegados; **PPTX** (`ingesta-pptx`, 2026-10-27) y **XLS (Excel 97-2003, `.xls`/`.xlt`)** (`ingesta-xls`, 2026-10-28) entraron a `dev` con el merge `20d0f114`, están **desplegados en AWS `dev` y probados el 2026-10-29** (ver §1.2), **sin tag**; **OCR queda pospuesto por decisión explícita**, no abandonado (pendiente I-01). Próxima prioridad declarada: **el rediseño de la UI de la plataforma web**. Sigue abierta, y es hoy la capa más débil, la **calidad del ranking** del retrieval (ver §9). Y hay una restricción que **precede** a cualquier ingesta de contenido restringido: el **modelo de sensibilidad** todavía no existe, y el grant por default del self-service (`viewer` org-scoped, expandido dinámicamente a toda colección de la org) deja legible por toda cuenta auto-aprovisionada lo que se ingeste (ver §9) |
+| Próximo | Lo abierto vive en [`docs/planning/pendientes.md`](../planning/pendientes.md), que es la fuente de verdad del backlog; este documento no lo duplica. Lo grueso: camino a **producción** (`main`: `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC — S-05), un **release** que taggee lo de `[Unreleased]` (X-01), **OCR** pospuesto por decisión explícita (I-01), `.doc` diferido (I-07), compartir el reporte de accesos con Tekiio (S-01) y la **calidad del ranking** del retrieval (Q-03). Próxima prioridad declarada: **el rediseño de la UI de la plataforma web** |
 
 > Este documento describe **lo que existe y corre HOY**. La arquitectura objetivo (destino
 > final cloud-agnostic) vive en [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).
@@ -69,9 +69,9 @@ commitearon, mergearon y desplegaron.
 | **`source-duplicate-detection`** | ✅ **mergeado y desplegado** — merges `edf2afa` + `5e26412` en `dev`, desplegado en AWS `dev` (Helm revisión 25) y probado en vivo (diálogo de duplicado, cancelar y sobrescribir) | Detección de nombre duplicado al subir, con diálogo de decisión (cancelar / sobrescribir / renombrar) y `suggest_available_name`. **Corrección post-despliegue** (`18490f0`): el pre-chequeo contra el cache del cliente bloqueaba el submit al servidor — para un duplicado correctamente cacheado el bloqueo era permanente, no degradación temporal | [`openspec/changes/archive/source-duplicate-detection/`](../../openspec/changes/archive/source-duplicate-detection/) · review: [`receipt.json`](../../openspec/changes/archive/source-duplicate-detection/reviews/receipt.json) (**`approved`** — 2 lineages; el validador de la 2ª escaló por `FIXD-1`, corregido directo) |
 | **`ingest-nul-sanitization-and-worker-logging`** | ✅ **mergeado y desplegado** — desplegado en AWS `dev` y verificado en el log del worker | Saneamiento de bytes `NUL` antes de persistir (`I-NUL-1`) y **bootstrap de logging estándar en API y worker** (`I-LOG-1`, `83bc7cb`): hasta acá todo `INFO` de `mobeats_kb.*` se descartaba porque no había handler en la cadena. Corrige además `RELI-001` (`persistence_failed` mal atribuido a fallos de storage previos al parseo) | [`openspec/changes/archive/ingest-nul-sanitization-and-worker-logging/`](../../openspec/changes/archive/ingest-nul-sanitization-and-worker-logging/) · review: [`receipt.json`](../../openspec/changes/archive/ingest-nul-sanitization-and-worker-logging/reviews/receipt.json) (**`approved`**) |
 | **Redacción de credenciales + rotación del token de Valkey** | ✅ **desplegado y ejecutado** — rotación corrida y verificada en AWS `dev` el 2026-08-14 | Consecuencia directa de `I-LOG-1`: al hacer que los `INFO` se emitieran, una línea de arranque **anterior pero inerte** empezó a imprimir el password de Valkey en claro en cada boot del worker. `redact_dsn()` ([`api/logging_config.py`](../../apps/backend/src/mobeats_kb/api/logging_config.py)) + guard repo-wide que barre todo `logger.*` que toque un `settings.*url\|dsn`. El token expuesto **se rotó** (`auth_token_update_strategy` + `scripts/rotate-valkey-token.sh` + job `rotate:valkey-dev`) | Commits `be56e5a`, `b35a279`, `4e27aba` · runbook: [`b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md) § *Rotar el auth token de Valkey* |
-| **`ingest-markdown-json-and-decompression-bound`** | ✅ **commiteado, mergeado y desplegado** — commit `09abe4a`. **Esta fila decía "sin commitear" y era falso** | Cierra `RISK-002-CAP` (bound de descompresión OOXML acumulado + límite de miembros — el vector de zip bomb estaba **vivo en producción vía DOCX**) y agrega el parser de Markdown (alias de `TXTParser`). JSON salió del alcance acá y volvió por su propio cambio (fila siguiente) | [`openspec/changes/ingest-markdown-json-and-decompression-bound/`](../../openspec/changes/ingest-markdown-json-and-decompression-bound/) — **sin archivar** (ver nota abajo) |
-| **`ingest-json-source-type`** | ✅ **commiteado, mergeado y desplegado** — commit `53af5ae` | Ingesta de `application/json` con aplanado por key-path y un bound de memoria de **cuatro** sitios de asignación. El intento anterior escaló en review: sus caps de hojas y de bytes de salida eran ciegos a la amplificación `(D+1)/2` del propio prefijo — medido, 24,89 MiB con **una sola hoja** daban **1331 MiB** de pico | [`openspec/changes/ingest-json-source-type/`](../../openspec/changes/ingest-json-source-type/) — **sin archivar** (ver nota abajo) |
-| **Performance y robustez del worker** (directo sobre `dev`, sin cambio SDD propio) | ✅ **mergeado y desplegado** | `Embedding` empaquetado como float32 (**266,2 → 34,5 MiB** por ingesta, medido sobre 8.485 chunks), indexado por `_bulk` en vez de 8.485 `PUT` secuenciales, chunking de O(n²) a O(n log k), límite de memoria del worker a 1536Mi contra un pico medido de 851,3 MiB, `processing` escrito también en la primera ingesta, `timeout_failed` para el job cancelado por `job_timeout`, **reconciliador de fuentes huérfanas** (cron de `arq`) y Job de Helm para la migración con el rol owner | Commits `690bd20`, `6fdc641`, `d6bb1bb`, `a79457e`, `73f99f5`, `64583f2`, `626d879`, `77de471` |
+| **`ingest-markdown-json-and-decompression-bound`** | ✅ **commiteado, mergeado y desplegado** — commit `09abe4a`. **Esta fila decía "sin commitear" y era falso** | Cierra `RISK-002-CAP` (bound de descompresión OOXML acumulado + límite de miembros — el vector de zip bomb estaba **vivo en producción vía DOCX**) y agrega el parser de Markdown (alias de `TXTParser`). JSON salió del alcance acá y volvió por su propio cambio (fila siguiente) | [`openspec/changes/archive/ingest-markdown-json-and-decompression-bound/`](../../openspec/changes/archive/ingest-markdown-json-and-decompression-bound/) |
+| **`ingest-json-source-type`** | ✅ **commiteado, mergeado y desplegado** — commit `53af5ae` | Ingesta de `application/json` con aplanado por key-path y un bound de memoria de **cuatro** sitios de asignación. El intento anterior escaló en review: sus caps de hojas y de bytes de salida eran ciegos a la amplificación `(D+1)/2` del propio prefijo — medido, 24,89 MiB con **una sola hoja** daban **1331 MiB** de pico | [`openspec/changes/archive/ingest-json-source-type/`](../../openspec/changes/archive/ingest-json-source-type/) |
+| **Performance y robustez del worker** (directo sobre `dev`, sin cambio SDD propio) | ✅ **mergeado y desplegado** | `Embedding` empaquetado como float32 (**266,2 → 34,5 MiB** por ingesta, medido sobre 8.485 chunks), indexado por `_bulk` en vez de 8.485 `PUT` secuenciales, chunking de O(n²) a O(n log k), límite de memoria del worker a 1536Mi contra un pico medido de 851,3 MiB, `processing` escrito también en la primera ingesta, `timeout_failed` para el job cancelado por `job_timeout`, **reconciliador de fuentes huérfanas** (cron de `arq`; desplegado pero **inerte por diseño** mientras `RECONCILER_DATABASE_URL` esté vacío — pendiente I-05) y Job de Helm para la migración con el rol owner | Commits `690bd20`, `6fdc641`, `d6bb1bb`, `a79457e`, `73f99f5`, `64583f2`, `626d879`, `77de471` |
 | **`ingest-xlsx-source-type`** | ✅ **mergeado y desplegado** — merge `747bdf3`, imagen `dev-747bdf34`, validado en `dev` con datos reales | Ingesta de **XLSX** con `openpyxl` read-only, bound de memoria de **tres capas**, siete caps derivados de mediciones y la **proyección C1** por fila (cabecera repetida, puntuación terminal). Validado: una consulta puntual eligió bien el `Saldo` entre cuatro columnas numéricas hermanas | [`openspec/changes/archive/ingest-xlsx-source-type/`](../../openspec/changes/archive/ingest-xlsx-source-type/) · review: 4R, 3 BLOCKER + 4 CRITICAL cerrados, **sin `receipt.json`** (orquestado directo, no por tooling nativo) |
 | **`tabular-aggregation-guard`** | ✅ **mergeado y desplegado** — merge `001ded2`, validado en `dev` contra la reproducción original | Rechazo explícito de preguntas de agregación sobre fuentes tabulares, campo aditivo `retrieval_agreement` (con `confidence` **deprecado pero siempre emitido**) y badge que dice lo que mide. Validado en ambas direcciones: el total inventado ahora se rechaza, y **no hay sobre-rechazo** (el lookup puntual sigue respondiendo `-1039568088,52` a `0,98`) | [`openspec/changes/archive/tabular-aggregation-guard/`](../../openspec/changes/archive/tabular-aggregation-guard/) · review: 4R, 1 CRITICAL + 13 no-bloqueantes cerrados, **sin `receipt.json`** |
 | **`ingest-csv-source-type`** | ✅ **mergeado y desplegado** — merge `66671ed`, validado en `dev` (77 chunks, lookup exacto) | Ingesta de **CSV** sobre la stdlib + `charset-normalizer` ya presente (**cero dependencias nuevas**), detección de cabecera por inferencia de tipos y de delimitador **O(n)** consciente de comillas sobre un conjunto cerrado. **`csv.Sniffer` fue removido como vector de agotamiento de recursos** (13,7-15,3 s de worker síncrono desde 64 KiB crafteados) | [`openspec/changes/archive/ingest-csv-source-type/`](../../openspec/changes/archive/ingest-csv-source-type/) · review: **UNA sola lente (`review-risk`)** bajo excepción de tier registrada — fiabilidad, resiliencia y legibilidad **nunca se barrieron**; **sin `receipt.json`** |
@@ -92,6 +92,9 @@ commitearon, mergearon y desplegaron.
 > por eso los enlaces apuntan a `changes/archive/` y no a `changes/`. Sus specs ya viven mergeados en
 > [`openspec/specs/`](../../openspec/specs/).
 
+> **Corregido 2026-10-29: los dos ya están archivados** (en `openspec/changes/archive/`, archivados el
+> 2026-08-21 en `3263c073`); el párrafo que sigue describe el estado previo.
+>
 > **Dos cambios entregados quedaron sin archivar.** `ingest-markdown-json-and-decompression-bound`
 > e `ingest-json-source-type` siguen en `openspec/changes/`, no en `changes/archive/`, pese a estar
 > commiteados, mergeados y desplegados. No es un problema de comportamiento — el código corre en
@@ -126,19 +129,28 @@ confiar en los claims del IdP para autorizar.**
 
 | Cambio | Estado | Qué entrega |
 |--------|--------|-------------|
-| **IdP Google Workspace** | ✅ desplegado en `dev` | `auth.issuer` es `https://accounts.google.com` (`values-dev.yaml:84`). Cognito quedó **retirado del path de auth** y se conserva **comentado como rollback** (`values-dev.yaml:151-157`) |
+| **IdP Google Workspace** | ✅ desplegado en `dev` | `auth.issuer` es `https://accounts.google.com` (clave `auth.issuer` de `values-dev.yaml`). Cognito quedó **retirado del path de auth** y se conserva **comentado como rollback** (bloque `COGNITO, RETIRADO` del mismo archivo) |
 | **Token de sesión propio (RS256)** | ✅ desplegado — `openspec/specs/backend-session-tokens/` (9 requirements) | `POST /auth/session` canjea el code, valida el ID token de Google, resuelve la persona contra Postgres y **recién entonces** emite un token propio de 8 h con claims **solo** `iss/aud/sub/jti/iat/exp`, `sub` = `users.id`, verificado por `kid` sin clave de fallback. El token prueba **quién**, no **qué puede** |
-| **Autorización leída de la base, no del token** | ✅ desplegado — `openspec/specs/identity-provisioning/` (13 requirements) | Los `custom:org_id`/`custom:project_ids`/`custom:roles_json` de Cognito **ya no los lee nadie**. Cada request resuelve `users` + `role_grants` por `IdentityResolverPort` y setea el GUC de tenant |
+| **Autorización leída de la base, no del token** | ✅ desplegado — `openspec/specs/identity-provisioning/` (13 requirements) | Los `custom:org_id`/`custom:project_ids`/`custom:roles_json` de Cognito **ya no los lee nadie**. Cada request resuelve la persona por `IdentityResolverPort` y setea el GUC de tenant. Desde MVP1 el acceso sale del **sujeto** de `users` (Área + Nivel, o Admin) contra `level_area_access`; `role_grants` se dropeó (`c6d7e8f9a0b1`) |
 | **Revocación por estado** | ✅ desplegado — reemplaza la blacklist | `users.status` + `users.tokens_valid_from`, leídos en la resolución de identidad. La propiedad fail-closed **se conserva y cambia de sujeto**: antes "si Valkey no responde, 401"; ahora "si Postgres no responde, 401" |
-| **Aprovisionamiento self-service** | ✅ desplegado, y **ejecutado por primera vez el 2026-09-02** | Cualquier cuenta verificada de Workspace en un dominio configurado se auto-crea su fila en `users` con un grant `viewer` org-scoped en el primer login. Hasta esa fecha nunca había corrido: todos los logins previos eran de usuarios ya aprovisionados. La fila quedó con `granted_via='self_service'`, el único marcador que distingue el alta automática — y **ningún endpoint lo expone**, así que confirmarlo exigió consultar la base |
+| **Aprovisionamiento self-service** | ✅ desplegado, y **ejecutado por primera vez el 2026-09-02** | Cualquier cuenta verificada de Workspace en un dominio configurado se auto-crea su fila en `users` en el primer login (gate: `self_service_org_id` no vacío). **Desde MVP1 la fila nace sin sujeto y sin ningún acceso** (el grant `viewer` org-scoped original se retiró): un usuario recién aprovisionado consulta sobre un conjunto vacío hasta que un Admin le asigna Área y Nivel. El marcador `granted_via='self_service'` vivía en `role_grants`, que ya no existe |
 | **Multi-dominio `hd`** | ✅ desplegado — `"tekiio.com.ar,tekiio.com"` | `GOOGLE_WORKSPACE_HD` pasa a **lista separada por comas** con pertenencia **exacta, nunca por sufijo** (el match por sufijo en dominios es un bypass clásico, y está prohibido por requirement). Más una **línea de log al arrancar** que emite el conjunto efectivo: con la lista, la frontera efectiva es un resultado de parseo, y un typo en una de dos entradas deja afuera a toda una población mientras la otra mitad sigue andando |
-| **Esquema de identidad en Postgres** | ✅ migrado | `orgs`, `users`, `role_grants`, `areas`, todas con `FORCE ROW LEVEL SECURITY` y políticas por el GUC `app.current_org_id`. Más un **segundo rol** `mobeats_identity`, `NOBYPASSRLS`, con grants **acotados por columna** sobre `users` |
-| **Conversaciones** | ✅ desplegado | Migración `f7a8b9c0d1e2`: `conversations` + `conversation_messages` bajo **RLS de dos ejes** (org + persona), FK compuesta de tres columnas, y 5 rutas nuevas (ver §6). `POST /query` acepta `conversation_id` y persiste el turno en la **misma transacción** |
+| **Esquema de identidad en Postgres** | ✅ migrado | `orgs`, `users`, `areas` (+ subáreas, niveles y `level_area_access` desde MVP1; `role_grants` dropeada en `c6d7e8f9a0b1`), con `FORCE ROW LEVEL SECURITY` y políticas por el GUC `app.current_org_id`. Más un **segundo rol** `mobeats_identity`, `NOBYPASSRLS`, con grants **acotados por columna** sobre `users` |
+| **Conversaciones** | ✅ desplegado | Migración `f7a8b9c0d1e2`: `conversations` + `conversation_messages` bajo **RLS de dos ejes** (org + persona), FK compuesta de tres columnas. `POST /query` acepta `conversation_id` y persiste el turno en la **misma transacción**. Desde MVP1 el historial es **por persona** y las rutas viven bajo `/conversations` (ver §6) |
 | **Ingesta PPTX** (`ingesta-pptx`) | ✅ desplegado en `dev` (merge `20d0f114`, revisión 107) y probado el 2026-10-29 | `.pptx` con extractor propio (`zipfile` + `defusedxml`, sin dependencias nuevas): texto de las diapositivas, tablas y notas del orador, con los topes `pptx_max_*` de `Settings`. Sin tope de subida propio (rige el global de 25 MiB). Clasificado **no tabular**. `.pptm`, `.ppsx` y `.potx` no se registran. Prueba en `dev`: un `.pptx` con título, cuadro de texto, notas y una tabla, subido desde "Gestión de fuentes", quedó **Completado** y el chat respondió con datos que solo estaban en él |
 | **Ingesta XLS** (`ingesta-xls`) | ✅ desplegado en `dev` (merge `20d0f114`, revisión 107) y probado el 2026-10-29 | `.xls` y `.xlt` (Excel 97-2003) con `xlrd==2.0.2`, compuerta de firma OLE2 y apertura endurecida; tope de subida de 12 MiB y caps `xls_max_*` iguales a los de XLSX; proyección C1 idéntica a XLSX y clasificado **tabular** (le aplica el guard de agregación). Prueba en `dev`: un `.xls` subido desde "Gestión de fuentes" quedó **Completado** y el chat respondió con datos que solo estaban en él. Los `.xls` de Drive que fallaron antes no se reintentan solos (pendiente I-07) |
 | **Forma de nombres XML en XLSX** (`xlsx-forma-nombres`) | ✅ desplegado en `dev` (merge `20d0f114`) | El guard de forma de PPTX pasó a `xml_shape_guard.py`, compartido con XLSX: `xlsx_max_tag_bytes`, `xlsx_max_xml_name_chars`, `xlsx_max_part_distinct_names` y la regla NUL acotan la amplificación por nombres XML (cierra S-07; S-08 y S-09 siguen abiertos) |
 | **Matriz de accesos en el retrieval** (`matriz-acceso-retrieval`) | ✅ mergeado (`5a9c9880`); verificado en `dev` el 2026-10-29 | Test de integración exhaustivo Área × Nivel × sensibilidad contra pgvector y OpenSearch reales, sin fugas. **Prueba de punta a punta en `dev` con un usuario real** (Capacitaciones, Nivel 1): de cinco documentos marcadores vio los de Capacitaciones C, Talento Humano R y Administración y Finanzas P, y **no** vio Talento Humano C ni Administración y Finanzas R; la consulta de control como Admin recuperó los cinco, y las dos preguntas puntuales por los prohibidos respondieron que no hay información. Los datos de prueba se borraron después |
 | **Reporte de accesos** (`reporte-accesos`) | ✅ mergeado (`5a9c9880`) y corrido sobre `dev` el 2026-10-27 | Herramienta de operador de solo lectura `python -m mobeats_kb.infrastructure.ops.access_report --org-id <uuid>`: quién alcanza qué colección por Área, Nivel y sensibilidad, sin emails. Runbook: [`docs/setup/admin-content-grants-runbook.md`](../setup/admin-content-grants-runbook.md) §Reporte de accesos. Falta compartirlo con Tekiio (pendiente S-01) |
+| **Áreas, Niveles y Proyectos personales (MVP1)** (`areas-niveles-proyectos-mvp1`, `adr-040-rename-restante`; ADR-040) | ✅ desplegado en `dev` | Rename `projects → collections` y `role → level` (migraciones `a4b5c6d7e8f9` … `f9a0b1c2d3e4`). Acceso por **sujeto** contra la matriz dispersa `level_area_access` (área destino × sensibilidad P/R/C). Pantallas de Admin: Áreas y Subáreas, Roles y permisos por Nivel, Usuarios (asignar sujeto, promover/degradar Admin con auditoría `admin_role_changed`), borrado de Áreas con motivos 409. **Proyectos personales** (`/personal-projects`) para agrupar conversaciones |
+| **Sincronización de Google Drive** (`drive-shared-drive-sync`, `drive-sync-event-log` y sus fixes) | ✅ desplegado y **encendido solo en `dev`** (`driveSyncEnabled: true` en `values-dev.yaml`; `false` en `values.yaml`) | Una carpeta de unidad compartida por Área y sensibilidad (`PUT /areas/{area_id}/folders/{sensitivity}/link`, validada con una lectura real), sincronizada por cursor vía Workload Identity Federation desde el cron de `arq` `run_drive_sync` (minutos 5/20/35/50, `sync_drive_corpus.py`) y al vincular. Exporta Docs → DOCX, Sheets → XLSX y **Slides → PDF** (`NATIVE_EXPORT_MIMES`); nunca borra fuentes. Bitácora **"Sincronización de documentos"** (`/drive-sync-log`, `GET /drive-sync-events`) con alerta de corridas fallidas seguidas. Requiere `DRIVE_SYNC_DATABASE_URL` (rol `mobeats_drive_sync`) |
+| **Alcance de la consulta** (`consulta-multi-area-coleccion`) | ✅ desplegado | Modo **General** o selección de varias Áreas y carpetas, persistida en la conversación (`a6b7c8d9e0f1`); la revocación aplica retroactivamente |
+| **Streaming e hilo de conversación** (`streaming-e-hilo-de-conversacion`) | ✅ desplegado (`streamingEnabled: true`, `historyTurns: 3` en `dev`) | `POST /query/stream` (SSE; 503 `streaming-disabled` si el switch está apagado, y el cliente cae a `POST /query`), repreguntas con los últimos turnos y reescritura previa al retrieval, voto persistido (`PUT /conversations/{conversation_id}/messages/{message_id}/feedback`, migración `b7c8d9e0f1a2`) |
+| **Latencia y citas** (`query-latency-baseline`, `paralelo-retrieval-y-conteo-fuentes`, `fragmentos-en-panel-de-fuentes`, `citas-*`) | ✅ desplegado | `query_analyzer` en paralelo con el nodo compuesto `retrieval`; trazas de `dev` a signoz-dev; el panel de Fuentes muestra el **fragmento exacto** citado; fixes de citas con paréntesis y antes del markdown |
+| **Sesión multipestaña y logout que revoca** (`sesion-multipestana-y-proyectos-admin`) | ✅ desplegado | Sesión compartida por `BroadcastChannel` (token fuera de `localStorage`); `DELETE /auth/session` sube `tokens_valid_from` |
+| **Usuarios e invitaciones** (`usuarios-invitacion-y-borrado`, `encender-invitaciones-dev`, `texto-invitacion`, `usuarios-buscador-orden-y-alta-honesta`) | ✅ desplegado; **envío encendido en `dev`** (`invitationEmailEnabled: true`, apagado en `values.yaml`) | Invitación por **AWS SES** (`SesInvitationMailer`; `NullInvitationMailer` con el flag apagado), reenvío, borrado de pendientes, desactivar/reactivar (corta sesiones; migración `c8d9e0f1a2b3`), buscador y orden en la tabla |
+| **UI Tekiio** (`rebrand-tekiio-ui`, `chat-shell-unificado`, `admin-acceso-completo-y-shell`, …) | ✅ desplegado | Rebrand, un único sidebar, administración solo para Admin, selector de varias colecciones en Fuentes, alta de fuente con los formatos del backend (UAT-54777) |
+| **Herramientas de operador** | ✅ en la imagen | `evaluate_answers` (runbook `docs/setup/evaluate-answers-runbook.md`; primera corrida real pendiente, Q-01), `reingest_letter_spaced_pdfs`, `access_report` (fila de arriba) y `reset_dev` (jobs `reset:dev-wipe`/`reset:dev-seed`). La imagen del api lleva `GIT_SHA` |
 
 > **Lo que esto le hace a §1 y §2:** la fila **B2** del cuadro de bloques sigue nombrando la
 > revocación por Valkey, que ya no existe; y la fila **B8** sigue nombrando Cognito como el IdP de
@@ -170,6 +182,8 @@ graph TB
         R53["Route53<br/>ALIAS A → ALB<br/>*.tekiio.mobeats.io"]
         ALB["ALB compartido (IngressGroup)<br/>HTTPS · cert ACM wildcard<br/>host-based routing · 80→443"]
         COG["Google Workspace<br/>accounts.google.com<br/>OIDC · check de hd por lista exacta"]
+        GDR["Google Drive API<br/>unidad compartida · WIF"]
+        SES["SES<br/>invitaciones"]
 
         subgraph eks["EKS privado · node group Graviton arm64"]
             FE["frontend<br/>Next.js standalone"]
@@ -198,6 +212,8 @@ graph TB
     API -->|"IRSA · InvokeModel"| BR
     WK --> RDS & OSS & S3
     WK -->|"IRSA · embeddings"| BR
+    WK -->|"cron run_drive_sync · WIF"| GDR
+    API -->|"IRSA · SendEmail"| SES
     SM -.->|sync| ESO -.->|K8s Secrets| API & WK
     MIG -.-> RDS
     ECR -.->|"pull imagen"| FE & API & WK
@@ -207,7 +223,7 @@ graph TB
     classDef ext fill:#fff3cd,stroke:#ffc107,color:#000
     class FE,API,WK,ESO,MIG proc
     class RDS,EC,OSS,S3,SM,ECR store
-    class BR,COG,ALB,R53 ext
+    class BR,COG,GDR,SES,ALB,R53 ext
 ```
 
 ### 2.2 Diferencias clave respecto de local
@@ -221,6 +237,9 @@ graph TB
 | Secretos | `.env` / Secrets del chart | **Secrets Manager** → External Secrets Operator → K8s Secrets |
 | Credenciales de AWS | — | **IRSA**, cero claves estáticas |
 | Deploy | `helm upgrade` local | **CI-driven**: `deploy:dev` (manual) por **túnel SSM** contra el endpoint privado |
+| Sync de Drive | apagado (`driveSyncEnabled: false`, default del chart) | **encendido** (`driveSyncEnabled: true`, `driveWif.*`) |
+| Invitaciones por mail | apagado (`invitationEmailEnabled: false`) | **encendido** por SES (`invitationEmailEnabled: true`, `ses_*` en `infra/terraform/envs/dev.tfvars`) |
+| Streaming / historial | `streamingEnabled`, `historyTurns` del chart | `streamingEnabled: true`, `historyTurns: 3` |
 
 > **`values-dev.yaml` apaga todas las deps in-cluster** (`cloudnative-pg`, `valkey`, `opensearch`,
 > `minio`, `keycloak`, `ollama`) y activa los cuatro bloques `external*` (Postgres, Redis,
@@ -237,7 +256,7 @@ graph TB
   con el user pool de Cognito, pero los `custom:org_id`/`custom:project_ids`/`custom:roles_json` que
   escribe **ya no los lee nadie**, y una persona que dé de alta ahí **no puede loguearse** al
   frontend desplegado (el IdP es Google). Lo reemplaza el **alta self-service** en el primer login
-  (`role_grants.granted_via='self_service'`) más `POST /users` para el alta por admin. No está
+  (sin acceso hasta que un Admin asigne el sujeto) más `POST /users` para el alta por admin. No está
   referenciado por ningún Taskfile ni job de CI. El runbook
   [`docs/setup/auth-access.md`](../setup/auth-access.md) **todavía documenta el modelo Cognito** y
   está pendiente de actualizar (fuera del alcance de esta auditoría).
@@ -362,18 +381,19 @@ flowchart LR
     subgraph driving["Driving (entrada)"]
         API["api/<br/>FastAPI · routers · middleware"]
         FE2["apps/frontend/<br/>Next.js 14 SPA"]
-        WKR["infrastructure/workers/<br/>arq worker · backfill BM25"]
+        WKR["infrastructure/workers/<br/>arq worker · cron Drive · backfill BM25<br/>+ infrastructure/ops/ (CLIs de operador)"]
     end
 
     subgraph core["Núcleo (puro — sin SDKs externos)"]
         APP["application/<br/>use_cases · services (rbac, chunking, pricing)"]
         RAG["rag/<br/>grafo LangGraph · 7 nodos"]
-        PORTS["ports/<br/>15 interfaces ABC"]
+        PORTS["ports/<br/>21 interfaces ABC"]
         DOM["domain/<br/>entities · value_objects"]
     end
 
     subgraph driven["Driven (salida) — infrastructure/"]
         AUTH["OIDCAuthAdapter · RS256SessionTokenAdapter<br/>HttpCodeExchangeAdapter · PostgresIdentityAdapter"]
+        DRV["HttpDriveAdapter (WIF)<br/>SesInvitationMailer"]
         QUEUE["ArqQueueAdapter"]
         STORE["S3Adapter (MinIO/S3)"]
         EMB["EmbeddingPort: OllamaEmbeddingAdapter ·<br/>BedrockEmbeddingAdapter"]
@@ -389,11 +409,11 @@ flowchart LR
     APP --> PORTS
     RAG --> PORTS
     APP --> DOM
-    AUTH & QUEUE & STORE & EMB & SRCH & LLM & PERS -->|implementan| PORTS
+    AUTH & QUEUE & STORE & EMB & SRCH & LLM & PERS & DRV -->|implementan| PORTS
 
     classDef hot fill:#cfe2ff,stroke:#0d6efd,color:#000
     classDef pure fill:#e2e3e5,stroke:#6c757d,color:#000
-    class API,FE2,WKR,AUTH,QUEUE,STORE,EMB,SRCH,LLM,PERS hot
+    class API,FE2,WKR,AUTH,QUEUE,STORE,EMB,SRCH,LLM,PERS,DRV hot
     class APP,RAG,PORTS,DOM pure
 ```
 
@@ -414,14 +434,14 @@ adapter/config, no una reescritura.
 
 Tres contratos `import-linter` (KEPT) y un test AST de pureza OTel custodian esta frontera.
 
-### 4.1 Puertos y adapters (15 puertos)
+### 4.1 Puertos y adapters (21 puertos)
 
 | Puerto | Adapter(s) real(es) | SDK confinado | Bloque |
 |--------|---------------------|---------------|--------|
 | `AuthPort` | `OIDCAuthAdapter` (JWKS, allowlist RS256, check de `hd`) · `RS256SessionTokenAdapter` (verifica el token propio, resolución por `kid`, sin clave de fallback) | `python-jose` | B2 · identidad |
 | ~~`BlacklistPort`~~ | **RETIRADO** — `ValkeyBlacklistAdapter` eliminado junto con `AuthPort.revoke()`. Google no emite un `jti` estable, así que no había clave que blacklistear; la revocación se mudó a `users.status`/`users.tokens_valid_from`, leídos en cada request | — | retirado |
 | `CodeExchangePort` | `HttpCodeExchangeAdapter` — canjea el authorization code por el ID token (el ÚNICO lugar donde se usa el client secret) | `httpx` | identidad |
-| `IdentityResolverPort` | `PostgresIdentityAdapter` — resuelve persona → `users` + `role_grants`, aplica el piso de revocación y setea el GUC de tenant | SQLAlchemy | identidad |
+| `IdentityResolverPort` | `PostgresIdentityAdapter` — resuelve persona → `users` (sujeto) + perfil de acceso desde `level_area_access`, aplica el piso de revocación y setea el GUC de tenant | SQLAlchemy | identidad |
 | `SessionTokenIssuerPort` | `RS256SessionTokenAdapter` — emite el token de sesión propio (8 h) | `python-jose` | identidad |
 | `ConversationRepositoryPort` | `PostgresConversationRepository` — conversaciones y turnos bajo RLS de dos ejes (org + persona) | SQLAlchemy | conversaciones |
 | `SourceFormatReaderPort` | `PostgresSourceFormatReader` — lee el tipo de fuente para el guard de agregación | SQLAlchemy | `v0.12.0` |
@@ -433,6 +453,10 @@ Tres contratos `import-linter` (KEPT) y un test AST de pureza OTel custodian est
 | `LLMPort` | `ClaudeAdapter` · `OllamaLLMAdapter` · `VertexGeminiAdapter` · `BedrockAdapter` — switch `LLM_PROVIDER` | `anthropic` · `httpx` · `google-genai` · `boto3` | B5 · v0.8.0 · B8 |
 | `ChunkRepositoryPort` / `SourceRepositoryPort` | adapters SQLAlchemy (RLS vía GUC) | SQLAlchemy | B3 |
 | `ChunkIndexReaderPort` | `PostgresChunkIndexReader` — lee chunks ya embebidos para reindexarlos en BM25 | SQLAlchemy | v0.11.0 |
+| `DrivePort` | `HttpDriveAdapter` — Drive API v3 por Workload Identity Federation | `httpx` | Drive |
+| `DriveSyncRepositoryPort` · `DriveSourceWriterPort` · `DriveSyncEventLogPort` | `PostgresDriveSyncRepository` · `PostgresDriveSourceWriter` · `PostgresDriveSyncEventLogRepository` — cursor, alta de fuentes y bitácora (rol `mobeats_drive_sync`) | SQLAlchemy | Drive |
+| `InvitationMailerPort` | `SesInvitationMailer` (AWS SES) · `NullInvitationMailer` (flag apagado) | `aioboto3` | usuarios |
+| `QueryTuningPort` | `EnvQueryTuningProvider` — `streaming_enabled`, `history_turns` (hoy por env; pantalla de Admin pendiente, P-01) | — | streaming |
 
 **Superficie de `LLMPort`** (4 métodos): `generate`, `generate_tool` y `stream` son abstractos;
 `generate_with_usage` es **concreto por default** en el puerto (devuelve `LLMResult` con modelo +
@@ -457,21 +481,21 @@ sequenceDiagram
     participant OS as OpenSearch (BM25)
     participant LLM as LLM (Bedrock/Vertex/Claude/Ollama)
 
-    C->>API: POST /query {project_id, question, top_k} + Bearer JWT
-    API->>Auth: verify_token (token propio, por kid) + resolve identidad (Postgres) + authorize(READ, project_id)
-    Note over Auth: 401 sin token o revocado (`users.status`/`tokens_valid_from`) · 403 sin permiso o proyecto inexistente · set_tenant_guc(org_id)
+    C->>API: POST /query (o /query/stream, SSE) {question, alcance, conversation_id?} + Bearer
+    API->>Auth: verify_token (token propio, por kid) + resolve identidad (Postgres) + require_scope (sujeto → colecciones alcanzables)
+    Note over Auth: 401 sin token o revocado (`users.status`/`tokens_valid_from`) · 403 fuera de alcance · set_tenant_guc(org_id)
     API->>Graph: build_graph(...).ainvoke(state)
-    par Nodos de entrada concurrentes (fan-out desde START)
-        Graph->>Graph: query_analyzer (intent + filtros, generate_tool) — modelo FAST
+    par Fan-out desde START (en una repregunta, retrieval espera la reescritura del analyzer)
+        Graph->>Graph: query_analyzer (intent + filtros + reescritura con historial, generate_tool) — modelo FAST
     and
-        Graph->>Emb: embedder: embed(question) → vector(1024)
+        Graph->>Emb: retrieval (nodo compuesto): embed(question) → vector(1024)
+        par Retrieval híbrido (asyncio.gather)
+            Graph->>PG: cosine top_k (RLS por GUC)
+            Graph->>OS: BM25 top_k (best-effort)
+        end
+        Graph->>Graph: reranker RRF (k=60) + retrieval_agreement
     end
-    Note over Graph: join — el retriever espera a los dos
-    par Retrieval híbrido (asyncio.gather)
-        Graph->>PG: cosine top_k (RLS por GUC)
-        Graph->>OS: BM25 top_k (best-effort)
-    end
-    Graph->>Graph: reranker RRF (k=60) + retrieval_agreement
+    Note over Graph: join_analysis_and_retrieval — espera a los dos
     Graph->>Graph: aggregate_guard (¿intent agregado sobre fuente tabular?)
     alt Agregación sobre fuente tabular (XLSX/JSON/CSV)
         Graph-->>API: aggregate_decline — rechazo explícito, sin fuentes, agreement=null
@@ -510,7 +534,8 @@ sequenceDiagram
   (mismo valor, campo aditivo — `confidence` nunca deja de emitirse). Ambos son `null` cuando el
   grafo resuelve por el camino de **rechazo de agregación** (ver ítem de abajo), a diferencia del
   `0.0` del caso sin-contexto — son estados distintos y no deben colapsarse.
-- El `org_id`/`project_id` para RLS y spans **siempre sale de los Claims del JWT**, nunca del body.
+- El `org_id` para RLS sale de la identidad resuelta, nunca del body; las colecciones consultables salen
+  del **sujeto** (Área + Nivel o Admin) contra `level_area_access`, intersectadas con el alcance pedido.
 - **Badge de tokens/costo**: el `usage` de la generación se propaga por el `RAGState` →
   `QueryResponse` → badge inline en el chat (`N tokens (entrada · salida) · ~US$ · modelo`), con
   rates por modelo en `application/services/pricing`. Solo generación, no embeddings.
@@ -540,30 +565,50 @@ se corre como Job. Hoy el código está pero el manifiesto para lanzarlo no. Ver
 
 ## 6. Endpoints disponibles
 
-| Endpoint | Método | OK | RBAC | Estado |
-|----------|--------|----|------|--------|
+| Endpoint | Método | OK | Autorización | Estado |
+|----------|--------|----|--------------|--------|
 | `/health` | GET | 200 | público | ✅ |
 | `/auth/session` | POST | 200 | **público por necesidad** | ✅ **el login**. Canjea el authorization code por el ID token, lo valida, resuelve la persona contra Postgres y **recién entonces** emite el token de sesión. El orden es una propiedad de seguridad, no de estilo: resolver antes de validar buscaría por un `email` que el llamador eligió |
 | `/auth/session` | DELETE | 204 | autenticado (`get_current_claims`), solo la fila propia | ✅ **el logout** (`sesion-multipestana-y-proyectos-admin`, D3). Sube `tokens_valid_from` del propio usuario con `GREATEST(tokens_valid_from, revocation_floor())` y `WHERE id = :sub`: invalida todas sus sesiones, en todos sus dispositivos. Sin cuerpo; sin token válido, 401 de la dependencia. Audita `session_revoked` en `mobeats_kb.audit` después del commit |
 | ~~`/auth/logout`~~ | POST | — | — | ⛔ **RETIRADO**. Google no publica `end_session_endpoint` y sus ID tokens no traen `jti`, así que no existe logout server-side por blacklist. El logout revoca por `tokens_valid_from` (`DELETE /auth/session`, fila de arriba); este nombre no se revive |
-| `/me` | GET | 200 | autenticado | ✅ identidad efectiva de la persona (org, grants, display name) resuelta desde Postgres |
-| `/projects` | GET | 200 | autenticado | ✅ `id`+`name` de los proyectos del token (RLS por GUC) |
-| `/projects/{id}/sources` | POST | 201 | `WRITE` | ✅ persiste `Source` + encola ingesta Arq real |
-| `/projects/{id}/sources` | GET | 200 | `READ` | ✅ v0.10.0 — lista fuentes embebidas con `chunk_count` (ver nota de campos abajo) |
-| `/projects/{id}/sources/upload` | POST | 201 | `WRITE` | ✅ multipart — lectura **acotada** del stream ASGI (nunca confía en el `Content-Length` declarado), cap de **25 MiB** (`UPLOAD_MAX_BYTES`, sin override en los values) → 413 · `content_type` fuera del registry → 415 · parte faltante o inválida → 422 · multipart malformado → 400 |
-| `/projects/{id}/sources/formats` | GET | 200 | `READ` | ✅ derivado del **registry de parsers inyectado** (`infrastructure/parsers/parser_factory.py`'s `_REGISTRY`), nunca hardcodeado — la lista completa vive ahí, no se duplica acá para no repetir el error de esta misma fila + `max_bytes`, para que el frontend no duplique el cap |
-| `/projects/{id}/sources/{source_id}` | DELETE | 204 | `DELETE` | ✅ primer uso de este tramo de RBAC (`org_admin` / `project_manager`; `analyst` y `qa` tienen WRITE, no DELETE). 204 **idempotente** · 404 si no existe o el id no parsea · 409 si expira la espera del row lock. Mecánica en §6.1 |
-| `/query` | POST | 200 | `READ` | ✅ grafo RAG completo. Acepta `conversation_id` opcional: sin él nace una conversación, con él se agrega el turno. Las tres escrituras (crear, insertar turno, `UPDATE updated_at` del padre) van en la **misma transacción**. Responde **403** si el `project_id` está en el token pero no en `projects`, **antes** de invocar retrieval o pagar generación |
-| `/validate/test-case` | POST | 200 | `WRITE` | ✅ validación vía LLM |
-| `/users` | GET | 200 | admin | ✅ listado de personas de la org (RLS por GUC) |
-| `/users` | POST | 201 | admin | ✅ alta por admin — coexiste con el alta **self-service** del primer login |
+| `/me` | GET | 200 | autenticado | ✅ identidad efectiva de la persona (org, sujeto, display name) resuelta desde Postgres |
+| `/collections` | GET | 200 | autenticado | ✅ colecciones alcanzables por el perfil de acceso (reemplaza a `GET /projects`, ADR-040) |
+| `/collections/{collection_id}/sources` | POST | 201 | Admin sobre la colección (`require_admin_subject()`) | ✅ persiste `Source` + encola ingesta Arq real |
+| `/collections/{collection_id}/sources` | GET | 200 | Admin sobre la colección | ✅ lista fuentes con `chunk_count` (ver nota de campos abajo) |
+| `/collections/{collection_id}/sources/upload` | POST | 201 | Admin sobre la colección | ✅ multipart — lectura **acotada** del stream ASGI (nunca confía en el `Content-Length` declarado), cap global de **25 MiB** (`upload_max_bytes`) y caps propios de XLSX/XLS (12 MiB) y CSV (6 MiB) → 413 · `content_type` fuera del registry → 415 · parte faltante o inválida → 422 · multipart malformado → 400 |
+| `/collections/{collection_id}/sources/formats` | GET | 200 | Admin sobre la colección | ✅ derivado del **registry de parsers** (`infrastructure/parsers/parser_factory.py`'s `_REGISTRY`), nunca hardcodeado, + `max_bytes`. Hoy son 9 tipos de contenido: PDF, DOCX, TXT, Markdown, JSON, XLSX, CSV, PPTX y XLS (`.xls`/`.xlt`) |
+| `/collections/{collection_id}/sources/{source_id}` | DELETE | 204 | Admin sobre la colección | ✅ 204 **idempotente** · 404 si no existe o el id no parsea · 409 si expira la espera del row lock. Mecánica en §6.1 |
+| `/query` | POST | 200 | sujeto con alcance (`require_scope()`) | ✅ grafo RAG completo, respuesta JSON. Acepta `conversation_id` opcional y el alcance (General o selección de Áreas/carpetas). Las escrituras (crear conversación, insertar turno, `UPDATE updated_at` del padre) van en la **misma transacción**. Es el fallback del streaming |
+| `/query/stream` | POST | 200 (SSE) | sujeto con alcance | ✅ misma consulta por **Server-Sent Events**. 503 `streaming-disabled` si `streamingEnabled` está apagado; los errores después del 200 viajan como evento |
+| `/conversations` | GET | 200 | sujeto con alcance | ✅ historial **por persona**, por actividad — RLS de dos ejes (org + dueño) |
+| `/conversations/{conversation_id}` | GET | 200 | sujeto con alcance | ✅ detalle con ventana de turnos. **404, no 403**, si es de otra persona: indistinguible de inexistente, sin oráculo de existencia |
+| `/conversations/{conversation_id}` | PATCH | 200 | sujeto con alcance | ✅ renombrado; RLS cierra por dueño |
+| `/conversations/{conversation_id}` | DELETE | 204 | sujeto con alcance | ✅ borrado **duro**, aislado por persona |
+| `/conversations/{conversation_id}/messages/{message_id}/feedback` | PUT | 200 | sujeto con alcance | ✅ voto 👍/👎 persistido (`b7c8d9e0f1a2`) |
+| `/conversations/{conversation_id}/share` | POST | 201 | `require_scope("compartir_conversaciones")` | ✅ compartir, acotado a coincidencia exacta de Área y Nivel |
+| `/personal-projects` | GET · POST | 200 · 201 | sujeto con alcance | ✅ proyectos personales |
+| `/personal-projects/{project_id}` | GET · PATCH · DELETE | 200 · 200 · 204 | sujeto con alcance | ✅ borrar un proyecto no borra sus conversaciones |
+| `/personal-projects/{project_id}/conversations/{conversation_id}` | PUT · DELETE | 204 | sujeto con alcance | ✅ adjuntar / desadjuntar una conversación |
+| `/users` | GET · POST | 200 · 201 | `crear_editar_desactivar_usuarios` | ✅ listado y alta por Admin (con invitación por SES si `invitationEmailEnabled`); coexiste con el alta **self-service** del primer login |
+| `/users/{user_id}` | PATCH | 200 | `asignar_area_subarea_nivel` | ✅ asigna el sujeto (Área, Subárea, Nivel) |
+| `/users/{user_id}` | DELETE | 204 | `crear_editar_desactivar_usuarios` | ✅ solo usuarios **pendientes**; si no, 409 `user_not_pending` |
+| `/users/{user_id}/deactivation` | PUT | 200 | `crear_editar_desactivar_usuarios` | ✅ desactivar / reactivar; desactivar corta las sesiones |
+| `/users/{user_id}/invitation` | POST | 200 | `crear_editar_desactivar_usuarios` | ✅ reenvío de invitación a un pendiente |
+| `/users/{user_id}/admin` | PUT | 200 | Admin (chequeo inline, 403 antes de abrir sesión) | ✅ promover / degradar; auditoría `admin_role_changed`; protege al último Admin |
 | `/users/directory` | GET | 200 | autenticado | ✅ directorio acotado para la UI |
-| `/projects/{id}/conversations` | GET | 200 | `READ` | ✅ listado por actividad — RLS de dos ejes (org + `owner_sub`) |
-| `/projects/{id}/conversations/{cid}` | GET | 200 | `READ` | ✅ detalle con ventana de turnos. **404, no 403**, si es de otra persona: indistinguible de inexistente, sin oráculo de existencia |
-| `/projects/{id}/conversations/{cid}` | PATCH | 200 | `READ` | ✅ renombrado. `READ` a propósito: el título no es conocimiento compartido del proyecto, y RLS cierra por `owner_sub` |
-| `/projects/{id}/conversations/{cid}` | DELETE | 204 | `READ` | ✅ borrado **duro**, aislado por proyecto y persona |
-| `/projects/{id}/conversations/{cid}/share` | POST | 201 | `READ` | ✅ compartir una conversación |
-| `/documents/generate` | POST | 202 | `WRITE` | 🟡 contrato OK (202 + `job_id`); generación diferida |
+| `/areas` | GET · POST | 200 · 201 | `asignar_area_subarea_nivel` · `crear_editar_eliminar_areas` | ✅ `POST` crea también los accesos del Admin |
+| `/areas/{area_id}` | GET · PATCH · DELETE | 200 · 200 · 204 | `crear_editar_eliminar_areas` | ✅ `DELETE` responde 409 con un `code` de "en uso" de un conjunto cerrado |
+| `/areas/{area_id}/levels/{level_number}` | PATCH | 200 | `crear_editar_eliminar_areas` | ✅ alias del Nivel |
+| `/areas/{area_id}/subareas` · `/subareas/{subarea_id}` | POST · PATCH · DELETE | 201 · 200 · 204 | `crear_editar_subareas` | ✅ |
+| `/areas/{area_id}/folders/{sensitivity}/link` | PUT | 200 | `vincular_carpetas_drive` | ✅ vincula una carpeta de Drive (validada con lectura real; 409 `drive-folder-already-linked`) y encola una sincronización |
+| `/areas/{area_id}/levels/{level_number}` | GET | 200 | `configurar_roles_y_permisos` | ✅ configuración del Nivel |
+| `/areas/{area_id}/levels/{level_number}/content-access/{target_area_id}/{sensitivity}` | PUT | 200 | `configurar_roles_y_permisos` | ✅ una celda de la matriz de acceso |
+| `/areas/{area_id}/levels/{level_number}/platform-permissions` | PUT | 200 | `configurar_roles_y_permisos` | ✅ permisos de plataforma del Nivel |
+| `/admin/content-access/{target_area_id}/{sensitivity}` | PUT | 200 | `configurar_roles_y_permisos` | ✅ accesos de contenido del Admin |
+| `/admin/permissions` | GET · PUT | 200 | Admin (GET, chequeo inline) · `configurar_roles_y_permisos` (PUT) | ✅ |
+| `/drive-sync-events` | GET | 200 | Admin sobre **todas** las colecciones pedidas (`require_admin_subject_many()`) | ✅ bitácora de sincronización con paginado por keyset entre colecciones, `run_health` y si el sync está encendido |
+| `/validate/test-case` | POST | 200 | Admin sobre la colección | ✅ validación vía LLM |
+| `/documents/generate` | POST | 202 | Admin sobre la colección | 🟡 contrato OK (202 + `job_id`); generación diferida (P-04) |
 
 Todos los errores en formato **RFC 7807** (`application/problem+json`) con whitelist anti-leak.
 Los errores de IA (`LLMError`/`EmbeddingAdapterError`) se mapean a **503 con headers CORS** —
@@ -580,7 +625,7 @@ corren en el `ExceptionMiddleware`, debajo del CORS middleware, para que el brow
 > ventana de antes. Revocar a **otra** persona sigue siendo una acción de admin sobre
 > `users.status` / `users.tokens_valid_from`.
 
-> **Campos del listado (`GET /projects/{id}/sources`)** — además de `name`/`type`/`status`/`chunk_count`:
+> **Campos del listado (`GET /collections/{collection_id}/sources`)** — además de `name`/`type`/`status`/`chunk_count`:
 > - `id` — ✅ **desplegado**. Es lo que permite apuntar el DELETE a una fila concreta.
 > - `failure_code` — ✅ **desplegado** (`sources-debt-paydown`, ver §1.1). El conjunto cerrado creció
 >   después con `storage_failed` (`RELI-001`): un fallo de storage **previo al parseo** se reportaba
@@ -614,7 +659,7 @@ El *por qué* de cada decisión está en su
   explica por qué no hay que bajarla de nuevo.
 - **Orden de purga, no negociable** — transacción en la DB (soft-delete de la fuente y sus chunks) →
   purga de OpenSearch → purga de S3. La DB primero deja ambas purgas detrás de RLS y del
-  `project_id`; y las dos se anclan al id **canónico** que devuelve el `RETURNING`, nunca al path
+  `collection_id`; y las dos se anclan al id **canónico** que devuelve el `RETURNING`, nunca al path
   param crudo.
 - **Semántica de la purga** — es **irreversible** (el objeto crudo se borra de S3 y los documentos
   salen del índice BM25) pero **no es borrado de cumplimiento**: los chunks son *soft-delete*, así
@@ -628,15 +673,24 @@ El *por qué* de cada decisión está en su
   corrió TDD estándar en vez del `strict_tdd: true` del proyecto, por directiva explícita de
   velocidad (una sola tarea recibió un RED observado antes del GREEN). Cobertura de módulos por
   bloque ≥ 90% (frontend Vitest ≥ 80%).
-- **1467 tests backend + 1 skipped, exit 0, cobertura 89%** — cifra del árbol final de `v0.12.0`, **ya vencida**: la corrida más reciente registrada en el repo da **1963 passed / 1 skipped** ([`multi-domain-workspace-access/reviews/ledger.md:82`](../../openspec/changes/archive/multi-domain-workspace-access/reviews/ledger.md)). **Esta auditoría de docs no volvió a correr la suite**, así que la cifra nueva se cita con su fuente, no se declara como medición propia. Fue medida con
-  medidos con `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados.
-  <br>El suite **no-integración** son **1145 tests en ~11 min**; la corrida local completa está
-  hoy en **~50-72 min**, así que **CI es el gate autoritativo** (`test:backend` con servicios
-  pre-calentados, `test:backend:memory`, `test:frontend`) y la corrida completa local se difiere
-  por protocolo.
-  <br>Crecimiento desde el tag: 1113 (merge `50b0dbfd`) → 1136 (`sources-debt-paydown`) → 1220
-  (2026-08-14) → 1416 (XLSX) → **1467** (guard + CSV). Los tres cambios de `v0.12.0` sumaron
-  ~4.500 líneas de test: ~2.311 (XLSX), ~1.544 (guard) y ~621 (CSV).
+- **Dónde está el número vigente.** Las cifras de tests de este documento son una foto fechada,
+  no un contador: la de `v0.12.0` (1467 backend / 489 frontend) quedó vencida porque cada cambio
+  posterior registró su corrida en su propio ledger y nadie la copió acá. **El número vigente se
+  consulta en la última fila de `gates` de `openspec/metrics/sdd-cycle-times.jsonl`, o en el
+  pipeline de CI**, que es el gate autoritativo.
+- **Backend al 2026-10-29 (`origin/dev` `cd11c20c`): 4229 tests colectados** — 3025 unit + 1200
+  integración + 4 en otras carpetas (`pytest --collect-only`, **colectados, no ejecutados**). La
+  última corrida completa ejecutada es la de los gates de `ingesta-xls` (2026-10-28): **4110
+  colectados, 1 fallo y 1 skip**; el fallo es el test inestable bajo carga **T-08**
+  (`pendientes.md`), que pasa 3/3 aislado. Los 119 de diferencia son los tests de
+  `matriz-acceso-retrieval`, `reporte-accesos` y del escape de invitaciones, que pasaron en sus
+  propios gates pero todavía no corrieron todos juntos en local; los corre CI. **Cobertura del
+  backend: sin medición local reciente** — en local se corre con `--no-cov` porque la cobertura
+  cuesta 2,4× el tiempo; el número lo produce CI.
+  <br>Tiempos medidos (2026-08-31, en `CLAUDE.md`): suite completa **37,2 min sin cobertura** y
+  **89,1 min con cobertura**; los dos archivos `*_memory_ceiling.py` dominan el tiempo de unit y
+  se corren aparte. Por eso **CI es el gate autoritativo** (`test:backend` con servicios
+  pre-calentados, `test:backend:memory`, `test:frontend`).
 - **La integración se ejercita de verdad en CI, y no puede volver a saltarse en silencio**
   (`v0.11.0`): `test:backend` levanta Postgres (pgvector), Valkey, MinIO y OpenSearch como
   `services:` del job, y `KB_REQUIRE_INTEGRATION=1` hace que un skip por falta de infraestructura
@@ -656,11 +710,11 @@ El *por qué* de cada decisión está en su
   índice de **producción**).
 - **E2E backend**: flujo HTTP real → RBAC → cola → worker → chunks bajo RLS, con aislamiento cross-tenant.
 - **E2E frontend**: 13 escenarios Playwright en 4 specs (prod build, OIDC mock).
-- **Frontend**: **489 tests + 2 skipped** sobre el árbol final de `v0.12.0` — **también vencida**: la corrida más reciente registrada da **130 archivos / 1237 passed + 2 skipped** ([`multi-domain-workspace-access/tasks.md:58`](../../openspec/changes/archive/multi-domain-workspace-access/tasks.md)); el salto grande viene de la migración de la UI, no de crecimiento incremental. Sin re-medir acá. Los 2
-  skipped son los de cuarentena, **pre-existentes** (ver §9). Crecimiento desde el tag: 385 (merge
-  `50b0dbfd`) → 435 (`sources-debt-paydown`) → 479 (2026-08-14) → **489** (badge de concordancia).
-  Cobertura medida en la corrida del 2026-08-14: 86.22% statements / 82.11% branches /
-  86.25% functions / 87.60% lines — los cuatro umbrales pasan.
+- **Frontend al 2026-10-28 (gates de `ingesta-xls`): 213 archivos, 2332 passed, cobertura 94,57%
+  de statements** (gate: 80%). Vale para `origin/dev` al 2026-10-29: desde esa corrida no cambió
+  ningún archivo de `apps/frontend`. Siguen los 2 tests en cuarentena con `it.skip`, **pre-existentes**
+  (T-03 en `pendientes.md`). Con cobertura la suite tarda ~15-34 min, así que va en background y
+  nunca en paralelo con la del backend (ver `CLAUDE.md`).
 - **Gates de arquitectura**: `import-linter` (**3 contratos KEPT** — capas hexagonales, pureza de
   `domain`/`application`/`ports`/`rag`, y "solo los adapters tocan SDKs de infra") +
   `test_otel_purity.py` (AST-walk que confina el SDK de OTel fuera de las capas puras) + guardrail
@@ -671,7 +725,7 @@ El *por qué* de cada decisión está en su
   del push. Corre **local por necesidad**: cuando un archivo de pipeline es inválido GitLab no
   ejecuta NINGÚN job, así que un job de CI que lo validara nunca llegaría a correr. Las dos clases
   de error que cubre ya rompieron el pipeline una vez cada una.
-- **32 ADRs** documentando cada decisión ([`docs/adr/`](../adr/)) — hasta ADR-037.
+- **35 ADRs** documentando cada decisión ([`docs/adr/`](../adr/)) — hasta ADR-040 (ADR-038 IdP Google y revocación por estado, ADR-039 Bedrock, ADR-040 rename a colecciones y niveles).
 
 ---
 
@@ -682,14 +736,18 @@ El *por qué* de cada decisión está en su
 | `lint:backend` | `lint.yml` | auto | ruff + mypy + import-linter (cache de `uv` por `uv.lock`) |
 | `lint:frontend` | `lint.yml` | auto | ESLint + `tsc --noEmit` |
 | `test:backend` | `test.yml` | auto | pytest con 4 `services:` reales + `KB_REQUIRE_INTEGRATION=1` |
+| `test:backend:memory` | `test.yml` | auto | tests de techo de memoria de los parsers, aparte |
 | `test:frontend` | `test.yml` | auto | vitest |
+| `lint:spec-citations` | `lint.yml` | auto | gate de citas de spec (`scripts/check-spec-citations.py`) |
 | `probe:runner` / `probe:services` | `probe.yml` | manual | diagnóstico del runner y de los services |
 | `infra:validate` · `plan:dev` · `apply:dev` · `plan:prod` · `apply:prod` | `infra.yml` | plan auto / apply manual | Terraform por OIDC (init con lock fijo, sin `-upgrade` → builds reproducibles) |
-| `build:api` | `build.yml` | auto en `dev` | imagen a ECR con **BuildKit rootless** + push por OIDC |
-| `build:frontend` | `build.yml` | manual | idem, con los `NEXT_PUBLIC_*` como build-args (Next.js los hornea en build-time) |
+| `build:api` | `build.yml` | auto en `dev` | imagen a ECR con **BuildKit rootless** + push por OIDC; hornea `GIT_SHA` |
+| `build:frontend` | `build.yml` | auto en `dev` | idem, con los `NEXT_PUBLIC_*` como build-args (Next.js los hornea en build-time) |
 | `addons:preflight` · `addons:runner-netinfo` | `addons.yml` | manual | valida `kubectl` contra el cluster privado / diagnostica la red del runner |
 | `deploy:dev` | `deploy.yml` | manual | `helm upgrade --install --atomic` a través de un **túnel SSM** al endpoint privado del EKS. Al final imprime el arranque del worker (`worker startup`, tokenizer, `redis_url`): con el API server privado, este job es el único lugar desde donde se ven esos logs sin acceso a la VPC |
 | `rotate:valkey-dev` | `deploy.yml` | manual | rota el `auth_token` de ElastiCache: túnel SSM + [`scripts/rotate-valkey-token.sh`](../../scripts/rotate-valkey-token.sh). `needs: []` para no heredar los gates manuales de stages previos; el `when: manual` **es** la confirmación (el script corre con `--yes`) |
+| `reset:dev-wipe` · `reset:dev-seed` | `deploy.yml` | manual | vaciado irreversible y resiembra idempotente de `dev`, como Jobs dentro del cluster. Runbook: [`reset-dev-runbook.md`](../setup/reset-dev-runbook.md) |
+| `logs:worker-dev` | `deploy.yml` | manual | tail del log del worker por el túnel SSM (solo lectura, `allow_failure`) |
 | `qa-gate` · `deploy-prod` | `deploy.yml` | — | ⏳ **placeholders** |
 
 `kubectl` está pineado al minor del cluster (`stable-1.35.txt`, respeta la skew policy ±1).
@@ -705,6 +763,11 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 ---
 
 ## 9. Qué NO funciona / pendiente
+
+> **La lista viva de pendientes es [`docs/planning/pendientes.md`](../planning/pendientes.md)**: ahí se
+> abren y se cierran, con ID, fuente y fecha. Esta sección conserva el **contexto técnico** de cada
+> ítem; cuando un ítem tiene ID en esa lista se cita entre paréntesis. Si las dos difieren sobre si
+> algo sigue abierto, manda `pendientes.md`.
 
 ### Bloqueantes del camino a producción
 
@@ -731,13 +794,13 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | Ítem | Estado | Detalle |
 |------|--------|---------|
 | **Manifiesto del Job de backfill BM25 borrado** | ⚠️ inconsistencia | `infra/secrets/60-backfill-search-index.yaml` se eliminó en el commit de release `0.11.0` (`37cfe99`), pero el entrypoint sigue documentando que se corre **como Job**. El código del backfill (puerto, use case, reader, entrypoint) está completo. **Ojo al recrearlo: el slot `60-` ya se reusó** por `60-bootstrap-admin.yaml` (y hay un `61-reset-idp-subject.yaml`), así que volver a ese nombre colisiona — hay que elegir otro prefijo |
-| Connector de Google Drive | ⏳ | La ingesta en AWS fue por script batch (`ingest_aws.py`); el connector automático falta |
+| Connector de Google Drive | ✅ desplegado y encendido **solo en `dev`** | Ya existe: `sync_drive_corpus.py` + cron `run_drive_sync` (ver §1.2). La ingesta batch por `ingest_aws.py` sigue disponible. Abierto: los `.xls` de Drive que fallaron antes de `ingesta-xls` no se reintentan solos (I-07), y las tablas de los Google Docs se pierden porque `docx_parser.py` lee solo párrafos (I-08) |
 | OCR de PDFs escaneados | ⏳ pospuesto | Los PDFs sin capa de texto no se parsean. MD, JSON, XLSX y CSV están entregados; PPTX y XLS están desplegados en `dev` y probados el 2026-10-29 (sin tag). **PPTX está implementado** por `ingesta-pptx` (2026-10-27, extractor propio con `zipfile` + `defusedxml`, sin dependencias nuevas). **XLS está implementado** por `ingesta-xls` (2026-10-28, `xlrd==2.0.2` con compuerta de firma OLE2, modo de apertura endurecido y una hoja residente a la vez; proyección C1 idéntica byte a byte a XLSX y clasificado tabular). `.doc` sigue diferido (pendiente I-07). **OCR queda pospuesto por decisión explícita**, no abandonado (pendiente I-01). Cuando se retome hereda trabajo hecho: el patrón de corpus de ataque, la derivación de techo y la proyección C1 |
 | Transcripción `transcript`/`video` (Whisper) | ⏳ `pending_transcription` | G7 |
-| Validar calidad de Haiku en español | 🟡 | El `generator` corre en Haiku 4.5; validar con más queries del corpus. Revertir = quitar `bedrockFastModelId` |
+| Validar calidad de Haiku en español | 🟡 | El `generator` corre en Haiku 4.5; validar con más queries del corpus (Q-05, se hace con la primera corrida de `evaluate_answers`, Q-01). Revertir = quitar `bedrockFastModelId` |
 | **Guard de agregación sobre fuentes tabulares** (`tabular-aggregation-guard`) | ✅ | Preguntas de intent `"aggregate"` (total/promedio/conteo) sobre una fuente tabular (**XLSX, JSON y CSV**, y XLS desde `ingesta-xls`) se **rechazan explícitamente** en vez de sumar solo el top-k recuperado como si fuera el total — nodos `aggregate_guard`/`aggregate_decline` post-rerank, kill switch `AGGREGATE_GUARD_ENABLED` (default `true`), fail-open ante fallo de lookup (`rag.guard_degraded`). Agregados no-tabulares (transcripciones, `.docx`) quedan **sin guardia**, expuestos deliberadamente (volumen real `NOT MEASURED`, y **no retesteado en `dev`**) |
 | **El guard NO cubre preguntas de orden ni de extremo** | ⚠️ hueco conocido | "El primer registro", "el más grande", "el último movimiento" necesitan **todas** las filas (o específicamente una) exactamente igual que un total, pero no son sumas, conteos ni promedios: el clasificador las marca `query`, no `aggregate`, y el guard **no las rechaza**. Observado en `dev`: "el primer registro" devolvió "no hay información suficiente" a `0,50` — el dato estaba, el mecanismo no llegaba. El arreglo es plausiblemente chico (ampliar la definición de intent agregado) pero **tensiona con el desempate query-biased** que el guard usa a propósito para no sobre-rechazar; hay que medirlo contra la suite de near-miss antes de tocarlo |
-| **Calidad del ranking — la capa más débil de la plataforma** | ⚠️ prioridad de backlog | Una consulta que **no nombra su fuente** trae documentos que no vienen al caso. Medido en la validación de CSV en `dev`: **9 de 10 fragmentos recuperados eran de fuentes irrelevantes**, con concordancia `0,50`. La respuesta salió bien igual, pero porque **un** fragmento se bastaba a sí mismo, no porque la búsqueda funcionara. La colisión es genuina, no espuria: la fuente XLSX hermana contiene filas `Liquidación` y detalles `303 FACTURA` superpuestos. El relabel a `retrieval_agreement` hace esto **más visible**, no menor — es un problema pre-existente, no una regresión de `v0.12.0` |
+| **Calidad del ranking — la capa más débil de la plataforma** (Q-03) | ⚠️ prioridad de backlog | Una consulta que **no nombra su fuente** trae documentos que no vienen al caso. Medido en la validación de CSV en `dev`: **9 de 10 fragmentos recuperados eran de fuentes irrelevantes**, con concordancia `0,50`. La respuesta salió bien igual, pero porque **un** fragmento se bastaba a sí mismo, no porque la búsqueda funcionara. La colisión es genuina, no espuria: la fuente XLSX hermana contiene filas `Liquidación` y detalles `303 FACTURA` superpuestos. El relabel a `retrieval_agreement` hace esto **más visible**, no menor — es un problema pre-existente, no una regresión de `v0.12.0` |
 | **El techo de 300 MiB de XLSX no está validado contra el límite del pod** | 🟡 ancla de política | Es un techo medido con **`tracemalloc`**, no un `VmHWM` de Linux al tope de los caps. La medición real en `dev` (baseline 410,5 MiB, `peak_process` 481,2 MiB, 70,7 MiB sobre baseline, cero OOMKills) viene de un workbook **chico** — 216 chunks en 10,71 s. Un workbook cerca de los caps (~200.000 filas × 12 columnas) **nunca se midió en Linux**: los 70,7 MiB **no** son evidencia de que el techo se sostenga. En CSV el techo es directamente **analítico** — no hubo ningún test de presión de memoria |
 | Generación de documentos (`/documents/generate` real + UI) | 🟡 solo contrato | B6.5 diferido |
 
@@ -745,13 +808,13 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| Relevamiento de roles finos | ⏳ | Tekiio accede con `viewer` genérico; el RBAC ya soporta los 5 roles. Ya **no** se actualiza `roles_json` en el token: los roles viven en la tabla `role_grants` y se leen en cada request |
-| **`silentRenew` RETIRADO — y el 401 no tiene degradación elegante** (`RESIL-001`) | ⚠️ **CRITICAL, decisión de producto pendiente** | `silentRenew` se eliminó (design D8): Google responde su endpoint de authorize con `X-Frame-Options: DENY`, así que el refresh transparente en iframe es imposible. Un 401 **termina la sesión** en vez de intentar recuperarla (requirement `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`). El problema es que el 401 pasó a ser **rutinario** — el token de sesión vence a las 8 h — y hay tres superficies sin resolver: la copy `sessionExpired` **no tiene ninguna referencia en código**, así que nadie la ve nunca; `ChatPanel` suprime su único banner de error en 401; y por lo tanto **una generación larga que cruce el vencimiento desaparece en silencio**, sin decirle a la persona que su sesión terminó ni que su pregunta se perdió. Requiere decidir qué ve el usuario, no un fix técnico |
-| **El modelo de sensibilidad tiene que aterrizar ANTES de ingestar contenido restringido** | ⚠️ **la restricción más importante que hereda lo que viene** | El grant por default del self-service es `viewer` **org-scoped**, y se expande **dinámicamente** a toda colección de la org, **incluidas las que todavía no existen**. Hoy resuelve a exactamente una porque solo hay una. Consecuencia directa: en el momento en que se ingeste contenido restringido, queda legible por **toda cuenta auto-aprovisionada** de los dominios configurados. No es un bug: es el default explícito, y el punto en que deja de ser aceptable es el primer documento sensible |
+| Modelo de acceso por Área × Nivel × sensibilidad | ✅ desplegado (MVP1) | Reemplazó a los 5 roles y a `role_grants`. Verificado por `matriz-acceso-retrieval` (integración) y de punta a punta en `dev` el 2026-10-29. Queda compartir el reporte de accesos con Tekiio para que valide su configuración (S-01) |
+| **`silentRenew` RETIRADO — y el 401 no tiene degradación elegante** (`RESIL-001`, S-04) | ⚠️ **CRITICAL, decisión de producto pendiente** | `silentRenew` se eliminó (design D8): Google responde su endpoint de authorize con `X-Frame-Options: DENY`, así que el refresh transparente en iframe es imposible. Un 401 **termina la sesión** en vez de intentar recuperarla (requirement `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`). El problema es que el 401 pasó a ser **rutinario** — el token de sesión vence a las 8 h — y hay tres superficies sin resolver: la copy `sessionExpired` **no tiene ninguna referencia en código**, así que nadie la ve nunca; `ChatPanel` suprime su único banner de error en 401; y por lo tanto **una generación larga que cruce el vencimiento desaparece en silencio**, sin decirle a la persona que su sesión terminó ni que su pregunta se perdió. Requiere decidir qué ve el usuario, no un fix técnico |
+| **El modelo de sensibilidad tiene que aterrizar ANTES de ingestar contenido restringido** | ✅ RESUELTO por MVP1 | El riesgo era el grant por default del self-service (`viewer` org-scoped, expandido a toda colección de la org). MVP1 lo **retiró**: la fila de `users` nace sin sujeto y sin acceso, y el acceso de contenido sale de `level_area_access` por sensibilidad P/R/C (ver §1.2) |
 | **`openspec/specs/frontend-auth/spec.md` se contradice a sí mismo** | ✅ RESUELTO 2026-09-02 | Tres referencias siguen exigiendo `silentRenew()` (en `api-client-adjunta-bearer-y-maneja-errores-http` y `token-en-memoria-nunca-localStorage`) contra el requirement nuevo que lo retira. Ningún delta autorizaba editarlas al archivar, así que quedaron. **Un spec que se contradice no sirve como línea base, y la próxima feature se va a escribir contra él**. Necesita su propio cambio |
 | **`openspec/specs/jwt-revocation/spec.md` quedó VACÍO** | ✅ RESUELTO 2026-09-07 | Sus cuatro requirements se habían retirado con `REMOVED` + `Reason` + `Migration`. **El usuario decidió borrar el archivo** al archivar `areas-niveles-proyectos-mvp1`: una capability sin requirements no es una capability. El razonamiento sobrevive en [ADR-038](../adr/ADR-038-google-idp-and-revocation-by-user-status.md) y en los bloques `REMOVED` de los deltas archivados. Las 4 referencias que apuntaban al archivo se reapuntaron en el mismo commit |
-| **El user pool de Cognito y su Lambda Pre-Token siguen aplicándose por Terraform** | ⚠️ drift real (no es un problema de docs) | `infra/terraform/main.tf:80` sigue invocando `module "cognito"` completo: user pool, `aws_lambda_function.pretoken` (`modules/cognito/lambda.tf:37`), su rol IAM y el permiso de invocación, con `lambda_version = "V2_0"` (`modules/cognito/main.tf:105`). Nada valida contra ese pool ni consume sus claims, pero **cualquier `terraform apply` lo recrea**. Retirarlo es una decisión de infra con un plan de rollback atado: los valores de Cognito se conservan comentados en `values-dev.yaml:151-157` justamente como rollback |
-| **Auto-login de demo** (`NEXT_PUBLIC_DEV_AUTOLOGIN`) | 🟡 deuda | Bypass temporal; bakea credenciales throwaway en el bundle cuando está ON (OFF por default). Revisar/remover |
+| **El user pool de Cognito y su Lambda Pre-Token siguen aplicándose por Terraform** | ⚠️ drift real (no es un problema de docs) | `infra/terraform/main.tf:80` sigue invocando `module "cognito"` completo: user pool, `aws_lambda_function.pretoken` (`modules/cognito/lambda.tf:37`), su rol IAM y el permiso de invocación, con `lambda_version = "V2_0"` (`modules/cognito/main.tf:105`). Nada valida contra ese pool ni consume sus claims, pero **cualquier `terraform apply` lo recrea**. Retirarlo es una decisión de infra con un plan de rollback atado: los valores de Cognito se conservan comentados en `values-dev.yaml` (bloque `COGNITO, RETIRADO`) justamente como rollback. Pendiente S-02 |
+| **Auto-login de demo** (`NEXT_PUBLIC_DEV_AUTOLOGIN`) (S-03) | 🟡 deuda | Bypass temporal; bakea credenciales throwaway en el bundle cuando está ON (OFF por default). Revisar/remover |
 | **`RISK-002-CAP`** — el cap de subida acotaba **bytes comprimidos** | ✅ **resuelto y desplegado** (`09abe4a`) | Los 25 MiB se validaban sobre el stream que llegaba, pero un archivo con forma de zip (OOXML) podía expandirse **sin límite** aguas abajo, ya en el parser — el vector estaba **vivo en producción vía DOCX**. Cerrado por `archive_bounds.py`: lectura gobernada (`.open(entry)` + chunks de 64 KiB, nunca confía en `ZipInfo.file_size`) con un cap acumulado de 100 MiB (`Settings.ooxml_max_decompressed_bytes`) y un límite de 1024 miembros (`Settings.ooxml_max_members`), invocada por `DOCXParser` antes de `docx.Document(...)`. El helper es agnóstico de formato — **XLSX y PPTX lo reutilizan sin cambios** |
 | **Ingesta de `application/json`** — descopeada en su momento por un hallazgo de seguridad | ✅ **entregada y desplegada** (`53af5ae`) | El flattener por key-path construía `child_prefix = f"{prefix}.{key}"` **fuera de todo presupuesto**, y cada prefijo vivo quedaba en el stack de recursión: con claves de `L` bytes y profundidad `D`, los prefijos vivos suman `L·D(D+1)/2` contra un input de `L·D` → amplificación `(D+1)/2`. Con `json_max_depth=100` eso era **50,5x**. Medido: 24,89 MiB con **una sola hoja** → **1331 MiB** de pico (peor que los 994 MiB del ataque original con millones de hojas). Ni `json_max_leaves` ni `json_max_output_bytes` lo detectaban — eran ciegos por aritmética, no por un bug puntual. **El bound final cobra en cuatro sitios de asignación**, incluidos los bytes del prefijo al construirlos. Lección que quedó: acotar los costos **visibles** no es acotar el costo |
 | La purga de fuentes **no es borrado de cumplimiento** | 🟡 por diseño | `DELETE …/sources/{id}` borra el objeto crudo de S3 y saca los documentos de OpenSearch (irreversible), pero los chunks son *soft-delete*: **el texto sigue en Postgres** bajo `deleted_at` (ver §6.1). Si alguna vez hace falta erasure real (GDPR/DPA), es un cambio aparte |
@@ -760,7 +823,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| **Grounding-scope (Phase 4)** | ⏳ **no empezado** | Ojo con redacciones anteriores que sugerían "UI existente sin cablear": **la afordancia nunca se construyó**. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes, y `lib/citations.ts` deriva los títulos del basename de la URL sin leer `excerpt`/`page`. Construirlo es un feature de punta a punta: (a) selección en el panel de Fuentes; (b) filtro por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover |
+| **Grounding-scope (Phase 4)** | ⏳ **no empezado** | Ojo con redacciones anteriores que sugerían "UI existente sin cablear": **la afordancia nunca se construyó**. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes, y `lib/citations.ts` deriva los títulos del basename de la URL sin leer `excerpt`/`page`. Construirlo es un feature de punta a punta: (a) selección en el panel de Fuentes; (b) filtro por documento en el retrieval — el retrieval acota por colección (alcance por Área y carpeta, `consulta-multi-area-coleccion`) pero no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover — **esta parte ya existe**: el panel de Fuentes muestra el fragmento exacto (`fragmentos-en-panel-de-fuentes`). Pendiente P-08 |
 | **`RESIL-104`** — sin pre-chequeo de tamaño en el cliente | ⏳ | El form ya conoce `max_bytes` (lo usa sólo para redactar el mensaje del 413), pero no corta antes: un archivo sobre el cap **se sube completo** y recién ahí el server lo rechaza. Es mejora de UX, no defecto — el 413 se surfacea correctamente |
 | **`RESIL-107`** — cancelación de subida | 🟡 **parcialmente cerrado** | El tramo del **timeout** sí se cerró en `sources-debt-paydown` (`UPLOAD_TIMEOUT_MS = 180_000` vía el único chokepoint de `fetch`, con `AbortController`) — ✅ desplegado, ver §1.1. Lo que **sigue faltando** es la cancelación iniciada por el usuario: no hay botón de cancelar |
 | **`FIX-1`** — clasificación del timeout durante la lectura del body | ⚠️ **NO VERIFICADO** | `apps/frontend/lib/api/client.ts:295` exige que el rechazo sea un `AbortError` (helper `isAbortError`, `:133`) para clasificarlo como timeout. Si el timer dispara mientras se lee el **body de la respuesta**, algunos runtimes emiten `TypeError: terminated` con el `AbortError` en `.cause`; en esa ventana el usuario vería copy genérico en vez del copy no-comprometido de timeout. **Razonado desde el control flow, nunca reproducido** — no tratarlo como bug confirmado ni "arreglarlo" sobre inferencia. Viene del review de `sources-debt-paydown` como follow-up no bloqueante |
@@ -782,9 +845,9 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod. Siguen skipeados tras el cambio del badge ([`ChatPanel.test.tsx:634,666`](../../apps/frontend/tests/unit/ChatPanel.test.tsx)) |
+| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod. Siguen skipeados: `test_no_context_case_renders_backend_answer_and_zero_confidence_badge` y `test_null_confidence_renders_sin_dato_badge` en [`ChatPanel.test.tsx`](../../apps/frontend/tests/unit/ChatPanel.test.tsx) (T-03) |
 | **CSV se entregó con UNA sola lente de review** | ⚠️ excepción de tier registrada | Las reglas del repo escalan a 4R cualquier cambio de más de 400 líneas de producción, y CSV terminó en ~851. Corrió **sólo `review-risk`**: **fiabilidad, resiliencia y legibilidad nunca se barrieron**. Esa única lente encontró **dos CRITICAL**, ambos confirmados por ejecución directa — `charge_output` cobraba bytes UTF-8 mientras CPython retiene `str` en UCS-4 ante cualquier carácter astral (4,00x medido: un cap de 36 MiB permitía ~144 MiB residentes), y el vector DoS de `csv.Sniffer`. Que una sola lente rindiera eso es el argumento para correr las otras tres, no contra |
-| **La corrida local completa tarda ~50-72 min** | 🟡 | El suite no-integración son 1145 tests en ~11 min; el resto es integración con contenedores. Por eso la corrida completa local se difiere a CI por protocolo, y `tasks.md` de CSV dejó esa tarea explícitamente **sin marcar** en vez de darla por hecha |
+| **La corrida local completa del backend tarda 37,2 min sin cobertura y 89,1 con cobertura** (medido 2026-08-31) | 🟡 | Los dos `*_memory_ceiling.py` dominan el tiempo de unit y se corren aparte; el resto de unit son ~6,5 min y la integración usa contenedores. En local la suite se parte en tramos y se corre con `--no-cov`; CI es el gate autoritativo. Cifras vigentes en §7 |
 | Flake de vitest en Windows | ✅ **descartado** (2026-07-28) | **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (294 passed / 2 skipped en todas). vitest nunca se actualizó (4.1.8 desde el scaffold), y los 2 tests en cuarentena lo están por otro motivo. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0s vs 33.3s, con varianza intra-pool de hasta 10.4s). CI corre con el pool **default**, siempre en verde. Si reaparece: capturar el log del timeout ANTES de tocar config |
 
 ---
