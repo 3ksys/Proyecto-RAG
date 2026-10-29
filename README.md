@@ -91,7 +91,11 @@ Acceso: **http://localhost:3000** · login `analyst-local` / `analyst-local-dev`
 task demo:ingest -- ./apps/backend/sample-docs/*.pdf ./otros/*.docx
 ```
 
-Tipos soportados: `.txt .md .pdf .docx .json .xlsx .csv`. El worker procesa de a uno (embedding en
+El script `task demo:ingest` acepta solo `.txt .md .pdf .docx` (`CONTENT_TYPES` de
+`apps/backend/scripts/seed_source.py`). La plataforma, por la subida de la UI, acepta
+`.json .pdf .xls .xlt .pptx .xlsx .docx .csv .md .txt` (tope global de 25 MiB; `.json` y `.csv`
+6 MiB, `.xls`/`.xlt`/`.xlsx` 12 MiB): la lista sale del registry de parsers
+(`parser_factory.py`, `_REGISTRY`) vía `GET /collections/{id}/sources/formats`. El worker procesa de a uno (embedding en
 CPU): ~5-9 min por documento grande, segundos los chicos. Un proyecto **sin documentos** hace que
 `/query` devuelva 500 — ingestá al menos uno antes de demostrar.
 
