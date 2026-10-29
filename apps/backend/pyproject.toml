@@ -45,8 +45,22 @@ dependencies = [
     # lower+upper version-bound STYLE this file already uses for other
     # version-sensitive SDKs (anthropic>=0.40,<1.0; langgraph>=1.0,<2.0) —
     # not a stricter convention invented for this dependency alone, and not
-    # an exact pin (no `==` pin exists anywhere else in this list either).
+    # an exact pin. The ONE deliberate exception to that convention is xlrd
+    # below (ingesta-xls), pinned with `==` for a reason specific to it.
     "openpyxl>=3.1.5,<4.0.0",
+    # ingesta-xls: legacy Excel .xls (BIFF5/8). Pinned EXACTLY — the only `==`
+    # pin in this list, on purpose. xlrd's only per-sheet size bound is the
+    # pair of `assert 0 <= colx < 256` / `assert 0 <= rowx < 65536` in
+    # Sheet.put_cell_ragged (2.0.2, xlrd/sheet.py:659-660): XLSParser's
+    # optimize guard and the declared memory ceiling
+    # (test_xls_memory_ceiling.py) both assume those asserts run, and a range
+    # would let a release that rewrites them land via a bare `uv sync`. The
+    # tripwire test_xlrd_assert_bounds_the_optimize_guard_depends_on_still_exist
+    # fails if they disappear. python-calamine was rejected on measured
+    # evidence: a 22 KB file with a huge DIMENSIONS record aborts the process
+    # from Rust (uncatchable), 26 KB of input reaches more than 3 GB, and it
+    # parses a renamed .xlsx as XLSX, bypassing every XLSX bound.
+    "xlrd==2.0.2",
     # xlsx_bounds.py parses `[Content_Types].xml` (attacker-controlled bytes,
     # from an uploaded XLSX) with defusedxml.ElementTree.fromstring rather
     # than the stdlib xml.etree.ElementTree, closing the XXE/entity-expansion
@@ -88,6 +102,10 @@ dev = [
     "fakeredis",
     "pytest-httpx",
     "fpdf2",
+    # ingesta-xls: writes .xls fixtures (tests/support/xls_corpus.py) so the
+    # hostile corpus is built in the test instead of committing multi-MB
+    # binaries. Test-only — never imported from src/.
+    "xlwt",
 ]
 
 [build-system]
@@ -171,6 +189,13 @@ ignore_missing_imports = true
 # xlsx_parser.py, so the untyped surface stays contained to the adapter.
 [[tool.mypy.overrides]]
 module = ["openpyxl.*", "defusedxml.*"]
+ignore_missing_imports = true
+
+# xlrd (ingesta-xls) ships no py.typed marker either; same containment as
+# openpyxl — confined to infrastructure/parsers/ by import-linter, and every
+# value leaving xls_parser.py is a plain builtin.
+[[tool.mypy.overrides]]
+module = ["xlrd.*"]
 ignore_missing_imports = true
 
 # =============================================================================
@@ -283,6 +308,7 @@ forbidden_modules = [
     "pypdf",
     "docx",
     "openpyxl",
+    "xlrd",
     "defusedxml",
     "charset_normalizer",
     # B4.6 (ADR-025): el `BgeTokenCounter` (infrastructure/tokenizers/) usa la lib

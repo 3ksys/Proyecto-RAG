@@ -4,7 +4,8 @@
 
 Bounds worker peak memory for XLSX ingestion across the phases that allocate memory beyond
 the zip-container layer already covered by `archive_bounds.py`: shared-strings-table
-materialization and the streaming row/cell projection. Closes the same "cap on the wrong
+materialization, the streaming row/cell projection, and the shape of the XML names in every
+part that is parsed (requirement `xlsx-xml-name-shape-bound`). Closes the same "cap on the wrong
 quantity" gap the JSON ingestion memory bound closed for `json.loads`/flattening — a bound on
 raw zip bytes cannot see the Python-object cost of decoding those bytes into rows. New
 capability — no prior spec existed for this domain.
@@ -14,8 +15,9 @@ capability — no prior spec existed for this domain.
 ### Requirement: xlsx-zip-container-bound-reuse
 
 The system MUST call `archive_bounds.assert_decompression_within_bounds()` on the raw upload
-bytes BEFORE any call to `openpyxl.load_workbook(...)`, outside any `try/except`, reusing the
-existing `ooxml_max_decompressed_bytes`/`ooxml_max_members` settings unmodified (or
+bytes BEFORE the workbook is opened (`xlsx_parser._load_workbook`, the guarded equivalent of
+`openpyxl.load_workbook(...)` — see `xlsx-xml-name-shape-bound`), outside any `try/except`,
+reusing the existing `ooxml_max_decompressed_bytes`/`ooxml_max_members` settings unmodified (or
 XLSX-specific equivalents if design's measurement shows DOCX's values unsafe for XLSX) —
 mirroring `docx_parser.py`'s call site exactly. This requirement introduces no code change to
 `archive_bounds.py` itself.
@@ -25,14 +27,16 @@ mirroring `docx_parser.py`'s call site exactly. This requirement introduces no c
 - GIVEN an XLSX upload whose compressed member bytes or member count exceeds the
   zip-container bound
 - WHEN `XLSXParser.parse()` is called
-- THEN the bound raises before `load_workbook` is ever invoked, verified via a
-  `load_workbook` spy that fails the test if called
+- THEN the bound raises before `_load_workbook` is ever invoked, verified via a
+  `_load_workbook` spy that fails the test if called
+- _Verificación pytest:_ `test_zip_cap_over_cap_never_calls_load_workbook`
 
 #### Scenario: a workbook within the zip bound proceeds to shared-strings and row processing
 
 - GIVEN an XLSX upload within the zip-container bound
 - WHEN `XLSXParser.parse()` is called
-- THEN `load_workbook` is invoked and parsing proceeds past the zip-layer check
+- THEN `_load_workbook` is invoked and parsing proceeds past the zip-layer check
+- _Verificación pytest:_ `test_zip_cap_within_bound_calls_load_workbook`
 
 ### Requirement: xlsx-shared-strings-charge-before-allocation
 
@@ -161,6 +165,143 @@ respective accepted cap — not only at sizes convenient to test.
 - THEN the measured peak memory for every shape stays under the declared ceiling, checked
   per-shape
 
+### Requirement: xlsx-xml-name-shape-bound
+
+Toda parte XML que se parsee al ingerir un XLSX —el `[Content_Types].xml` que lee `xlsx_bounds`, y
+cada miembro que openpyxl lea, por `ZipFile.read()` o por `ZipFile.open()`, cualquiera sea su nombre—
+MUST pasar, sobre sus bytes y ANTES de que el parser reciba el fragmento que los trae, por el guard
+de forma compartido con PPTX, y superar cualquiera de sus topes MUST fallar cerrado con `ParseError`
+cuyo mensaje nombra la parte y su setting:
+
+- **Regla del byte NUL.** Una parte con un byte 0x00 en cualquier posición MUST rechazarse
+  (`contains a NUL byte (UTF-16 or binary content); only UTF-8 parts are supported`). NUL no es un
+  carácter de XML 1.0, así que una parte UTF-8 válida nunca lo contiene, y todo `<` en UTF-16 sí;
+  expat detecta UTF-16 aunque no haya BOM.
+- `xlsx_max_tag_bytes` (64 KiB): bytes de UNA etiqueta, medidos sobre los bytes crudos; comentarios,
+  CDATA e instrucciones de procesamiento MUST NOT contarse.
+- `xlsx_max_xml_name_chars` (256): caracteres de una URI de namespace, verificados al DECLARARLA
+  (antes de expandir ningún nombre que la use), y de cada nombre de elemento o atributo en su forma
+  expandida `{uri}local`.
+- `xlsx_max_part_distinct_names` (4096): cadenas distintas retenidas por parte —nombres de elementos
+  y atributos, prefijos y URIs de namespace—.
+
+Los valores son los de PPTX. Medidos en 41 libros reales (2026-10-27): como máximo URI de 75
+caracteres, nombre expandido de 99, 142 nombres distintos por parte y etiqueta de 719 bytes; los 41
+proyectan, byte a byte, lo mismo que antes del cambio.
+
+El guard MUST prohibir un DTD (`DTDForbidden` de defusedxml) y reportar XML mal formado como el
+`ParseError` de `xml.etree.ElementTree`, de modo que ambos terminan en el `Invalid or corrupt ...`
+existente. Un miembro cuyos primeros bytes no pueden iniciar un documento XML para expat ni para lxml
+(PNG, JPEG, EMF, OLE, nombres de impresora en UTF-16) MUST leerse sin el guard: cualquiera de los dos
+parsers lo rechaza en el primer carácter. El parser MUST NOT llamar a `openpyxl.load_workbook`, que
+abre su propio zip sin guard.
+
+#### Scenario: los namespaces reales de Excel en cada parte siguen parseando
+
+- GIVEN un libro cuyas cadenas compartidas, hoja, estilos y libro llevan los namespaces raíz que
+  escribe Excel 2016+ (`mc:Ignorable`, `x14ac`, `xr`, `xr2`, `xr3`, `xr:uid`) y un `extLst` con URIs
+  de extensión GUID
+- WHEN se parsea con los settings por defecto
+- THEN la proyección es exactamente `Sheet1 | Producto: 120.`
+- _Verificación pytest:_ `test_xlsx_real_excel_namespaces_in_every_part_still_parse`
+
+#### Scenario: una URI de namespace larga detrás de muchos nombres distintos se rechaza al declararse
+
+- GIVEN una URI de 16 KiB con 400 nombres distintos, en las cadenas compartidas, la hoja, los
+  estilos, el libro o el manifiesto
+- WHEN se parsea
+- THEN se lanza `ParseError` que nombra esa parte y `xlsx_max_xml_name_chars` (URI de namespace)
+- _Verificación pytest:_ `test_xlsx_long_namespace_uri_with_distinct_names_is_rejected_by_the_name_cap`
+
+#### Scenario: un nombre largo repetido se rechaza rápido, por el tope y no por tiempo
+
+- GIVEN un nombre en una URI de 16 KiB repetido 20000 veces, en cada una de esas partes
+- WHEN se parsea
+- THEN se lanza `ParseError` que nombra `xlsx_max_xml_name_chars` en menos de 5 segundos
+- _Verificación pytest:_ `test_xlsx_same_long_name_repeated_is_rejected_fast_by_the_name_cap`
+
+#### Scenario: una inundación de atributos en un elemento se rechaza por el tope de etiqueta
+
+- GIVEN un elemento con 20000 atributos distintos (una etiqueta de ~190 KB), en cada una de esas partes
+- WHEN se parsea
+- THEN se lanza `ParseError` que nombra esa parte y `xlsx_max_tag_bytes`, antes de que expat o lxml
+  construyan la etiqueta
+- _Verificación pytest:_ `test_xlsx_attribute_flood_on_one_element_is_rejected_by_the_tag_cap`
+
+#### Scenario: una inundación de nombres distintos se rechaza
+
+- GIVEN 5000 nombres de atributo distintos en un namespace corto, en una etiqueta bajo el tope, en
+  cada una de esas partes
+- WHEN se parsea
+- THEN se lanza `ParseError` que nombra `xlsx_max_part_distinct_names`
+- _Verificación pytest:_ `test_xlsx_distinct_name_flood_is_rejected_by_the_distinct_names_cap`
+
+#### Scenario: una parte UTF-16 sin BOM que esconde una inundación se rechaza por la regla NUL
+
+- GIVEN una parte en UTF-16 (LE o BE) sin BOM ni declaración, que empieza con un salto de línea y cuya
+  etiqueta `z="∀>"` desalinearía un lector de bytes UTF-8 delante de 20000 atributos, en cada una de
+  esas partes
+- WHEN se parsea
+- THEN se lanza `ParseError` por el byte NUL que nombra esa parte
+- _Verificación pytest:_ `test_xlsx_bomless_utf16_part_hiding_a_tag_flood_is_rejected_by_the_nul_rule`
+
+#### Scenario: el guard elige por contenido, no por nombre de miembro
+
+- GIVEN una hoja guardada como `xl/worksheets/sheet1.bin`, a la que apunta la relación del libro
+- WHEN se parsea sin ataque, y con una URI de 16 KiB
+- THEN sin ataque la proyección es exacta (openpyxl sí la lee), y con la URI se lanza `ParseError`
+  que nombra `xl/worksheets/sheet1.bin`
+- _Verificación pytest:_ `test_xlsx_worksheet_under_a_non_xml_member_name_is_read_and_still_guarded`
+
+#### Scenario: el parser nunca usa el load_workbook sin guard
+
+- GIVEN `openpyxl.load_workbook` reemplazado por un espía que falla si se lo llama
+- WHEN se parsea un libro válido
+- THEN la proyección es exacta y el espía no fue llamado
+- _Verificación pytest:_ `test_xlsx_parser_never_calls_the_unguarded_openpyxl_load_workbook`
+
+#### Scenario: solo se exime del guard lo que ningún parser puede leer como XML
+
+- GIVEN cada uno de los 65536 comienzos de dos bytes que el guard deja pasar sin inspeccionar
+- WHEN cada uno, seguido de un documento en UTF-8, UTF-16 LE, UTF-16 BE y UCS-4, se parsea con expat y
+  con el `XMLParser(resolve_entities=False)` de lxml que usa openpyxl
+- THEN ambos parsers rechazan todos
+- _Verificación pytest:_ `test_every_two_byte_start_the_guard_lets_through_is_rejected_by_expat_and_lxml`
+
+#### Scenario: el archivo zip con guard inspecciona read() y open() y no altera los bytes
+
+- GIVEN un paquete con miembros XML y un PNG con bytes NUL
+- WHEN se leen por `GuardedZipFile.read()` y por `open().read(n)`
+- THEN un miembro XML hostil se rechaza por las dos vías, aunque no termine en `.xml`, y los miembros
+  válidos y el PNG vuelven byte a byte idénticos
+- _Verificación pytest:_ `test_guarded_zip_inspects_xml_members_on_read_and_on_streamed_open`
+- _Verificación pytest:_ `test_guarded_zip_returns_xml_and_binary_members_byte_identical`
+
+#### Scenario: los topes del guard son exactos y se aplican en el primer punto que puede verlos
+
+- GIVEN el guard alimentado directamente
+- WHEN la URI larga llega en el primer fragmento, el nombre expandido mide exactamente el tope o uno
+  más, la parte retiene exactamente el tope de cadenas distintas o una más, un solo fragmento de
+  1 MiB trae miles de nombres nuevos, y una etiqueta de exactamente el tope (o uno más) queda entre
+  etiquetas cortas que el scanner saltea sin medirlas una por una
+- THEN el fragmento de la declaración falla antes de los nombres; el nombre en el tope pasa y el de uno
+  más falla; las cadenas en el tope pasan y una más falla; el fragmento grande falla sin que la tabla
+  de nombres supere el tope en más de una porción de 16 KiB; y la etiqueta en el tope pasa y la de uno
+  más falla con cualquier partición en fragmentos
+- _Verificación pytest:_ `test_guard_rejects_a_long_namespace_uri_in_the_chunk_that_declares_it`
+- _Verificación pytest:_ `test_guard_name_length_cap_is_exact_on_the_expanded_clark_name`
+- _Verificación pytest:_ `test_guard_distinct_names_cap_counts_names_prefixes_and_uris_exactly`
+- _Verificación pytest:_ `test_guard_bounds_the_names_one_large_chunk_can_add_before_the_check`
+- _Verificación pytest:_ `test_scanner_fast_path_is_exact_for_a_tag_among_short_tags`
+
+#### Scenario: DTD y XML mal formado conservan el contrato de excepciones
+
+- GIVEN una parte con DTD, y una mal formada
+- WHEN pasan por el guard
+- THEN la primera lanza `DTDForbidden` y la segunda el `ParseError` de `xml.etree.ElementTree`
+- _Verificación pytest:_ `test_guard_rejects_a_dtd_with_defusedxml_exception`
+- _Verificación pytest:_ `test_guard_reports_malformed_xml_as_an_elementtree_parse_error`
+
 ---
 
 ## Archived — provenance and post-merge status
@@ -169,6 +310,18 @@ respective accepted cap — not only at sizes convenient to test.
 (the delta IS the full spec — no prior main spec existed for this capability, so it was copied
 here directly with no merge resolution, per archive convention). Change also touched
 `text-parsers` (see `xlsx-parser` requirement there).
+
+**Modified by `xlsx-forma-nombres`** (Medio lane, archived 2026-10-28; backlog item S-07). Added
+`xlsx-xml-name-shape-bound` (the XML name-shape guard shared with PPTX, applied to the bytes of
+every parsed part, plus the NUL-byte rule) and replaced `xlsx-zip-container-bound-reuse` (the zip
+bound now runs before `xlsx_parser._load_workbook`, the guarded equivalent of
+`openpyxl.load_workbook`, and its spies target `_load_workbook`). The `## Purpose` now lists the
+name-shape bound. Source delta:
+`openspec/changes/archive/2026-10-28-xlsx-forma-nombres/specs/xlsx-ingestion-memory-bound/spec.md`.
+Review: one `risk` lens; RISK-001 (CRITICAL, quadratic guard cost on one large comment or PI) fixed
+in `cb99f1d7` and verified by the scoped fix-delta validator; RISK-002 and RISK-003 are info,
+tracked as S-09 and S-08. Mirror `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/reviews/ledger.md`;
+no native receipt.
 
 **Review evidence**: full 4R bounded review (`openspec/changes/ingest-xlsx-source-type/reviews/ledger.md`).
 3 BLOCKER + 4 CRITICAL findings, all fixed and covered by regression tests (shared-strings

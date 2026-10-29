@@ -24,5 +24,8 @@ TABULAR_CONTENT_TYPES: frozenset[str] = frozenset(
         # the aggregation guard declines aggregate-style queries over CSV
         # sources, consistent with JSON and XLSX.
         "text/csv",
+        # XLS: legacy Excel projected row by row in the XLSX C1 format, byte for
+        # byte (ingesta-xls), so it is tabular for the same reason as XLSX.
+        "application/vnd.ms-excel",
     }
 )

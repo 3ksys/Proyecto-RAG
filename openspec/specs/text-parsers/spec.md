@@ -37,6 +37,15 @@
 > **Modificado por `predicado-letras-un-caracter`** (carril Chico, 2026-10-08; MODIFIED aplicado al canónico durante el apply porque el test renombrado dejaba una cita colgada). **Modifico 1**: `pdf-parser` (reemplazo del bloque entero: el predicado pasa a ser la unión de la regla alfabética anterior, entera, y una regla nueva de tokens de **un carácter** —letra, dígito o puntuación— con piso de más de 5 tokens de una letra; cierra `SCOPED-001` de `extraccion-pdf-letras-separadas`). 0 ADDED, 0 REMOVED, 0 RENAMED.
 > Delta de origen: `openspec/changes/archive/2026-10-08-predicado-letras-un-caracter/specs/text-parsers/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-08-predicado-letras-un-caracter/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/predicado-letras-un-caracter/archive-report` (Engram).
+>
+> **Modificado por `ingesta-pptx`** (carril Medio, archivado el 2026-10-27). **Agregó 3**: `pptx-parser`, `pptx-projection-bounds`, `pptx-format-registration` (extractor PPTX escrito a mano con `zipfile` + `defusedxml`, sin dependencias nuevas; acotamiento en tres capas, incluida la forma de los nombres XML de RISK-001 y la regla del byte NUL de SCOPED-001; solo se registra el MIME de `.pptx`). 0 MODIFIED, 0 REMOVED, 0 RENAMED. Se transcriben verbatim al final de `## Requirements`.
+> Delta de origen: `openspec/changes/archive/2026-10-27-ingesta-pptx/specs/text-parsers/spec.md`. Evidencia, review (espejo `openspec/changes/archive/2026-10-27-ingesta-pptx/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/ingesta-pptx/archive-report` (Engram).
+>
+> **Modified by `xlsx-forma-nombres`** (Medio lane, archived 2026-10-28). **Modified 1**: `xlsx-parser` (whole block replaced; only the first paragraph changes: the workbook is opened through the same three steps as `openpyxl.load_workbook` over a guarded zip archive, and the parser MUST NOT call `openpyxl.load_workbook` itself; the reconciliation note and every scenario are carried over unchanged).
+> Source delta: `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/specs/text-parsers/spec.md`. Review mirror `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/reviews/ledger.md` (no native receipt).
+>
+> **Modified by `ingesta-xls`** (Medio lane, archived 2026-10-28). **Added 2**: `xls-parser`, `xls-format-registration` (legacy Excel `.xls` read with `xlrd==2.0.2` and projected in the XLSX C1 format byte for byte; OLE2 magic-byte gate; `application/vnd.ms-excel` registered with `.xls`/`.xlt`, its own 12 MiB cap and the tabular classification). 0 MODIFIED, 0 REMOVED, 0 RENAMED. Appended at the end of `## Requirements` with two archive-time corrections to `xls-parser`, both checked against `xls_parser.py` at `abe852c6`: the step list is renumbered to the code's order (optimize guard → magic gate → record budget, hardened open and sheet-count cap → projection), where the delta left the open as an unnumbered line inside step 2; and the SST note now says that a unique count of 2^31 − 1 raises `AssertionError` (2^31 raises `IndexError`, measured at archive).
+> Source delta: `openspec/changes/archive/2026-10-28-ingesta-xls/specs/text-parsers/spec.md`. Companion capability `openspec/specs/xls-ingestion-memory-bound/spec.md` (new). Review mirror `openspec/changes/archive/2026-10-28-ingesta-xls/reviews/ledger.md` (no native receipt).
 
 ---
 
@@ -379,8 +388,12 @@ Before constructing `docx.Document(...)`, `DOCXParser` MUST pass the raw bytes t
 ### Requirement: xlsx-parser
 
 `XLSXParser` MUST parse `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
-via `openpyxl.load_workbook(raw, read_only=True, data_only=...)`, streaming every worksheet
-with `iter_rows(values_only=True)`. Text projection MUST follow the frozen C1 convention: one
+with openpyxl in read-only mode (`read_only=True`, `data_only=...`), through the same three steps
+as `openpyxl.load_workbook` (`ExcelReader(...)`, `.read()`, `.wb`) but with the reader's archive
+replaced, before `read()`, by one whose every member read passes the XML name-shape guard
+(capability `xlsx-ingestion-memory-bound`, requirement `xlsx-xml-name-shape-bound`); it MUST NOT
+call `openpyxl.load_workbook` itself. Every worksheet is streamed with
+`iter_rows(values_only=True)`. Text projection MUST follow the frozen C1 convention: one
 line per row, the header row's column labels repeated on every data line, each line
 terminated with a real sentence-ending character — e.g.
 `Sheet1 | Producto: Widget A | Precio: 120 | Stock: 45.`. `isinstance(value, bool)` MUST be
@@ -702,6 +715,823 @@ MUST NOT be rejected.
 - GIVEN the current parser registry without an `application/json` entry and the tripwire test asserting its absence
 - WHEN the registry entry for `application/json` is added
 - THEN `test_application_json_is_not_registered` is removed in that same commit, and `list_supported_types()` now includes `application/json`
+
+### Requirement: pptx-parser
+
+`PPTXParser` MUST parsear `application/vnd.openxmlformats-officedocument.presentationml.presentation`
+sin ninguna biblioteca de PowerPoint: solo `zipfile` y `defusedxml`, y TODA lectura de XML del
+paquete MUST pasar por `defusedxml` con DTD prohibido.
+
+El orden de las diapositivas MUST salir de `p:sldIdLst` de `ppt/presentation.xml`, resolviendo cada
+`r:id` contra `ppt/_rels/presentation.xml.rels` (rutas relativas resueltas contra el directorio de la
+parte de origen, rutas absolutas contra la raíz del paquete). El nombre de archivo de una parte MUST
+NOT usarse para ordenar. El número de diapositiva es la posición 1-based en `sldIdLst`. Las notas del
+orador MUST leerse desde las relaciones de cada diapositiva, tipo `.../notesSlide`.
+
+Una relación con `TargetMode="External"` MUST NOT seguirse nunca: si es la de una diapositiva, el
+parseo falla con `ParseError`; si es de notas o un hipervínculo, se ignora. Un destino que resuelve
+fuera de la raíz del paquete MUST fallar con `ParseError`. El parser MUST NOT abrir medios, objetos
+OLE incrustados (`ppt/embeddings/`), `vbaProject.bin` ni partes de gráficos.
+
+Las diapositivas ocultas (`show="0"`) MUST incluirse: su contenido sigue siendo conocimiento del
+cliente aunque no se proyecte en la presentación.
+
+Proyección, en orden de documento de `p:spTree`, recorriendo `p:grpSp` (y el primer `mc:Choice` de
+un `mc:AlternateContent`):
+
+- Una línea por diapositiva con texto: `Diapositiva {n} | Título: {título} | {texto} | {texto}.` El
+  título es el primer placeholder `title` o `ctrTitle` con texto y va primero; cada párrafo no vacío
+  de los demás cuadros de texto es un segmento. Los placeholders `sldNum`, `dt`, `ftr` y `hdr` de la
+  diapositiva se omiten.
+- Una línea por fila no vacía de cada `a:tbl`: `Diapositiva {n} | Tabla: {c1} | {c2} | {c3}.`
+- Una línea de notas: `Diapositiva {n} | Notas: {párrafo} | {párrafo}.`, tomada SOLO del
+  placeholder `body` de la parte de notas (nunca de la imagen de la diapositiva, el número, la fecha,
+  el encabezado ni el pie).
+- Cada línea MUST terminar en un carácter de fin de oración: se agrega `.` salvo que ya termine en
+  `.`, `!` o `?`.
+
+Una presentación sin texto extraíble MUST devolver `""` — el mismo contrato que DOCX y XLSX — para que
+el worker la lleve al camino existente `no_text_extracted`. Bytes que no son un PPTX válido (zip
+corrupto, parte faltante, XML mal formado, DTD o entidad) MUST producir `ParseError`, que es la única
+excepción que `parse()` puede lanzar.
+
+#### Scenario: título y cuerpo se proyectan en una línea autodescriptiva por diapositiva
+
+- GIVEN una presentación de dos diapositivas con título y cuadros de texto
+- WHEN `PPTXParser.parse()` corre
+- THEN cada diapositiva produce `Diapositiva {n} | Título: ... | ... .`
+- _Verificación pytest:_ `test_pptx_title_and_body_render_as_one_self_describing_line_per_slide`
+
+#### Scenario: el placeholder ctrTitle cuenta como título
+
+- GIVEN una portada cuyo título es un placeholder `ctrTitle`
+- WHEN se parsea
+- THEN la línea lo rotula `Título:`
+- _Verificación pytest:_ `test_pptx_ctrtitle_placeholder_counts_as_title`
+
+#### Scenario: una línea que ya termina en signo de fin de oración no recibe otro punto
+
+- GIVEN un cuadro de texto que termina en `?`
+- WHEN se parsea
+- THEN la línea termina en `?`, sin `.` agregado
+- _Verificación pytest:_ `test_pptx_line_already_ending_in_sentence_punctuation_gets_no_extra_period`
+
+#### Scenario: el orden sale de sldIdLst y no de los nombres de archivo
+
+- GIVEN tres diapositivas guardadas como `slide1..3.xml` cuyo `sldIdLst` las lista en orden 3, 1, 2
+- WHEN se parsea
+- THEN las líneas salen en el orden de `sldIdLst`, numeradas por su posición en él
+- _Verificación pytest:_ `test_pptx_slides_follow_sldidlst_order_not_file_names`
+
+#### Scenario: un nombre de archivo engañoso no altera el orden
+
+- GIVEN la parte llamada `slide1.xml` es la SEGUNDA en `sldIdLst`
+- WHEN se parsea
+- THEN su contenido sale como `Diapositiva 2`
+- _Verificación pytest:_ `test_pptx_slide_order_ignores_misleading_part_file_names`
+
+#### Scenario: las formas agrupadas se extraen en orden de documento
+
+- GIVEN una diapositiva con un grupo que anida otro grupo entre dos cuadros de texto
+- WHEN se parsea
+- THEN el texto de los grupos aparece entre los dos cuadros, en orden de documento
+- _Verificación pytest:_ `test_pptx_grouped_shapes_are_extracted_in_document_order`
+
+#### Scenario: una tabla produce una línea por fila con las celdas separadas
+
+- GIVEN una tabla de tres filas, la última vacía
+- WHEN se parsea
+- THEN salen dos líneas `Diapositiva {n} | Tabla: c1 | c2 | c3.` y la fila vacía no produce línea
+- _Verificación pytest:_ `test_pptx_table_renders_one_line_per_row_with_cells_joined`
+
+#### Scenario: las notas salen solo del placeholder body
+
+- GIVEN una parte de notas con imagen de diapositiva, cuerpo de dos párrafos y número de diapositiva
+- WHEN se parsea
+- THEN la línea `Notas:` lleva los dos párrafos y nunca el número
+- _Verificación pytest:_ `test_pptx_speaker_notes_render_from_body_placeholder_only`
+
+#### Scenario: una diapositiva oculta se incluye
+
+- GIVEN una diapositiva con `show="0"`
+- WHEN se parsea
+- THEN su contenido aparece con su número de posición
+- _Verificación pytest:_ `test_pptx_hidden_slide_is_included`
+
+#### Scenario: los placeholders de número, fecha y pie se omiten
+
+- GIVEN una diapositiva con placeholders `sldNum`, `dt` y `ftr` con texto, y un `body`
+- WHEN se parsea
+- THEN solo el título y el `body` llegan a la salida
+- _Verificación pytest:_ `test_pptx_slide_number_date_and_footer_placeholders_are_skipped`
+
+#### Scenario: imágenes e hipervínculos externos se ignoran sin error
+
+- GIVEN una diapositiva con una imagen y una relación de hipervínculo externa
+- WHEN se parsea
+- THEN el parseo termina bien y la salida solo tiene el título
+- _Verificación pytest:_ `test_pptx_pictures_and_external_hyperlinks_are_ignored_without_error`
+
+#### Scenario: una presentación sin texto devuelve cadena vacía
+
+- GIVEN una presentación cuyas diapositivas solo tienen una imagen y un cuadro vacío
+- WHEN se parsea
+- THEN el resultado es `""` y el worker la lleva a `no_text_extracted`
+- _Verificación pytest:_ `test_pptx_empty_deck_returns_empty_string_for_no_text_extracted`
+
+#### Scenario: bytes corruptos lanzan ParseError
+
+- GIVEN bytes que no son un zip
+- WHEN se parsean
+- THEN se lanza `ParseError`
+- _Verificación pytest:_ `test_pptx_corrupt_bytes_raise_parse_error`
+
+#### Scenario: un zip sin ppt/presentation.xml lanza ParseError
+
+- GIVEN un zip válido que no es una presentación
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `ppt/presentation.xml`
+- _Verificación pytest:_ `test_pptx_zip_without_presentation_part_raises_parse_error`
+
+#### Scenario: XML mal formado en una diapositiva lanza ParseError
+
+- GIVEN una diapositiva con XML sin cerrar
+- WHEN se parsea
+- THEN se lanza `ParseError` ("Invalid or corrupt PPTX")
+- _Verificación pytest:_ `test_pptx_malformed_slide_xml_raises_parse_error`
+
+#### Scenario: la puntuación terminal permite cortar chunks en el borde de una línea
+
+- GIVEN una presentación de 60 diapositivas
+- WHEN su texto pasa por `ChunkingService`
+- THEN todo chunk salvo el último termina en `.`
+- _Verificación pytest:_ `test_pptx_c1_terminal_punctuation_lets_chunking_service_snap_boundaries_to_line_edges`
+
+#### Scenario: las relaciones externas nunca se siguen
+
+- GIVEN una diapositiva con dos relaciones de notas externas, una a un archivo real del disco y otra
+  cuyo destino coincide con una parte señuelo dentro del paquete
+- WHEN se parsea
+- THEN no se abre ningún archivo del disco y el texto del señuelo no aparece en la salida
+- _Verificación pytest:_ `test_pptx_external_relationships_are_never_followed`
+
+#### Scenario: un destino fuera del paquete lanza ParseError
+
+- GIVEN una relación de diapositiva con destino `../../../etc/passwd`
+- WHEN se parsea
+- THEN se lanza `ParseError` ("outside the package")
+- _Verificación pytest:_ `test_pptx_relationship_target_escaping_the_package_raises_parse_error`
+
+#### Scenario: una diapositiva con relación externa lanza ParseError
+
+- GIVEN `sldIdLst` apunta a una relación con `TargetMode="External"`
+- WHEN se parsea
+- THEN se lanza `ParseError` y la URL no se sigue
+- _Verificación pytest:_ `test_pptx_external_slide_relationship_raises_parse_error`
+
+#### Scenario: un DTD con entidad en una diapositiva lo rechaza defusedxml
+
+- GIVEN una diapositiva con un DTD interno y una referencia a entidad dentro de un texto (un parser
+  de la biblioteca estándar la expandiría en silencio)
+- WHEN se parsea
+- THEN se lanza `ParseError` cuya causa es una excepción de `defusedxml`
+- _Verificación pytest:_ `test_pptx_dtd_entity_in_slide_is_rejected_by_defusedxml`
+
+#### Scenario: billion laughs en una diapositiva se rechaza
+
+- GIVEN una diapositiva con entidades anidadas en expansión exponencial
+- WHEN se parsea
+- THEN se lanza `ParseError` cuya causa es una excepción de `defusedxml`
+- _Verificación pytest:_ `test_pptx_billion_laughs_in_slide_is_rejected`
+
+#### Scenario: XXE en una diapositiva se rechaza
+
+- GIVEN una diapositiva con una entidad externa `SYSTEM "file:///etc/passwd"`
+- WHEN se parsea
+- THEN se lanza `ParseError` cuya causa es una excepción de `defusedxml`
+- _Verificación pytest:_ `test_pptx_xxe_in_slide_is_rejected`
+
+### Requirement: pptx-projection-bounds
+
+El parseo de un PPTX MUST estar acotado en tres capas, y superar cualquier tope MUST fallar cerrado
+con `ParseError` cuyo mensaje nombra su propio setting — nunca truncar en silencio:
+
+1. **Contenedor.** `archive_bounds.assert_decompression_within_bounds` con el setting compartido
+   `ooxml_max_decompressed_bytes` y el tope de miembros PROPIO `pptx_max_members` (8192), ANTES de
+   abrir cualquier parte y fuera del `try` (como en `docx_parser.py`), para que su diagnóstico llegue
+   textual y nombre `pptx_max_members`. El tope compartido `ooxml_max_members` (1024) MUST NOT
+   aplicarse a PPTX —una presentación real tiene unos 4 miembros por diapositiva, así que rechazaría
+   una presentación legítima mucho antes de `pptx_max_slides`— y MUST NOT cambiar para DOCX ni XLSX.
+2. **Parte XML.** Cada parte (presentación, rels, diapositivas, notas) se lee con un lector gobernado:
+   `pptx_max_part_bytes` (bytes descomprimidos por parte), `pptx_max_part_elements` (elementos
+   parseados por parte) y `pptx_max_part_attributes` (atributos por parte, declaraciones de namespace
+   incluidas) —que son lo que acota el DOM de esa parte, no sus bytes— y `pptx_max_xml_bytes` (bytes
+   de XML parseados en total, relecturas incluidas). El parser MUST retener como máximo un DOM de parte
+   a la vez.
+   El lector MUST acotar además la **forma de los nombres XML**, porque el costo de una parte no es
+   proporcional a sus bytes: el parser conserva cada nombre expandido distinto `{uri}local` durante
+   toda la parte y expat copia la URI del namespace en cada nombre que expande. Tres topes, cada uno
+   aplicado en el primer punto que puede verlo:
+   - `pptx_max_tag_bytes` (64 KiB): bytes de UNA etiqueta, medidos sobre los bytes crudos ANTES de que
+     el parser los reciba —expat construye todos los atributos de una etiqueta antes de que corra
+     cualquier callback—. Comentarios, secciones CDATA e instrucciones de procesamiento no son sintaxis
+     de etiqueta y MUST NOT contarse. La medición lee UTF-8; como expat detecta UTF-16 sin importar lo
+     que se le indique —por un BOM o por un byte 0x00 en cualquiera de los dos primeros bytes, con BOM
+     o sin él—, una parte que contenga un byte NUL (0x00) en cualquier posición MUST rechazarse con
+     `ParseError` antes de que el parser reciba el fragmento que lo trae. NUL no es un carácter de
+     XML 1.0, así que una parte UTF-8 válida nunca lo contiene, y todo `<` en UTF-16 sí (PowerPoint
+     nunca escribe UTF-16).
+   - `pptx_max_xml_name_chars` (256): caracteres de una URI de namespace, verificados al DECLARARLA
+     (antes de expandir ningún nombre que la use), y de cada nombre expandido.
+   - `pptx_max_part_distinct_names` (4096): nombres distintos por parte —de elementos y atributos,
+     prefijos y URIs de namespace—.
+   Los valores salen de medir cuatro presentaciones reales (2026-10-27): como máximo URI de 73
+   caracteres, nombre expandido de 93, 121 nombres distintos, etiqueta de 1010 bytes y 6171 atributos
+   por parte.
+3. **Proyección.** `pptx_max_slides` (entradas de `sldIdLst`, no partes distintas),
+   `pptx_max_shapes` (formas visitadas, acumulado en diapositivas y notas, incluidas las de grupos),
+   `pptx_max_group_depth` (anidamiento de grupos) y `pptx_max_output_bytes` (bytes UTF-8 proyectados).
+
+#### Scenario: el bound de descompresión OOXML se reutiliza con un tope de miembros propio
+
+- GIVEN `OOXML_MAX_DECOMPRESSED_BYTES`, `OOXML_MAX_MEMBERS` y `PPTX_MAX_MEMBERS` configurados con
+  valores distinguibles
+- WHEN se parsea un PPTX
+- THEN `assert_decompression_within_bounds` se llama una vez con el tope de bytes compartido, el tope
+  de miembros de `PPTX_MAX_MEMBERS` (nunca el de `OOXML_MAX_MEMBERS`) y la etiqueta
+  `pptx_max_members`
+- _Verificación pytest:_ `test_pptx_reuses_the_ooxml_decompression_bound_with_its_own_member_cap`
+
+#### Scenario: una presentación legítima con más miembros que el tope compartido se acepta
+
+- GIVEN 350 diapositivas reales con notas (1054 miembros, más que `ooxml_max_members`) y los settings
+  por defecto
+- WHEN se parsea
+- THEN se acepta y proyecta las 350 diapositivas con sus notas
+- _Verificación pytest:_ `test_pptx_deck_with_more_members_than_the_shared_ooxml_cap_is_accepted`
+
+#### Scenario: más miembros que pptx_max_members se rechazan nombrando el setting
+
+- GIVEN un PPTX de 8193 miembros y los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_members`
+- _Verificación pytest:_ `test_pptx_members_beyond_pptx_max_members_are_rejected_naming_the_setting`
+
+#### Scenario: una bomba zip la rechaza el bound de descompresión
+
+- GIVEN un PPTX de menos de 50 KB con un medio que descomprime por encima del tope
+- WHEN se parsea
+- THEN se lanza `ParseError` del bound de descompresión
+- _Verificación pytest:_ `test_pptx_zip_bomb_is_rejected_by_the_decompression_bound`
+
+#### Scenario: demasiados miembros se rechazan
+
+- GIVEN un PPTX de 60 miembros y `pptx_max_members = 50`
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_members`
+- _Verificación pytest:_ `test_pptx_too_many_members_is_rejected`
+
+#### Scenario: el anidamiento de grupos por encima del tope se rechaza
+
+- GIVEN `pptx_max_group_depth = 5`, una diapositiva con 5 grupos anidados y otra con 6
+- WHEN se parsean
+- THEN la de 5 se acepta y la de 6 lanza `ParseError` nombrando `pptx_max_group_depth`
+- _Verificación pytest:_ `test_pptx_group_nesting_beyond_depth_cap_is_rejected`
+
+#### Scenario: el tope de profundidad por defecto frena un ataque de anidamiento
+
+- GIVEN 500 grupos anidados y los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_group_depth`
+- _Verificación pytest:_ `test_pptx_default_group_depth_cap_rejects_a_deep_nesting_attack`
+
+#### Scenario: el presupuesto de formas cuenta las formas dentro de grupos
+
+- GIVEN una diapositiva con 6 formas, 2 de ellas dentro de un grupo
+- WHEN se parsea con `pptx_max_shapes = 6` y luego con 5
+- THEN la primera pasada se acepta y la segunda lanza `ParseError` nombrando `pptx_max_shapes`
+- _Verificación pytest:_ `test_pptx_shape_budget_counts_shapes_inside_groups`
+
+#### Scenario: el presupuesto de formas es acumulado entre diapositivas
+
+- GIVEN tres diapositivas de 40 formas y `pptx_max_shapes = 100`
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_shapes`
+- _Verificación pytest:_ `test_pptx_shape_budget_is_cumulative_across_slides`
+
+#### Scenario: el tope de diapositivas cuenta entradas de sldIdLst
+
+- GIVEN una sola parte de diapositiva listada 30 veces en `sldIdLst` y `pptx_max_slides = 29`
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_slides`
+- _Verificación pytest:_ `test_pptx_slide_budget_counts_sldid_entries_not_distinct_parts`
+
+#### Scenario: el tope de salida falla cerrado y nunca trunca
+
+- GIVEN `pptx_max_output_bytes` 20 bytes menor que la salida completa
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_output_bytes`, sin salida parcial
+- _Verificación pytest:_ `test_pptx_output_budget_fails_closed_never_truncates`
+
+#### Scenario: una parte XML por encima del tope de bytes se rechaza
+
+- GIVEN una diapositiva de ~200 KB y `pptx_max_part_bytes = 100000`
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_part_bytes`
+- _Verificación pytest:_ `test_pptx_part_bytes_cap_rejects_an_oversized_xml_part`
+
+#### Scenario: una inundación de elementos en una parte se rechaza
+
+- GIVEN una diapositiva con 5000 párrafos vacíos y `pptx_max_part_elements = 1000`
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_part_elements`
+- _Verificación pytest:_ `test_pptx_part_elements_cap_rejects_an_element_flood`
+
+#### Scenario: el tope acumulado de XML acota las relecturas
+
+- GIVEN una parte de ~10 KB listada 30 veces en `sldIdLst`, con `pptx_max_xml_bytes = 100000`
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_xml_bytes`
+- _Verificación pytest:_ `test_pptx_cumulative_xml_bytes_cap_bounds_repeated_slide_reads`
+
+#### Scenario: los namespaces y extensiones reales de PowerPoint siguen parseando
+
+- GIVEN una diapositiva con el juego de namespaces que escribe PowerPoint 2016+ (`mc:Ignorable`,
+  `p14`, `p15`, `a14`, `a16`, `v`), extensiones con URI `{GUID}`, un `mc:AlternateContent` y un texto
+  alternativo de 4 KB, con los settings por defecto
+- WHEN se parsea
+- THEN se acepta, y la proyección incluye el `mc:Choice` y no el `mc:Fallback`
+- _Verificación pytest:_ `test_pptx_real_ooxml_namespaces_and_alternate_content_still_parse`
+
+#### Scenario: una URI de namespace larga detrás de muchos nombres distintos se rechaza
+
+- GIVEN una URI de 16 KiB y 400 nombres distintos en ella, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_xml_name_chars`
+- _Verificación pytest:_ `test_pptx_long_namespace_uri_with_distinct_names_is_rejected_by_the_name_cap`
+
+#### Scenario: un nombre largo repetido se rechaza rápido, por el tope y no por tiempo
+
+- GIVEN un nombre en una URI de 16 KiB repetido 20000 veces, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_xml_name_chars` en menos de 5 segundos
+- _Verificación pytest:_ `test_pptx_same_long_name_repeated_is_rejected_fast_by_the_name_cap`
+
+#### Scenario: una inundación de atributos en un solo elemento se rechaza antes de parsearla
+
+- GIVEN un elemento con 20000 atributos distintos (una etiqueta de ~190 KB), con los settings por
+  defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_tag_bytes`
+- _Verificación pytest:_ `test_pptx_attribute_flood_on_one_element_is_rejected_by_the_tag_cap`
+
+#### Scenario: el tope de etiqueta es exacto con cualquier corte en chunks
+
+- GIVEN un tope de 48 bytes, comentarios, CDATA e instrucciones de procesamiento con comillas y `>`,
+  un comentario de 200 bytes y una etiqueta con `>` dentro de un valor de atributo
+- WHEN los bytes llegan enteros, partidos en dos en cada posición o de a un byte
+- THEN una etiqueta de 48 bytes se acepta y una de 49 lanza `ParseError` nombrando
+  `pptx_max_tag_bytes`, sin contar nunca el comentario
+- _Verificación pytest:_ `test_pptx_tag_cap_is_exact_across_every_chunk_split_and_skips_comments_cdata_and_pis`
+
+#### Scenario: una inundación de nombres distintos se rechaza
+
+- GIVEN 5000 nombres distintos en un namespace corto, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_part_distinct_names`
+- _Verificación pytest:_ `test_pptx_distinct_name_flood_is_rejected_by_the_distinct_names_cap`
+
+#### Scenario: los prefijos de namespace cuentan como nombres distintos
+
+- GIVEN 5000 prefijos distintos para una misma URI corta, con los settings por defecto
+- WHEN se parsea
+- THEN se lanza `ParseError` nombrando `pptx_max_part_distinct_names`
+- _Verificación pytest:_ `test_pptx_namespace_prefix_flood_counts_against_the_distinct_names_cap`
+
+#### Scenario: los atributos de una parte tienen tope, declaraciones de namespace incluidas
+
+- GIVEN `pptx_max_part_attributes = 1000` y (a) 200 elementos de 10 atributos o (b) 2000
+  declaraciones del mismo prefijo
+- WHEN se parsea cada uno
+- THEN se lanza `ParseError` nombrando `pptx_max_part_attributes`
+- _Verificación pytest:_ `test_pptx_attribute_dense_part_is_rejected_by_the_part_attributes_cap`
+
+#### Scenario: una parte en UTF-16 se rechaza antes de parsearla
+
+- GIVEN una diapositiva codificada en UTF-16 con BOM
+- WHEN se parsea
+- THEN se lanza `ParseError` por byte NUL que nombra UTF-16
+- _Verificación pytest:_ `test_pptx_utf16_part_is_rejected_before_parsing`
+
+#### Scenario: una parte UTF-16 sin BOM que esconde una inundación de atributos se rechaza por NUL
+
+- GIVEN una diapositiva sin declaración ni BOM que empieza con un salto de línea, en UTF-16LE y en
+  UTF-16BE, con una etiqueta `z="∀>"` seguida de 20.000 atributos (la unidad de U+2200 contiene
+  0x22, que un lector de bytes UTF-8 toma por comilla)
+- WHEN se parsea
+- THEN se lanza `ParseError` por byte NUL, no otro tope; la misma etiqueta en UTF-8 parsea con pocos
+  atributos y con 20.000 la rechaza `pptx_max_tag_bytes`
+- _Verificación pytest:_ `test_pptx_bomless_utf16_part_hiding_a_tag_flood_is_rejected_by_the_nul_rule`
+- _Verificación pytest:_ `test_pptx_same_quote_unit_tag_in_utf8_parses_and_its_flood_hits_the_tag_cap`
+
+#### Scenario: un NUL en cualquier posición de la parte se rechaza
+
+- GIVEN (a) una parte UTF-8 con un NUL a más de 200 KB del inicio y (b) un documento con un NUL al
+  principio, en medio de una etiqueta o al final, partido en fragmentos de todas las formas posibles
+- WHEN se parsea (a) o se escanea (b)
+- THEN se lanza `ParseError` por byte NUL
+- _Verificación pytest:_ `test_pptx_nul_byte_late_in_a_utf8_part_is_rejected_by_the_nul_rule`
+- _Verificación pytest:_ `test_pptx_scanner_rejects_a_nul_byte_at_any_offset_under_every_chunking`
+
+#### Scenario: el pico de memoria en los máximos queda bajo el techo declarado
+
+- GIVEN (a) un PPTX donde cada parte parseada está en `pptx_max_part_elements` con elementos cargados
+  de atributos, (b) un PPTX con un texto en `pptx_max_part_bytes` que proyecta casi
+  `pptx_max_output_bytes`, y (c) el caso (a) con su diapositiva además en los topes de forma de
+  nombres: una URI que agota `pptx_max_xml_name_chars`, `pptx_max_part_distinct_names` nombres en
+  ella y una etiqueta al borde de `pptx_max_tag_bytes`
+- WHEN cada uno se parsea bajo `tracemalloc`
+- THEN los tres se aceptan y el pico queda bajo el techo declarado de 160 MiB y por encima de un piso
+  de no vacuidad; el fixture (c) se mide antes para probar que está en esos topes
+- _Verificación pytest:_ `test_pptx_peak_memory_at_budget_maxima_stays_under_declared_ceiling`
+- _Verificación pytest:_ `test_name_shapes_fixture_sits_at_the_name_caps`
+
+### Requirement: pptx-format-registration
+
+`ParserFactory` MUST resolver
+`application/vnd.openxmlformats-officedocument.presentationml.presentation` a una instancia genuina
+de `PPTXParser` y listarlo en `list_supported_types()`. `_FORMAT_META` MUST anunciarlo con la
+extensión `.pptx` únicamente y su tope efectivo MUST ser el global `upload_max_bytes` (sin entrada en
+`_FORMAT_MAX_BYTES`). Los MIME de `.pptm`, `.ppsx`, `.potx` y del `.ppt` binario MUST NOT
+registrarse. En `tests/unit/rag/test_tabular_formats.py` el PPTX MUST clasificarse como NO tabular: la
+guarda de agregación no rechaza preguntas de agregación sobre una presentación.
+
+#### Scenario: ParserFactory resuelve el MIME de PPTX a un PPTXParser genuino
+
+- GIVEN `ParserFactory()`
+- WHEN se pide el parser del MIME de PPTX
+- THEN `isinstance(parser, PPTXParser)` — no un alias a otro parser
+- _Verificación pytest:_ `test_parser_factory_returns_pptx_parser_for_presentationml_presentation`
+
+#### Scenario: list_supported_types() incluye el MIME de PPTX
+
+- GIVEN el registro actual
+- WHEN se llama `list_supported_types()`
+- THEN el MIME de PPTX está presente
+- _Verificación pytest:_ `test_list_supported_types_includes_pptx_mime`
+
+#### Scenario: las variantes con macros, de presentación, de plantilla y el binario no se registran
+
+- GIVEN los MIME de `.pptm`, `.ppsx`, `.potx` y `.ppt`
+- WHEN se pide su parser
+- THEN se lanza `UnsupportedFormatError`
+- _Verificación pytest:_ `test_pptx_macro_show_template_and_legacy_variants_are_not_registered`
+
+#### Scenario: los metadatos de formato anuncian solo .pptx y el tope global
+
+- GIVEN `_FORMAT_META` y `resolve_max_bytes`
+- WHEN se consulta el MIME de PPTX
+- THEN las extensiones son exactamente `(".pptx",)`, la etiqueta nombra PowerPoint y el tope es
+  `upload_max_bytes`
+- _Verificación pytest:_ `test_pptx_format_metadata_lists_only_the_pptx_extension_and_the_global_cap`
+
+#### Scenario: el PPTX se clasifica como no tabular
+
+- GIVEN el registro real de parsers
+- WHEN corre el tripwire de formatos tabulares
+- THEN cada MIME registrado, PPTX incluido, está en el conjunto tabular o en el no tabular explícito
+- _Verificación pytest:_ `test_every_registered_content_type_is_tabular_or_explicitly_excluded`
+
+### Requirement: xls-parser
+
+`XLSParser` MUST parse `application/vnd.ms-excel` (BIFF8, Excel 97-2003, and BIFF5/7, Excel
+95) with `xlrd`, through these steps in this order:
+
+1. **Optimize guard** — capability `xls-ingestion-memory-bound`. It runs first: it depends on
+   nothing in `raw`, and a process that cannot parse `.xls` safely refuses every input alike.
+2. **Magic-byte gate.** Before `xlrd` is called at all, `raw[:8]` MUST equal the OLE2 compound
+   document signature `D0 CF 11 E0 A1 B1 1A E1`; otherwise `parse()` MUST raise `ParseError`. This
+   rejects raw BIFF2-4 streams (xlrd would otherwise accept them outside any OLE2 container),
+   HTML, XML Spreadsheet 2003 and CSV files saved with an `.xls` name, and a renamed `.xlsx` — the
+   last one MUST NOT reach any XLSX code path, so no XLSX bound can be bypassed by renaming. The
+   upload router does not sniff bytes (`api/routers/sources.py` validates only the declared
+   `content_type` against the registry), which is why this gate lives in the parser. Both the
+   guard and the gate run before `xlrd` is called. A BIFF2-4 or BIFF4W stream INSIDE an OLE2
+   container passes this gate and is refused by the pre-BIFF5 version check instead (requirement
+   `xls-record-budget`), before xlrd reads a record.
+3. **Open** — capability `xls-ingestion-memory-bound`. The per-parse record budget is armed
+   (requirement `xls-record-budget`), then the workbook is opened in the hardened mode
+   (requirement `xls-hardened-open-mode`); the pre-BIFF5 version check runs inside the open, on
+   the first BOF. The worksheet count is then checked against `xls_max_sheets` (requirement
+   `xls-sheet-count-cap`) before any worksheet loads.
+4. **Projection.** Every worksheet, in workbook order, hidden sheets included, projected with the
+   frozen C1 convention and the SAME helpers as `XLSXParser` (`_detect_header`, `_render_cell`,
+   `_render_line`, and the loop shape of `_project_workbook`), so the same cell content produces
+   the same bytes in `.xls` and `.xlsx`: `{sheet name} | {label}: {value} | ... .` Each xlrd cell
+   is converted to the value openpyxl would have produced BEFORE it reaches those helpers:
+   - `XL_CELL_EMPTY`, `XL_CELL_BLANK` and a text cell whose value is `''` → `None` (omitted from
+     the line, and not counted as a header value).
+   - `XL_CELL_NUMBER` → `int` when the float is integral (`value.is_integer()`), otherwise the
+     `float` unchanged. `nan` and `inf` are not integral and stay floats.
+   - `XL_CELL_DATE` → `openpyxl.utils.datetime.from_excel(value, epoch)`, with `WINDOWS_EPOCH` for
+     `book.datemode == 0` and `MAC_EPOCH` for `1` — NOT `xlrd.xldate_as_datetime`, which renders a
+     time-only serial (`0 <= v < 1`) as `1899-12-31T12:00:00` where openpyxl renders `12:00:00`,
+     and dates a negative serial one day apart from openpyxl. A serial that `from_excel` cannot
+     represent (`OverflowError`, `ValueError`) renders as `#VALUE!`, exactly as openpyxl's own
+     worksheet reader does.
+   - `XL_CELL_BOOLEAN` → `bool(value)`, so `_render_cell` prints `True`/`False`.
+   - `XL_CELL_ERROR` → `xlrd.error_text_from_code[code]` (`#DIV/0!`, `#N/A`, ...); a code absent
+     from that table renders as `#VALUE!` instead of raising.
+   - A formula with no cached result reads as `''` in xlrd (measured: an `xlwt` formula comes back
+     as `XL_CELL_TEXT` `''`) and is therefore omitted. xlrd cannot decompile formula text, so there
+     is NO equivalent of XLSX's D-P2 `data_only=False` retry: a workbook whose only content is
+     uncached formulas returns `""`.
+   - A merged range keeps its value only in its top-left cell (`formatting_info=False` gives the
+     other cells no value), the same as openpyxl in read-only mode.
+   - Chart sheets and macro sheets are not worksheets in xlrd and are skipped.
+
+A workbook with no projectable cell MUST return `""`, so the worker takes the existing
+`no_text_extracted` path. `ParseError` MUST be the only exception `parse()` raises: any exception
+from xlrd or from the cell conversion — including the bare `IndexError`, `AssertionError`,
+`struct.error`, `xlrd.compdoc.CompDocError` and `XLRDError` xlrd raises on corrupt input — MUST be
+re-raised as
+`ParseError("Invalid or corrupt XLS: ...")`, so the source fails with the closed-set
+`parse_failed`, mirroring `xlsx_parser.py`'s broad `except Exception`. A `ParseError` raised by the
+parser's own bounds MUST be re-raised untouched, so its message still names its own setting. An
+encrypted workbook (`FILEPASS`, xlrd `"Workbook is encrypted"`) MUST fail as `parse_failed`, like
+the existing precedent for an encrypted `.xlsx`.
+
+#### Scenario: the same cells produce the same bytes in .xls and .xlsx
+
+- GIVEN one table (header row, text, integers, fractional numbers, a date, a boolean, an empty
+  cell) written once as `.xlsx` with openpyxl and once as `.xls` with xlwt
+- WHEN `XLSXParser.parse()` and `XLSParser.parse()` run on each
+- THEN the two outputs are byte-identical
+- _Verificación pytest:_ `test_xls_rows_render_in_the_xlsx_c1_format_byte_for_byte`
+
+#### Scenario: a first row that is not a distinct-text header falls back to column letters
+
+- GIVEN a sheet whose row 1 holds a number
+- WHEN it is parsed
+- THEN row 1 is rendered as data and every label is a column letter
+- _Verificación pytest:_ `test_xls_first_row_without_distinct_text_falls_back_to_column_letters`
+
+#### Scenario: an integral float renders as an int and a fractional one keeps its decimals
+
+- GIVEN number cells `120.0` and `3.5`
+- WHEN they are parsed
+- THEN they render as `120` and `3.5`
+- _Verificación pytest:_ `test_xls_integral_float_renders_as_int_and_fractional_float_keeps_its_decimals`
+
+#### Scenario: date cells render through openpyxl's from_excel in both date modes
+
+- GIVEN a date-formatted cell in a 1900-mode workbook and the same serial in a 1904-mode workbook
+- WHEN they are parsed
+- THEN each renders as the ISO date `from_excel` gives for its own epoch
+- _Verificación pytest:_ `test_xls_date_cells_render_through_openpyxl_from_excel_in_both_datemodes`
+
+#### Scenario: a time-only date cell renders as a time
+
+- GIVEN a cell with format `hh:mm:ss` and serial `0.5`
+- WHEN it is parsed
+- THEN it renders as `12:00:00`, never `1899-12-31T12:00:00`
+- _Verificación pytest:_ `test_xls_time_only_date_cell_renders_as_a_time`
+
+#### Scenario: an out-of-range date renders as #VALUE! instead of failing the file
+
+- GIVEN a date-formatted cell with serial `3000000`
+- WHEN it is parsed
+- THEN the cell renders as `#VALUE!` and the rest of the sheet is projected
+- _Verificación pytest:_ `test_xls_out_of_range_date_renders_as_value_error_text`
+
+#### Scenario: a boolean cell renders as True or False
+
+- GIVEN boolean cells `TRUE` and `FALSE`
+- WHEN they are parsed
+- THEN they render as `True` and `False`, never `1` and `0`
+- _Verificación pytest:_ `test_xls_boolean_cell_renders_as_true_or_false`
+
+#### Scenario: an error cell renders its Excel error text
+
+- GIVEN a cell holding the cached error `#DIV/0!`
+- WHEN it is parsed
+- THEN it renders as `#DIV/0!`
+- _Verificación pytest:_ `test_xls_error_cell_renders_its_excel_error_text`
+
+#### Scenario: an unknown error code renders as #VALUE!
+
+- GIVEN a `BOOLERR` record patched to an error code absent from `error_text_from_code`
+- WHEN it is parsed
+- THEN the cell renders as `#VALUE!` and no exception escapes
+- _Verificación pytest:_ `test_xls_unknown_error_code_renders_as_value_error_text`
+
+#### Scenario: empty, blank and empty-text cells are omitted
+
+- GIVEN a row with an empty cell, a formatted blank cell and a text cell holding `''` between two
+  values
+- WHEN it is parsed
+- THEN the line holds only the two values, and a header row with such a cell is still a header
+- _Verificación pytest:_ `test_xls_empty_blank_and_empty_text_cells_are_omitted`
+
+#### Scenario: an uncached formula is omitted and has no formula-text fallback
+
+- GIVEN a workbook whose only cell is a formula with no cached result
+- WHEN it is parsed
+- THEN the result is `""` and the formula text never appears
+- _Verificación pytest:_ `test_xls_uncached_formula_is_omitted_and_has_no_formula_text_fallback`
+
+#### Scenario: a merged range keeps its value only in the top-left cell
+
+- GIVEN a value merged across `A1:B2`
+- WHEN it is parsed
+- THEN the value appears once, on row 1 under column A
+- _Verificación pytest:_ `test_xls_merged_range_keeps_its_value_only_in_the_top_left_cell`
+
+#### Scenario: a hidden sheet is included
+
+- GIVEN a workbook with a visible and a hidden worksheet
+- WHEN it is parsed
+- THEN both sheets are projected
+- _Verificación pytest:_ `test_xls_hidden_sheet_is_included`
+
+#### Scenario: sheets project in workbook order under their own names
+
+- GIVEN three sheets named in non-alphabetical order
+- WHEN the workbook is parsed
+- THEN the lines follow workbook order and each starts with its sheet's name
+- _Verificación pytest:_ `test_xls_sheets_project_in_workbook_order_with_their_names`
+
+#### Scenario: a workbook with no projectable cell returns an empty string
+
+- GIVEN a workbook whose sheets are empty or hold only blank cells
+- WHEN it is parsed
+- THEN the result is `""`, which the worker takes to `no_text_extracted`
+- _Verificación pytest:_ `test_xls_empty_workbook_returns_empty_string_for_no_text_extracted`
+
+#### Scenario: terminal punctuation lets chunking snap to line edges
+
+- GIVEN a sheet of 2000 rows
+- WHEN its text goes through `ChunkingService`
+- THEN every chunk except the last ends in `.`
+- _Verificación pytest:_ `test_xls_c1_terminal_punctuation_lets_chunking_service_snap_boundaries_to_line_edges`
+
+#### Scenario: an Excel 95 (BIFF5) workbook is parsed
+
+- GIVEN a BIFF5 workbook (a `Book` stream inside an OLE2 container)
+- WHEN it is parsed
+- THEN its rows render in the C1 format; if no BIFF5 fixture can be produced, the test is marked
+  `skip` with the documented reason and the requirement stays unverified for BIFF5
+- _Verificación pytest:_ `test_xls_biff5_excel95_workbook_is_parsed`
+
+#### Scenario: non-OLE2 bytes are rejected before xlrd runs
+
+- GIVEN (a) a raw BIFF stream with no OLE2 container, (b) an HTML table saved as `.xls`, (c) an
+  XML Spreadsheet 2003 file, (d) a CSV file and (e) empty bytes
+- WHEN each is parsed, with `xlrd.open_workbook` replaced by a spy
+- THEN each raises `ParseError` naming the missing OLE2 signature and the spy is never called
+- _Verificación pytest:_ `test_xls_magic_gate_rejects_non_ole2_bytes_before_xlrd_runs`
+
+#### Scenario: a renamed .xlsx never reaches any parser
+
+- GIVEN a valid `.xlsx` whose bytes are submitted as `application/vnd.ms-excel`
+- WHEN it is parsed
+- THEN `ParseError` is raised by the magic gate, and neither xlrd nor any XLSX code path runs
+- _Verificación pytest:_ `test_xls_renamed_xlsx_is_rejected_by_the_magic_gate`
+
+#### Scenario: an OLE2 file without a workbook stream fails as parse_failed
+
+- GIVEN an OLE2 compound document whose `Workbook` directory entry was renamed (the shape of a
+  `.doc` or an encrypted `.xlsx` submitted as `.xls`)
+- WHEN it is parsed
+- THEN `ParseError` is raised
+- _Verificación pytest:_ `test_xls_ole2_file_without_a_workbook_stream_raises_parse_error`
+
+#### Scenario: an encrypted workbook fails as parse_failed
+
+- GIVEN a workbook with a `FILEPASS` record
+- WHEN it is parsed
+- THEN `ParseError` is raised and its cause is xlrd's `XLRDError`
+- _Verificación pytest:_ `test_xls_encrypted_workbook_raises_parse_error`
+
+#### Scenario: xlrd's bare exceptions on corrupt input become ParseError
+
+- GIVEN inputs that make xlrd raise each of its bare exceptions, as measured on `xlrd==2.0.2`:
+
+  | Input | Exception |
+  |---|---|
+  | FAT cycle, self-looping FAT sector | `xlrd.compdoc.CompDocError` |
+  | SST count in the billions | `IndexError` |
+  | Cell at column 65000 | `AssertionError` |
+  | Truncated `LABELSST` record | `struct.error` |
+
+  (an SST unique count of 2^31 − 1 raises `AssertionError` instead, and 2^31 raises `IndexError`;
+  the 2^31 − 1 shape is part of the hostile corpus)
+- WHEN each is parsed
+- THEN each raises `ParseError("Invalid or corrupt XLS: ...")` chained to the original exception
+- _Verificación pytest:_ `test_xls_bare_xlrd_exceptions_on_corrupt_input_become_parse_error`
+
+#### Scenario: the whole hostile corpus only ever raises ParseError
+
+- GIVEN every hostile file from the corpus (huge `DIMENSIONS`, SST count in the billions, FAT
+  cycle, declared stream size of 2 GB, padding at column 255, `FILEPASS`, 20000 empty sheets,
+  column 65000)
+- WHEN each is parsed with the default settings
+- THEN each either returns `str` or raises `ParseError`, and nothing else escapes
+- _Verificación pytest:_ `test_xls_hostile_corpus_only_ever_raises_parse_error`
+
+#### Scenario: the parser's own bound errors are not relabelled
+
+- GIVEN a workbook over `xls_max_rows`
+- WHEN it is parsed
+- THEN the `ParseError` message names `xls_max_rows` and does not start with
+  `Invalid or corrupt XLS`
+- _Verificación pytest:_ `test_xls_own_bound_errors_are_not_relabelled`
+
+### Requirement: xls-format-registration
+
+`ParserFactory` MUST resolve `application/vnd.ms-excel` to a genuine `XLSParser` instance and list
+it in `list_supported_types()`. `_FORMAT_META` MUST announce it as
+`("Excel 97-2003 (XLS)", (".xls", ".xlt"))` — `.xlt` shares the MIME and the binary format — and
+`_FORMAT_MAX_BYTES` MUST map it to `xls_max_upload_bytes`, so `/formats`, the upload router and
+the Drive size ceiling all apply the 12 MiB cap. The OOXML siblings `.xlsm`
+(`application/vnd.ms-excel.sheet.macroEnabled.12`), `.xlsb`
+(`application/vnd.ms-excel.sheet.binary.macroEnabled.12`), `.xltx` and `.xltm` MUST NOT be
+registered. `rag/tabular_formats.py` MUST list `application/vnd.ms-excel` in
+`TABULAR_CONTENT_TYPES`: it projects one row per line, like XLSX and CSV, so the aggregation guard
+declines aggregate-style questions over it.
+
+`xlrd` MUST be a direct dependency pinned to `==2.0.2` — the optimize guard and the memory
+ceiling rely on that version's `assert` bounds — with a mypy `ignore_missing_imports` override
+like openpyxl's, and MUST be listed in import-linter's `forbidden_modules` so it stays confined to
+`infrastructure/parsers/`.
+
+**Google Drive.** Drive sync downloads every non-native binary whatever its MIME
+(`SyncDriveCorpus._fetch_content`) and the worker resolves the parser from the content type, so
+registering the MIME makes Drive `.xls` files ingest with no Drive-side change. Their size ceiling
+is `xls_max_upload_bytes` through `resolve_max_bytes`. A `.xls` that already failed before this
+change is NOT retried automatically: its file-state row is `ingested` with the content hash of the
+failed attempt, the dispatcher only materializes `pending` rows, and a re-dispatch of unchanged
+bytes ends in `skipped_same_hash`. It is re-ingested only when its bytes change in Drive (or after
+a manual delete and re-sync). This change adds no backfill.
+
+#### Scenario: ParserFactory resolves the XLS MIME to a genuine XLSParser
+
+- GIVEN `ParserFactory()`
+- WHEN the parser for `application/vnd.ms-excel` is requested
+- THEN `isinstance(parser, XLSParser)` — not an alias of `XLSXParser`
+- _Verificación pytest:_ `test_parser_factory_returns_xls_parser_for_vnd_ms_excel`
+
+#### Scenario: list_supported_types() includes the XLS MIME
+
+- GIVEN the current registry
+- WHEN `list_supported_types()` is called
+- THEN `application/vnd.ms-excel` is present
+- _Verificación pytest:_ `test_list_supported_types_includes_xls_mime`
+
+#### Scenario: the format metadata announces .xls and .xlt with the XLS cap
+
+- GIVEN `_FORMAT_META` and `resolve_max_bytes`
+- WHEN the XLS MIME is looked up
+- THEN the label is `Excel 97-2003 (XLS)`, the extensions are exactly `(".xls", ".xlt")` and the
+  effective cap is `xls_max_upload_bytes`
+- _Verificación pytest:_ `test_xls_format_metadata_lists_xls_and_xlt_with_the_xls_cap`
+
+#### Scenario: the OOXML macro, binary and template variants are not registered
+
+- GIVEN the MIME types of `.xlsm`, `.xlsb`, `.xltx` and `.xltm`
+- WHEN their parser is requested
+- THEN `UnsupportedFormatError` is raised
+- _Verificación pytest:_ `test_xls_sibling_macro_binary_and_template_variants_are_not_registered`
+
+#### Scenario: XLS is classified tabular
+
+- GIVEN `TABULAR_CONTENT_TYPES` and the real registry
+- WHEN the tabular tripwire runs
+- THEN `application/vnd.ms-excel` is tabular, and every registered MIME is still tabular or
+  explicitly excluded
+- _Verificación pytest:_ `test_xls_is_classified_tabular`
+- _Verificación pytest:_ `test_every_registered_content_type_is_tabular_or_explicitly_excluded`
+
+#### Scenario: a Drive .xls is dispatched with the XLS content type
+
+- GIVEN a pending Drive file with MIME `application/vnd.ms-excel` within the XLS cap
+- WHEN the dispatcher materializes it
+- THEN it is downloaded and enqueued with content type `application/vnd.ms-excel`
+- _Verificación pytest:_ `test_drive_xls_binary_is_dispatched_with_the_ms_excel_content_type`
+
+#### Scenario: a Drive .xls over the XLS cap fails as too large before download
+
+- GIVEN a Drive `.xls` whose metadata size is `xls_max_upload_bytes + 1`
+- WHEN the dispatcher materializes it
+- THEN it fails as too large and no download happens
+- _Verificación pytest:_ `test_drive_xls_over_the_xls_cap_fails_as_too_large`
+
+#### Scenario: a previously failed Drive .xls with unchanged bytes is not re-ingested
+
+- GIVEN a file-state row `ingested` with the content hash of a `.xls` whose source is `failed`
+- WHEN the same bytes are dispatched again
+- THEN the outcome is `skipped_same_hash` and nothing is enqueued
+- _Verificación pytest:_ `test_drive_previously_failed_xls_with_unchanged_bytes_is_not_reingested`
 
 ---
 

@@ -27,6 +27,10 @@ _NON_TABULAR_CONTENT_TYPES: frozenset[str] = frozenset(
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",  # DOCX
         "text/plain",
         "text/markdown",
+        # ingesta-pptx: a deck projects slide text, table rows and notes —
+        # prose-like content, not a row-per-record dataset, so aggregate
+        # questions over it are NOT declined by the guard.
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",  # PPTX
     }
 )
 
@@ -68,6 +72,14 @@ def test_tabular_and_non_tabular_sets_do_not_overlap() -> None:
     an unresolved, contradictory classification hiding in the two sets."""
     overlap = TABULAR_CONTENT_TYPES & _NON_TABULAR_CONTENT_TYPES
     assert not overlap, f"Content types classified as BOTH tabular and non-tabular: {overlap}"
+
+
+def test_xls_is_classified_tabular() -> None:
+    """ingesta-xls: `.xls` projects one row per line in the same C1 shape as
+    XLSX, so the aggregation guard declines aggregate questions over it — and
+    the MIME is a real registry key, not a stale entry."""
+    assert "application/vnd.ms-excel" in TABULAR_CONTENT_TYPES
+    assert "application/vnd.ms-excel" in _REGISTRY
 
 
 def test_xlsx_and_json_are_classified_tabular() -> None:

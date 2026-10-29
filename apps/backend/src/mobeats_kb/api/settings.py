@@ -621,7 +621,7 @@ class Settings(BaseSettings):
     # --- OOXML decompression bound (ingest-markdown-json-and-decompression-bound,
     # design.md D1/D4, closes RISK-002-CAP) ------------------------------------ #
     # Cumulative-across-members cap on bytes ACTUALLY produced while inflating a
-    # zip-container (DOCX today; XLSX/PPTX would reuse the same helper). Flat
+    # zip-container (DOCX and PPTX; XLSX uses its own xlsx_max_decompressed_bytes). Flat
     # bytes, not a ratio — a ratio cap is arithmetically dilutable (design.md D1).
     # Default 100 MiB = 4x upload_max_bytes; measured worst-case legitimate
     # expansion at the time of writing (46.4x on a text-heavy DOCX, 3.11 MiB
@@ -871,6 +871,64 @@ class Settings(BaseSettings):
     # re-verified with M6-level rigour, so it is added ADDITIVELY here as
     # the conservative choice rather than asserted disjoint on reasoning
     # alone.
+    #
+    # Name shape of every XML part openpyxl reads (xlsx-forma-nombres, backlog
+    # S-07): the same three caps as PPTX's, applied by the shared guard
+    # (infrastructure/parsers/xml_shape_guard.py) to the bytes BEFORE any parser
+    # sees them. openpyxl parses shared strings and worksheets with expat via
+    # defusedxml, which keeps every distinct expanded name {uri}local alive for
+    # the whole part (measured: a 0.13 MiB sharedStrings.xml with a 128 KiB URI
+    # x 400 names peaked at 101 MiB), and every other part (manifest, workbook,
+    # rels, styles) with lxml, whose duplicate-attribute check is quadratic in
+    # the attributes of one tag (40,000 attributes: 13.8 s). Values measured on
+    # 41 real workbooks (2026-10-27): URI 75 chars, expanded name 99, 142
+    # distinct names, 719-byte start tag. Kept equal to the pptx_* values.
+    #
+    # Bytes of ONE markup tag; a part holding a NUL byte is rejected too (expat
+    # auto-detects UTF-16 from it, and the tag count reads UTF-8).
+    xlsx_max_tag_bytes: int = 65_536  # 64 KiB
+    # Characters of a namespace URI (checked when DECLARED, before any name uses
+    # it) and of an expanded name {uri}local or a prefix.
+    xlsx_max_xml_name_chars: int = 256
+    # Distinct names held for the whole part: element and attribute names,
+    # namespace prefixes and URIs.
+    xlsx_max_part_distinct_names: int = 4_096
+
+    # --- XLS ingestion memory bound (ingesta-xls, spec xls-ingestion-memory-bound) --- #
+    # Legacy BIFF5/8 workbooks read with xlrd==2.0.2. BIFF is not compressed,
+    # so there is no zip-bomb layer; xlrd materializes a whole worksheet before
+    # the parser sees its first row, and loads the shared-string table while
+    # opening the workbook. The four caps equal to XLSX are their OWN fields,
+    # not aliases, so the two formats can diverge without touching XLSX.
+    #
+    # Same value as xlsx_max_upload_bytes. 12 MiB of uncompressed BIFF holds
+    # less content than 12 MiB of .xlsx; this cap is what bounds the SST size
+    # and the open time. Wired through _FORMAT_MAX_BYTES.
+    xls_max_upload_bytes: int = 12_582_912  # 12 MiB
+    # Same value as xlsx_max_rows, so both spreadsheet formats admit the same
+    # amount of projected text. Charged once per row in range(sheet.nrows),
+    # empty gap rows included.
+    xls_max_rows: int = 220_000
+    # Same value as xlsx_max_cells. Charged with sheet.row_len(r): the ragged
+    # width xlrd ACTUALLY materialized, not the count of non-empty cells, so
+    # one cell at column 255 costs 256.
+    xls_max_cells: int = 8_000_000
+    # Same value as xlsx_max_output_bytes; charged per rendered line, before
+    # it is appended. Fails closed, never truncates.
+    xls_max_output_bytes: int = 83_886_080  # 80 MiB
+    # New, no XLSX counterpart. Checked against book.nsheets BEFORE the first
+    # sheet loads. Explore measured 1000 sheets at ~7 MB and 20000 empty sheets
+    # fitting in a 6.6 MB file, so without a cap a file's cost is its sheet
+    # count, not its size. Re-measured in apply (2026-10-28, tracemalloc,
+    # on_demand + unload_sheet after each sheet): the 20000-empty-sheet file
+    # is 6,606,336 B; open_workbook takes 0.37 s at a 3.3 MiB peak, and
+    # loading + unloading every sheet takes 7.8 s at a 3.5 MiB peak. With one
+    # sheet resident at a time the many-sheets cost is CPU time, not memory:
+    # at 1024 sheets the same loop takes 0.17 s. Declared peak-memory ceiling
+    # for XLSParser.parse(): 256 MiB (tests/unit/test_xls_memory_ceiling.py).
+    # Worst measured shape (2026-10-28): the col255 padding attack at 156.7 MiB
+    # -- one whole 65536 x 256 ragged sheet resident when xls_max_cells fires.
+    xls_max_sheets: int = 1_024
 
     # --- CSV ingestion memory bound (ingest-csv-source-type, design.md D1-D9) --- #
     # Five INDEPENDENT caps, every one NOT MEASURED — chosen conservatively
@@ -987,6 +1045,81 @@ class Settings(BaseSettings):
     # MiB. 36 MiB sits between them with a 13.7% ceiling margin." This
     # assumed charge_output charged UTF-8 bytes (WRONG — see above).
     csv_max_output_bytes: int = 75_497_472  # 72 MiB (corrected, was 36 MiB)
+
+    # --- PPTX ingestion bound (ingesta-pptx) ---------------------------------- #
+    # Three layers, mirroring XLSX's shape (infrastructure/parsers/pptx_bounds.py):
+    #   1. Container: archive_bounds with the SHARED ooxml_max_decompressed_bytes
+    #      above, unchanged, but PPTX's OWN member cap (pptx_max_members below:
+    #      a real deck has ~4 members per slide, so the shared 1024 would reject
+    #      a legitimate deck long before pptx_max_slides). No PPTX-specific byte
+    #      cap: a deck's bulk is media (JPEG/PNG/MP4, already compressed, so
+    #      decompressed ~= compressed <= upload_max_bytes); that bound's job is
+    #      XML bombs.
+    #   2. Per XML part: a governed read capped in bytes, parsed elements and
+    #      attributes — each part is parsed into a DOM (one at a time, freed
+    #      before the next), so those counts are what bound that DOM's size,
+    #      not the bytes — AND in the SHAPE of its names (RISK-001): tag size,
+    #      name/URI length and distinct names, because the parser keeps every
+    #      distinct expanded name {uri}local alive for the whole part and expat
+    #      copies the URI into every name it expands.
+    #   3. Projection: slides (sldIdLst ENTRIES, not distinct parts), shapes
+    #      visited (inside groups too, cumulative), group depth, output bytes.
+    # Every cap fails closed with a ParseError naming its own setting — never a
+    # silent truncation. NOT MEASURED against a real-deck corpus: the values
+    # below are conservative headroom over realistic decks (a slide part is
+    # typically 10-100 KB and a few thousand elements); the peak at these
+    # maxima is pinned by tests/unit/test_pptx_memory_ceiling.py. The NAME-SHAPE
+    # caps below ARE measured: four real decks (2026-10-27, 80-260 members)
+    # peaked at a 73-char namespace URI, a 93-char expanded name, 121 distinct
+    # names, a 1,010-byte start tag and 6,171 attributes in one part.
+    #
+    # Counts sldIdLst entries: one part listed N times would otherwise be
+    # re-parsed N times.
+    pptx_max_slides: int = 1_000
+    # Zip members of a deck, passed to archive_bounds INSTEAD of the shared
+    # ooxml_max_members (which stays 1024 for DOCX/XLSX). A slide costs 2
+    # members (part + rels), 4 with notes (the notes part has its own rels),
+    # plus layouts, masters and media: a pptx_max_slides deck with notes is
+    # ~4000+; 8192 is ~2x that.
+    # Same job as the shared cap — each member still allocates a decompressor
+    # in archive_bounds — so it stays a cap, just a deck-sized one.
+    pptx_max_members: int = 8_192
+    # Per XML part (slide, notes, presentation, rels), decompressed bytes.
+    pptx_max_part_bytes: int = 16_777_216  # 16 MiB
+    # Per XML part, parsed elements — bounds the DOM held for one part.
+    pptx_max_part_elements: int = 250_000
+    # Per XML part, attributes (namespace declarations included). Without it
+    # the attribute dicts grow with the part's BYTES, not its elements: a
+    # 16 MiB part of short repeated attributes measured 139 MiB, and the
+    # shortest legal shape extrapolates past 200 MiB. 1,000,000 = 4 per element
+    # at pptx_max_part_elements, the shape test_pptx_memory_ceiling.py pins.
+    pptx_max_part_attributes: int = 1_000_000
+    # Per XML part, bytes of ONE markup tag (start/end tag or declaration),
+    # checked on the bytes BEFORE the parser sees them: expat builds every
+    # attribute of a start tag before any Python callback can run, so one
+    # 16 MiB tag of distinct attributes measured 26x its size. Real max: ~1 KB.
+    pptx_max_tag_bytes: int = 65_536  # 64 KiB
+    # Characters of a namespace URI (checked when DECLARED, before any name
+    # uses it) and of an expanded name {uri}local. Every distinct name holds a
+    # copy of its URI and every element/attribute copies it again, so the URI
+    # length multiplies both memory and CPU. Real max: 73 (URI), 93 (name).
+    pptx_max_xml_name_chars: int = 256
+    # Per XML part, distinct names held for the whole parse: expanded element
+    # and attribute names, namespace prefixes and namespace URIs. Real max: 121.
+    pptx_max_part_distinct_names: int = 4_096
+    # Cumulative XML bytes parsed across the whole deck, re-reads included.
+    # Equal to ooxml_max_decompressed_bytes ON PURPOSE: a deck that parses
+    # every part once can never reach it (layer 1 already capped the total),
+    # so it only binds re-read amplification (duplicate sldIdLst entries).
+    pptx_max_xml_bytes: int = 104_857_600  # 100 MiB
+    # Shapes visited (p:sp, p:grpSp, p:graphicFrame, p:pic, p:cxnSp, ...),
+    # cumulative across slides and notes, including those inside groups.
+    pptx_max_shapes: int = 100_000
+    # p:grpSp / mc:AlternateContent nesting. Real decks rarely exceed 3-4.
+    pptx_max_group_depth: int = 32
+    # UTF-8 bytes of the projected text. A 500-slide text-heavy deck projects
+    # to a few MiB.
+    pptx_max_output_bytes: int = 16_777_216  # 16 MiB
 
     # --- Aggregate query guard kill switch (tabular-aggregation-guard, design D6) --- #
     # Resolved at the composition root: build_graph chooses the conditional-edge

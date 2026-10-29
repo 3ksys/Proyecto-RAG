@@ -67,8 +67,10 @@ verificó que siguiera abierto.
 
 ## Ingesta
 
-- [ ] **I-01** PPTX y OCR: pospuestos por decisión del usuario, no cancelados; PPTX reconfirmado como
-  pendiente el 2026-10-22 al revisar UAT-54777. Engram #2013, 2026-08-18.
+- [ ] **I-01** OCR de PDFs escaneados: pospuesto por decisión del usuario, no cancelado. Engram
+  #2013, 2026-08-18. La mitad PPTX de este punto está **implementada** por `ingesta-pptx`
+  (embarcada y archivada el 2026-10-27 en `openspec/changes/archive/2026-10-27-ingesta-pptx/`): el
+  punto queda abierto solo por OCR.
 - [ ] **I-02** El techo de 300 MiB de XLSX no está validado contra el límite de memoria del pod: falta
   medir un workbook cerca de los caps en Linux. Archive de `ingest-xlsx-source-type`, 2026-08-17.
 - [ ] **I-03** Proyección de CSV/XLSX: una columna sin nombre se etiqueta por letra (`L: ARS`) y una
@@ -81,7 +83,21 @@ verificó que siguiera abierto.
   si sigue en el roadmap)**. `estado-actual.md` §9.
 - [ ] **I-07** Formatos viejos de Office `.doc` y `.xls`: el backend solo parsea `.docx` y `.xlsx`.
   Hace falta un parser nuevo por formato. **Medio**. Surgió de UAT-54777, 2026-10-22; mientras tanto,
-  convertir a `.docx`/`.xlsx`.
+  convertir a `.docx`/`.xlsx`. Nota 2026-10-27: `.xls` es el próximo, vía `xlrd` (**Medio**); `.doc`
+  queda diferido hasta que Tekiio confirme que lo necesita — no hay biblioteca pura de Python
+  mantenida, y un binario externo implica `apt` + `subprocess` + 4R completo.
+  Nota 2026-10-28: **`.xls` (y `.xlt`) implementado** por `ingesta-xls` (`xlrd==2.0.2`, tope de
+  12 MiB, techo de memoria declarado de 256 MiB). Queda abierto solo `.doc`, por la misma razón de
+  arriba. Ojo: los `.xls` de Drive que fallaron **antes** de este cambio **no se reintentan solos** —
+  su fila quedó `ingested` con el hash del intento fallido, así que un re-despacho con los mismos
+  bytes termina en `skipped_same_hash`. Se reingestan solo si cambian en Drive, o con un borrado
+  manual y re-sync; el cambio no trae backfill.
+  `.xls` — cerrado 2026-10-28 por `ingesta-xls` (commits `12150091` parser, `3f120405` registro,
+  `8ebf0cef` y `913066e7` correcciones del review; archivado en
+  `openspec/changes/archive/2026-10-28-ingesta-xls/`). El punto sigue abierto por `.doc`, diferido.
+- [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
+  así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
+  DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
 
 ## Seguridad y permisos
 
@@ -122,6 +138,29 @@ verificó que siguiera abierto.
   job (`application/use_cases/ingest_document.py`). No es explotable hoy; un bug en ese camino daría a
   un chunk otra sensibilidad que la de su fuente. Arreglo: FK compuesta o trigger. **Grande**
   (migración), agrupar con P-01 + P-02. Archive de `matriz-acceso-retrieval`, 2026-10-27.
+- [ ] **S-08** XLSX: el DOM que lxml construye para `styles.xml`, `workbook.xml`, las relaciones y el
+  manifiesto no tiene tope propio de elementos ni de atributos (PPTX sí: `pptx_max_part_elements`,
+  `pptx_max_part_attributes`), y no lo ve `tracemalloc`, así que el techo de 300 MiB de XLSX no lo
+  cuenta. Medido el 2026-10-27 en `XLSXParser.parse`, por RSS: un `styles.xml` de 11,4 MiB con
+  2.000.000 de `<ext/>` (subida de 19,8 KB) pica en 271 MiB y tarda 4,7 s; uno de 7,4 MiB con 200
+  etiquetas de 4000 atributos —admitidas por los topes de forma de S-07— pica en 188 MiB y tarda
+  16 s (verificación de duplicados cuadrática). El tope de 176 MiB descomprimidos permite ~15× eso:
+  GB de RSS, por encima del límite de 1536 MiB del pod. Preexistente, no es forma de nombres.
+  **Medio**. Vía probable: el guard ya distingue la lectura entera de un miembro (`read()`, lo que
+  openpyxl pasa a lxml) de la incremental (`iterparse`); un tope de elementos y atributos para la
+  entera, calibrado con libros reales. Apply de `xlsx-forma-nombres`, 2026-10-27.
+- [ ] **S-09** Guard de forma XML: los mensajes de `ParseError` de `xml_shape_guard.py` interpolan
+  `{part_name!r}` sin acotar, a diferencia de `xlsx_bounds._truncate_for_message`, que acota todo
+  string controlado por el atacante antes de un mensaje, un log o el campo de error persistido. El
+  nombre de la parte sale del zip subido. **Chico**, no bloqueante. RISK-002 del review de
+  `xlsx-forma-nombres`, 2026-10-28.
+- [ ] **S-10** XLS: el techo de 256 MiB de `test_xls_memory_ceiling.py` no cuenta las
+  estructuras globales que xlrd carga al abrir el workbook, antes de proyectar la primera fila.
+  El lente de RISK-003 del review de `ingesta-xls` estimó, por tamaño de asignación a 12 MiB de
+  entrada: NAME ~450-550 MiB, runs de rich-text de la SST ~360 MiB, EXTERNSHEET ~300 MiB,
+  LABELRANGES ~290 MiB y las listas de BOUNDSHEET ~100-180 MiB. Todas quedan bajo los 768 MiB
+  que permite el spec y los 1536 MiB del pod, así que no bloquea. **Chico**, no bloqueante.
+  RISK-003 del review de `ingesta-xls`, 2026-10-28.
 
 ## Deuda técnica y tooling
 
@@ -141,6 +180,11 @@ verificó que siguiera abierto.
 - [ ] **T-07** RELIABILITY-001: el caso e2e de `POST /query` en `test_access_matrix_retrieval.py`
   solo asevera las `sources` fusionadas; una rama léxica muerta pasaría. Hacer que asevere que la rama
   léxica respondió. **Chico**. Archive de `matriz-acceso-retrieval`, 2026-10-27.
+- [ ] **T-08** Test de integración inestable bajo carga:
+  `tests/integration/test_reingest_letter_spaced_pdfs.py::test_reingest_apply_times_out_per_source_and_keeps_enqueuing`
+  (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
+  toca ese archivo. **Chico**: darle margen al timeout o no depender del reloj. Gates de
+  `ingesta-xls`, 2026-10-28.
 
 ## Proceso
 
@@ -190,3 +234,20 @@ verificó que siguiera abierto.
   `apply:dev` y `deploy:dev` (revisión 105) OK; envío real desde la UI entregado en 4 s a la bandeja de
   entrada, con SPF, DKIM y DMARC en pass, y el nombre visible NO choca con `ses:FromAddress`; el reenvío
   antes de 60 s devuelve 429
+- [x] **S-07** XLSX: amplificación por la forma de los nombres XML, el mismo mecanismo que RISK-001
+  de `ingesta-pptx`. `xlsx_bounds.py` (~L228, `[Content_Types].xml`) parsea con `defusedxml`
+  `iterparse` acotando solo bytes y elementos, y openpyxl lee hojas y `sharedStrings` con el mismo
+  `iterparse` (`xlsx_parser.py` ~L74-90). El parser conserva cada nombre expandido distinto
+  `{uri}local` toda la parte y expat copia la URI en cada nombre: con la misma primitiva, URI de
+  64 KiB × 200 nombres = parte de 0,06 MiB y pico de 25,5 MiB (397×); URI de 128 KiB × 400 nombres =
+  0,13 MiB y 100,9 MiB (786×); un mismo nombre repetido es CPU ∝ URI × elementos. Preexistente.
+  **Medio**. Si el lector gobernado de `pptx_bounds.py` (`_MarkupScanner`, URI acotada al
+  declararse, nombres distintos por parte) se extrae a un helper compartido, reusarlo es barato;
+  openpyxl no expone su parser, así que las hojas piden otra vía. Review de `ingesta-pptx`,
+  2026-10-27. **Implementado** por `xlsx-forma-nombres` (2026-10-27): el guard
+  de `pptx_bounds.py` pasó a `xml_shape_guard.py`, compartido con PPTX, y XLSX abre el libro con los
+  tres pasos de `load_workbook` sobre un zip cuyo `open()`/`read()` pasan cada miembro por el guard
+  (`xlsx_max_tag_bytes`, `xlsx_max_xml_name_chars`, `xlsx_max_part_distinct_names`, regla NUL).
+  — cerrado 2026-10-28 por `xlsx-forma-nombres` (commits `e3d56e3b`, `75a2e4b7`, `4c0bbee5`; RISK-001
+  corregido en `cb99f1d7`; archivado en `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/`).
+  S-08 y S-09 siguen abiertos.

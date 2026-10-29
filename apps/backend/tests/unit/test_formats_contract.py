@@ -25,6 +25,8 @@ in the first place).
 
 from __future__ import annotations
 
+import pytest
+
 
 def test_every_registry_key_has_non_empty_format_metadata() -> None:
     """Every key in the REAL parser registry has a non-empty label AND a
@@ -92,3 +94,38 @@ def test_format_max_bytes_entries_reference_real_registered_types_and_real_setti
         assert isinstance(own_cap, int) and own_cap > 0, (
             f"Settings.{attr_name} must be a positive int byte cap, got {own_cap!r}"
         )
+
+
+def test_pptx_format_metadata_lists_only_the_pptx_extension_and_the_global_cap() -> None:
+    """ingesta-pptx: `.pptx` is the ONLY extension advertised for the PPTX
+    MIME (no `.pptm`/`.ppsx`/`.potx`), and PPTX has no format-specific cap —
+    its effective upload cap is the global `upload_max_bytes`."""
+    from mobeats_kb.api.schemas.formats import _FORMAT_META, resolve_max_bytes
+    from mobeats_kb.api.settings import get_settings
+
+    pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    label, extensions = _FORMAT_META[pptx]
+
+    assert extensions == (".pptx",)
+    assert "PowerPoint" in label
+    settings = get_settings()
+    assert resolve_max_bytes(pptx, settings) == settings.upload_max_bytes
+
+
+def test_xls_format_metadata_lists_xls_and_xlt_with_the_xls_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ingesta-xls: `.xlt` shares the MIME and the binary format of `.xls`,
+    and the effective cap is `xls_max_upload_bytes`. The cap is moved off its
+    default so it cannot pass by coinciding with the XLSX cap."""
+    from mobeats_kb.api.schemas.formats import _FORMAT_META, resolve_max_bytes
+    from mobeats_kb.api.settings import Settings
+
+    label, extensions = _FORMAT_META["application/vnd.ms-excel"]
+
+    assert label == "Excel 97-2003 (XLS)"
+    assert extensions == (".xls", ".xlt")
+    monkeypatch.setenv("XLS_MAX_UPLOAD_BYTES", str(7 * 1024 * 1024 + 3))
+    settings = Settings()
+    assert settings.xls_max_upload_bytes != settings.xlsx_max_upload_bytes
+    assert resolve_max_bytes("application/vnd.ms-excel", settings) == 7 * 1024 * 1024 + 3

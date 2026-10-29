@@ -39,7 +39,8 @@ Behaviour (design.md's Product Decisions, D-P1/D-P2/D-P4/D-P5/D-P6/D-P7):
       precede ``date`` (``datetime`` is a ``date`` subclass).
 
 Memory bound (design.md D1-D8), three layers, each charged BEFORE the
-allocation it pays for:
+allocation it pays for — plus the name-shape guard (xlsx-forma-nombres) on
+every XML byte any parser reads:
     1. Container bytes — ``archive_bounds.assert_decompression_within_bounds``,
        reused unmodified, called before ``load_workbook``, outside any
        ``try/except``.
@@ -51,6 +52,22 @@ allocation it pays for:
     3. Streaming projection — ``xlsx_bounds.ProjectionBudget`` charging every
        iterated row, emitted cell count, and rendered output bytes,
        incrementally.
+
+The cost of an XML part is also the SHAPE of its names (backlog S-07, the
+RISK-001 mechanism of ``ingesta-pptx``): openpyxl parses shared strings and
+worksheets with expat (defusedxml ``iterparse``), which keeps every distinct
+expanded name ``{uri}local`` for the whole part, and the manifest, workbook,
+rels and styles with lxml, whose duplicate-attribute check is quadratic in
+the attributes of one tag. Neither parser can be hooked, so the workbook is
+opened through ``_load_workbook``: ``openpyxl.load_workbook``'s own three
+steps (``ExcelReader(...)``, ``.read()``, ``.wb``) with the reader's archive
+replaced by ``xml_shape_guard.GuardedZipFile`` BEFORE ``read()`` runs. Every
+member openpyxl then reads — by ``read()`` or ``open()``, whatever its name,
+including the worksheets the read-only workbook re-opens while iterating —
+passes the guard (``xlsx_max_tag_bytes``, ``xlsx_max_xml_name_chars``,
+``xlsx_max_part_distinct_names``, NUL rule) before openpyxl's parser sees a
+byte. Only what openpyxl reads is guarded: media, printer settings and VML
+it never opens are never rejected for their content.
 
 ``ws.max_row``/``ws.max_column``/``ws.calculate_dimension()`` are NEVER read
 by this module to choose a strategy or pre-allocate anything (design.md D3)
@@ -105,7 +122,8 @@ from __future__ import annotations
 import datetime
 import io
 
-import openpyxl
+from openpyxl.reader.excel import ExcelReader
+from openpyxl.workbook.workbook import Workbook
 
 from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.infrastructure.parsers.archive_bounds import (
@@ -116,6 +134,40 @@ from mobeats_kb.infrastructure.parsers.xlsx_bounds import (
     ProjectionBudget,
     assert_shared_strings_within_bounds,
 )
+from mobeats_kb.infrastructure.parsers.xml_shape_guard import GuardedZipFile, NameShapeCaps
+
+
+def _name_shape_caps(settings: Settings) -> NameShapeCaps:
+    return NameShapeCaps(
+        format_name="XLSX",
+        max_tag_bytes=settings.xlsx_max_tag_bytes,
+        max_xml_name_chars=settings.xlsx_max_xml_name_chars,
+        max_part_distinct_names=settings.xlsx_max_part_distinct_names,
+    )
+
+
+def _projection_budget(settings: Settings) -> ProjectionBudget:
+    """The XLSX budget: XLSX label, ``xlsx_*`` caps. ``XLSParser`` builds
+    the same class with its own label and ``xls_*`` caps."""
+    return ProjectionBudget(
+        format_name="XLSX",
+        max_rows=settings.xlsx_max_rows,
+        max_cells=settings.xlsx_max_cells,
+        max_output_bytes=settings.xlsx_max_output_bytes,
+    )
+
+
+def _load_workbook(raw: bytes, *, data_only: bool, caps: NameShapeCaps) -> Workbook:
+    """``openpyxl.load_workbook(raw, read_only=True, data_only=...)`` —
+    the same three steps, same defaults — reading every member through the
+    name-shape guard. The archive is swapped BEFORE ``read()``, so no member
+    is read unguarded; in read-only mode the workbook keeps this archive and
+    the worksheets re-open their parts through it."""
+    reader = ExcelReader(io.BytesIO(raw), read_only=True, data_only=data_only)
+    reader.archive.close()
+    reader.archive = GuardedZipFile(io.BytesIO(raw), caps)
+    reader.read()
+    return reader.wb
 
 
 def _column_letter(index: int) -> str:
@@ -228,12 +280,14 @@ class XLSXParser(Parser):
 
         Raises:
             ParseError: The zip-container bound rejects the raw bytes; the
-                shared-strings bound rejects the resolved part; the
+                shared-strings bound rejects the resolved part; an XML part
+                crosses a name-shape cap or holds a NUL byte; the
                 row/cell/output projection bound is crossed; the bytes are
                 not a valid XLSX/zip structure; or any other openpyxl
                 exception surfaces while loading.
         """
         settings = get_settings()
+        caps = _name_shape_caps(settings)
 
         # Outside try/except (design.md Sequence Diagram): the diagnostic
         # reaches the operator verbatim instead of being relabelled.
@@ -247,24 +301,23 @@ class XLSXParser(Parser):
             max_shared_strings_bytes=settings.xlsx_max_shared_strings_bytes,
             max_content_types_bytes=settings.xlsx_max_content_types_bytes,
             max_content_types_members=settings.ooxml_max_members,
+            name_shape_caps=caps,
         )
 
-        lines = self._load_and_project(raw, settings, data_only=True)
+        lines = self._load_and_project(raw, settings, caps, data_only=True)
         if not lines:
             # D-P2: the WHOLE projection yielded zero lines under
             # data_only=True — retry once, whole document, data_only=False.
             # The first workbook was already closed+deleted inside
             # _load_and_project's `finally`, so the two peaks are sequential.
-            lines = self._load_and_project(raw, settings, data_only=False)
+            lines = self._load_and_project(raw, settings, caps, data_only=False)
 
         return "\n".join(lines)
 
-    def _load_and_project(self, raw: bytes, settings: Settings, *, data_only: bool) -> list[str]:
-        budget = ProjectionBudget(
-            max_rows=settings.xlsx_max_rows,
-            max_cells=settings.xlsx_max_cells,
-            max_output_bytes=settings.xlsx_max_output_bytes,
-        )
+    def _load_and_project(
+        self, raw: bytes, settings: Settings, caps: NameShapeCaps, *, data_only: bool
+    ) -> list[str]:
+        budget = _projection_budget(settings)
         workbook = None
         try:
             # NOTE (4R review: exception contract, RELI-005/READ-001/
@@ -285,7 +338,7 @@ class XLSXParser(Parser):
             # exception type `parse()` ever raises; anything else escaping
             # would make the ingestion worker's "corrupted or unsupported
             # format" message falsely blame the user's file for OUR bug.
-            workbook = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=data_only)
+            workbook = _load_workbook(raw, data_only=data_only, caps=caps)
             return _project_workbook(workbook, budget)
         except ParseError:
             # Our OWN bound-check failures — never relabelled, the

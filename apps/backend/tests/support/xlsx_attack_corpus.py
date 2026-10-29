@@ -679,3 +679,185 @@ def formula_mixed_workbook() -> bytes:
     return build_package(
         sheets=[sheet], shared_strings=shared_strings_xml(["Label", "Value", "Row2"])
     )
+
+
+# ---------------------------------------------------------------------------
+# XML name-shape attacks (xlsx-forma-nombres, backlog S-07) — the RISK-001
+# shapes of ingesta-pptx, placed in each part openpyxl reads. openpyxl parses
+# shared strings and worksheets with expat (defusedxml ``iterparse``) and the
+# manifest, workbook, rels and styles with lxml, so every shape is exercised
+# in parts of BOTH backends.
+# ---------------------------------------------------------------------------
+
+# Part key -> zip member. Every part here is one openpyxl reads in read-only
+# mode; ``content_types`` is also parsed by ``xlsx_bounds`` itself, first.
+NAME_SHAPE_PARTS: dict[str, str] = {
+    "shared_strings": "xl/sharedStrings.xml",
+    "worksheet": "xl/worksheets/sheet1.xml",
+    "styles": "xl/styles.xml",
+    "workbook": "xl/workbook.xml",
+    "content_types": "[Content_Types].xml",
+}
+
+# What ``name_shape_workbook`` projects to when no cap fires.
+NAME_SHAPE_WORKBOOK_TEXT = "Sheet1 | Producto: 120."
+
+# An extension namespace for fixtures that must NOT trip the URI cap.
+_NS_EXT = "http://example.com/xlsx/extension/2026"
+
+# Namespaces Excel 2016+ really writes.
+_NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_NS_X14AC = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
+_NS_X14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+_NS_X15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+_NS_XR = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+_NS_XR2 = "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2"
+_NS_XR3 = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3"
+
+
+def _with_root_injection(xml: bytes, *, root_attrs: str, children: str) -> bytes:
+    """``xml`` with ``root_attrs`` added to its root element and
+    ``children`` inserted as the root's first children."""
+    text = xml.decode("utf-8")
+    root = text.index("<", text.index("?>") + 2)
+    end = text.index(">", root)
+    if text[end - 1] == "/":
+        raise ValueError("the root element must not be self-closing")
+    return (text[:end] + root_attrs + ">" + children + text[end + 1 :]).encode("utf-8")
+
+
+def _zip_members(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for member, data in members.items():
+            zf.writestr(member, data)
+    return buf.getvalue()
+
+
+def _name_shape_members() -> dict[str, bytes]:
+    return {
+        "[Content_Types].xml": _content_types_xml(
+            sheet_count=1, shared_strings_part="xl/sharedStrings.xml"
+        ),
+        "_rels/.rels": _ROOT_RELS,
+        "xl/workbook.xml": _workbook_xml(["Sheet1"]),
+        "xl/_rels/workbook.xml.rels": _workbook_rels_xml(1),
+        "xl/styles.xml": _STYLES_XML,
+        "xl/sharedStrings.xml": shared_strings_xml(["Producto"]),
+        "xl/worksheets/sheet1.xml": sheet_xml(
+            '<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2"><v>120</v></c></row>',
+            dimension="A1:A2",
+        ),
+    }
+
+
+def name_shape_workbook(
+    part: str,
+    *,
+    root_attrs: str = "",
+    children: str = "",
+    encoding: str = "utf-8",
+    sheet_member: str = "xl/worksheets/sheet1.xml",
+) -> bytes:
+    """A one-sheet workbook (a shared-string header and one number, so it
+    projects to ``NAME_SHAPE_WORKBOOK_TEXT``) whose ``part`` (a key of
+    ``NAME_SHAPE_PARTS``) carries ``root_attrs`` on its root and
+    ``children`` as the root's first children.
+
+    An ``encoding`` other than UTF-8 re-encodes that part WITHOUT its XML
+    declaration and BOM, starting with a newline — the SCOPED-001 shape:
+    expat still infers UTF-16 from the 0x00 in the second byte.
+    ``sheet_member`` stores the worksheet under another member name;
+    openpyxl opens whatever the workbook relationship targets."""
+    members = _name_shape_members()
+    name = NAME_SHAPE_PARTS[part]
+    members[name] = _with_root_injection(members[name], root_attrs=root_attrs, children=children)
+    if encoding != "utf-8":
+        body = members[name].decode("utf-8").split("?>", 1)[1]
+        members[name] = ("\n" + body).encode(encoding)
+    if sheet_member != "xl/worksheets/sheet1.xml":
+        members["[Content_Types].xml"] = members["[Content_Types].xml"].replace(
+            b"/xl/worksheets/sheet1.xml", b"/" + sheet_member.encode()
+        )
+        members["xl/_rels/workbook.xml.rels"] = members["xl/_rels/workbook.xml.rels"].replace(
+            b"worksheets/sheet1.xml", sheet_member.removeprefix("xl/").encode()
+        )
+        members[sheet_member] = members.pop("xl/worksheets/sheet1.xml")
+    return _zip_members(members)
+
+
+def legit_namespaces_workbook() -> bytes:
+    """Control: every part openpyxl reads, except the manifest (which only
+    ever has its own namespace), carries the root namespaces Excel 2016+
+    writes (``mc:Ignorable`` with ``x14ac``/``xr``/``xr2``/``xr3``, an
+    ``xr:uid`` GUID) and the styles part an ``extLst`` with GUID extension
+    URIs, as Excel writes it."""
+    real_root = (
+        f' xmlns:mc="{_NS_MC}" mc:Ignorable="x14ac xr xr2 xr3" xmlns:x14ac="{_NS_X14AC}"'
+        f' xmlns:xr="{_NS_XR}" xmlns:xr2="{_NS_XR2}" xmlns:xr3="{_NS_XR3}"'
+    )
+    ext_list = (
+        f'<extLst><ext uri="{{EB79DEF2-80B8-43e5-95BD-54CBDDF9020C}}" xmlns:x14="{_NS_X14}">'
+        '<x14:slicerStyles defaultSlicerStyle="SlicerStyleLight1"/></ext>'
+        f'<ext uri="{{9260A510-F301-46a8-8635-F512D64BE5F5}}" xmlns:x15="{_NS_X15}">'
+        '<x15:timelineStyles defaultTimelineStyle="TimeSlicerStyleLight1"/></ext></extLst>'
+    )
+    injections = {
+        "shared_strings": (real_root, ""),
+        "worksheet": (real_root + ' xr:uid="{00000000-0001-0000-0000-000000000000}"', ""),
+        "styles": (real_root, ext_list),
+        "workbook": (real_root + ' xr:uid="{6C3A1F2E-0B7D-4E55-9A1C-3F1E2D4B5A60}"', ""),
+    }
+    members = _name_shape_members()
+    for part, (root_attrs, children) in injections.items():
+        name = NAME_SHAPE_PARTS[part]
+        members[name] = _with_root_injection(
+            members[name], root_attrs=root_attrs, children=children
+        )
+    return _zip_members(members)
+
+
+def long_namespace_distinct_names_workbook(part: str, *, uri_chars: int, names: int) -> bytes:
+    """RISK-001 shape A: ONE namespace URI of ``uri_chars`` characters and
+    ``names`` distinct element names in it. expat keeps a copy of the URI in
+    every distinct expanded name for the whole part, so the part costs
+    ~uri x names while its bytes grow only with ``names``."""
+    uri = "urn:" + "u" * (uri_chars - 4)
+    children = "".join(f"<x:n{i}/>" for i in range(names))
+    return name_shape_workbook(part, root_attrs=f' xmlns:x="{uri}"', children=children)
+
+
+def same_long_name_repeated_workbook(part: str, *, uri_chars: int, repeats: int) -> bytes:
+    """RISK-001 shape B: ONE name in a ``uri_chars`` namespace repeated
+    ``repeats`` times. Memory stays flat; CPU grows with uri x elements
+    (expat copies the URI into every name it expands, and lxml rebuilds
+    ``{uri}local`` on every ``.tag`` read)."""
+    uri = "urn:" + "u" * (uri_chars - 4)
+    return name_shape_workbook(part, root_attrs=f' xmlns:x="{uri}"', children="<x:e/>" * repeats)
+
+
+def attribute_flood_workbook(part: str, *, attributes: int) -> bytes:
+    """RISK-001 shape C: ONE element with ``attributes`` distinct short
+    attributes. expat builds every attribute of a tag before any callback,
+    and lxml's duplicate-attribute check is quadratic in them. Under the tag
+    cap (a few bytes per attribute) it is also the distinct-name flood: one
+    element, so the manifest's element cap cannot fire first."""
+    attrs = "".join(f' a{i}="1"' for i in range(attributes))
+    return name_shape_workbook(
+        part, root_attrs=f' xmlns:x="{_NS_EXT}"', children=f"<x:ext{attrs}/>"
+    )
+
+
+def bomless_utf16_tag_flood_workbook(part: str, *, attributes: int, encoding: str) -> bytes:
+    """SCOPED-001 shape D: ``part`` in ``encoding`` with no declaration and
+    no BOM, starting with a newline. Its flood tag opens with ``z="∀>"``:
+    U+2200's code unit holds 0x22, a quote to a reader of UTF-8 bytes, right
+    before the ``>``, so such a reader would see the tag end there while
+    expat goes on to build the ``attributes`` that follow."""
+    attrs = "".join(f' a{i}="1"' for i in range(attributes))
+    return name_shape_workbook(
+        part,
+        root_attrs=f' xmlns:x="{_NS_EXT}"',
+        children=f'<x:ext z="∀>"{attrs}/>',
+        encoding=encoding,
+    )

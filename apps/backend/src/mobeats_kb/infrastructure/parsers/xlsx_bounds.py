@@ -4,14 +4,16 @@ ingest-xlsx-source-type, design.md D1/D7/D8. Mirrors ``json_bounds.py``'s
 discipline (format-agnostic, no ``Settings`` import, only raw bytes + numeric
 bounds in) and ``archive_bounds.py``'s governed-read discipline (never trust
 a header-declared size; only bytes ACTUALLY produced by decompression count
-against a cap). ``XLSXParser`` is the only caller today; it reads ``Settings``
-itself and passes the numbers in.
+against a cap). ``XLSXParser`` calls every helper here; ``XLSParser`` (ingesta-xls)
+reuses only ``ProjectionBudget``, with its own format label. Each reads
+``Settings`` itself and passes the numbers in.
 
 Three independent mechanisms:
 
 1. ``assert_shared_strings_within_bounds`` — a pre-load governed read of the
-   shared-strings part ALONE, capped in bytes, run BEFORE
-   ``openpyxl.load_workbook`` is ever called. This exists because
+   shared-strings part ALONE, capped in bytes, run BEFORE the workbook is
+   ever loaded (``xlsx_parser._load_workbook``, openpyxl's ``load_workbook``
+   steps). This exists because
    ``ExcelReader.read()`` calls ``read_strings()`` unconditionally, before
    any worksheet exists (design.md Technical Approach) — no per-row budget
    can ever see this cost, since it is paid entirely inside
@@ -78,6 +80,14 @@ Three independent mechanisms:
      moment it is examined, mirroring
      ``reader/strings.py:read_string_table``'s own ``node.clear()``
      discipline — the tree is never retained.
+   - The name-shape guard (``xml_shape_guard``, xlsx-forma-nombres): the
+     manifest's bytes pass it before ``iterparse`` sees them, because the
+     byte and element caps above do not bound the SHAPE of its names (a
+     512 KiB manifest with a long namespace URI behind its ~1024 elements
+     would hold ~uri x names). Only the manifest is parsed here; the
+     shared-strings part is only counted in bytes, never parsed, so it needs
+     no guard here — openpyxl's own read of every part is guarded in
+     ``xlsx_parser._load_workbook``.
 
 3. ``ProjectionBudget`` — three INDEPENDENT counters, each with its own cap
    and its own ``ParseError`` message naming its own setting, mirroring
@@ -113,6 +123,7 @@ import defusedxml.ElementTree as DefusedElementTree
 from defusedxml.common import DefusedXmlException
 
 from mobeats_kb.infrastructure.parsers.base import ParseError
+from mobeats_kb.infrastructure.parsers.xml_shape_guard import GuardedPartStream, NameShapeCaps
 
 _CONTENT_TYPES_PART = "[Content_Types].xml"
 
@@ -185,7 +196,11 @@ class _BoundedBinaryReader:
 
 
 def _resolve_shared_strings_part_name(
-    archive: zipfile.ZipFile, *, max_content_types_bytes: int, max_content_types_members: int
+    archive: zipfile.ZipFile,
+    *,
+    max_content_types_bytes: int,
+    max_content_types_members: int,
+    name_shape_caps: NameShapeCaps,
 ) -> str | None:
     """Resolve the shared-strings member's zip path via ``[Content_Types].xml``
     — mirrors openpyxl 3.1.5's own ``ExcelReader.read_manifest`` +
@@ -221,7 +236,11 @@ def _resolve_shared_strings_part_name(
         return None
 
     with entry_ctx as entry:
-        bounded_entry = _BoundedBinaryReader(entry, max_bytes=max_content_types_bytes)
+        bounded_entry = GuardedPartStream(
+            _BoundedBinaryReader(entry, max_bytes=max_content_types_bytes),  # type: ignore[arg-type]
+            _CONTENT_TYPES_PART,
+            name_shape_caps,
+        )
         result: str | None = None
         depth = 0
         element_count = 0
@@ -268,6 +287,7 @@ def assert_shared_strings_within_bounds(
     max_shared_strings_bytes: int,
     max_content_types_bytes: int,
     max_content_types_members: int,
+    name_shape_caps: NameShapeCaps,
 ) -> None:
     """Governed chunked read of the shared-strings part ONLY, after
     resolving it through a governed, bounded read of ``[Content_Types].xml``
@@ -282,6 +302,8 @@ def assert_shared_strings_within_bounds(
         max_content_types_members: Maximum allowed direct-child ``Override``
             (or any other) element count in ``[Content_Types].xml``,
             inclusive — reuses ``ooxml_max_members``.
+        name_shape_caps: The name-shape caps ``[Content_Types].xml``'s bytes
+            pass before they are parsed (``xml_shape_guard``).
 
     Returns:
         ``None`` if there is no shared-strings part, or it is at/under the
@@ -289,7 +311,7 @@ def assert_shared_strings_within_bounds(
 
     Raises:
         ParseError: If ``[Content_Types].xml`` itself crosses either of its
-            two caps; if the resolved shared-strings part's governed-read
+            two caps or a name-shape cap; if the resolved shared-strings part's governed-read
             byte total crosses ``max_shared_strings_bytes``; if the archive
             is not a valid zip; or if ``[Content_Types].xml`` declares a
             part that does not exist in the archive.
@@ -300,6 +322,7 @@ def assert_shared_strings_within_bounds(
                 archive,
                 max_content_types_bytes=max_content_types_bytes,
                 max_content_types_members=max_content_types_members,
+                name_shape_caps=name_shape_caps,
             )
             if part_name is None:
                 return  # missing part charges 0, not an error (D7/D10)
@@ -344,6 +367,14 @@ class ProjectionBudget:
 
     Three INDEPENDENT counters, each with its own cap and its own
     ``ParseError`` message naming its own setting — see module docstring.
+
+    Shared by the two spreadsheet parsers (ingesta-xls, spec
+    xls-projection-budget). ``format_name`` ("XLSX", "XLS") prefixes every
+    message and, lower-cased, names every setting —
+    ``{format}_max_rows``, ``{format}_max_cells``,
+    ``{format}_max_output_bytes`` — the ``NameShapeCaps.format_name``
+    pattern, so a label and its setting names cannot disagree. The default
+    keeps the XLSX messages byte-identical for callers that predate XLS.
     """
 
     __slots__ = (
@@ -353,22 +384,35 @@ class ProjectionBudget:
         "max_rows",
         "max_cells",
         "max_output_bytes",
+        "format_name",
     )
 
-    def __init__(self, *, max_rows: int, max_cells: int, max_output_bytes: int) -> None:
+    def __init__(
+        self,
+        *,
+        max_rows: int,
+        max_cells: int,
+        max_output_bytes: int,
+        format_name: str = "XLSX",
+    ) -> None:
         self.rows = 0
         self.cells = 0
         self.output_bytes = 0
         self.max_rows = max_rows
         self.max_cells = max_cells
         self.max_output_bytes = max_output_bytes
+        self.format_name = format_name
+
+    def _setting(self, cap: str) -> str:
+        return f"{self.format_name.lower()}_{cap}"
 
     def charge_row(self) -> None:
         """Register one more iterated row, BEFORE anything in it is rendered."""
         self.rows += 1
         if self.rows > self.max_rows:
             raise ParseError(
-                f"XLSX worksheet has more than {self.max_rows} rows (xlsx_max_rows exceeded)."
+                f"{self.format_name} worksheet has more than {self.max_rows} rows "
+                f"({self._setting('max_rows')} exceeded)."
             )
 
     def charge_cells(self, n: int) -> None:
@@ -377,8 +421,8 @@ class ProjectionBudget:
         self.cells += n
         if self.cells > self.max_cells:
             raise ParseError(
-                f"XLSX worksheet emits more than {self.max_cells} cell values "
-                "(xlsx_max_cells exceeded)."
+                f"{self.format_name} worksheet emits more than {self.max_cells} cell values "
+                f"({self._setting('max_cells')} exceeded)."
             )
 
     def charge_output(self, line: str) -> None:
@@ -386,6 +430,6 @@ class ProjectionBudget:
         self.output_bytes += len(line.encode("utf-8"))
         if self.output_bytes > self.max_output_bytes:
             raise ParseError(
-                f"XLSX projected output exceeds the configured cap of "
-                f"{self.max_output_bytes} bytes (xlsx_max_output_bytes)."
+                f"{self.format_name} projected output exceeds the configured cap of "
+                f"{self.max_output_bytes} bytes ({self._setting('max_output_bytes')})."
             )
