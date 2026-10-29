@@ -3,7 +3,7 @@
 | Campo | Valor |
 |-------|-------|
 | Versión | **0.12.0** — liberada como `v0.12.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`) |
-| Fecha | 2026-08-18 (release) · **doc auditado completo el 2026-10-29 contra `origin/dev` en `cd11c20c`** (rutas, migraciones, puertos, values de Helm, jobs de CI y pendientes contra el código; las cifras de tests de §7 no se re-midieron) |
+| Fecha | 2026-08-18 (release) · **doc auditado completo el 2026-10-29 contra `origin/dev` en `cd11c20c`** (rutas, migraciones, puertos, values de Helm, jobs de CI y pendientes contra el código; las cifras de tests de §7 se actualizaron con su fecha y su fuente) |
 | Rama | `dev` **ya NO coincide** con el release: sobre `v0.12.0` entraron la cadena de identidad (Google Workspace + token propio), el modelo de **Áreas, Niveles y Proyectos personales**, la **sincronización de Google Drive**, streaming e hilo de conversación, usuarios e invitaciones e ingesta **PPTX/XLS**, todo sin tag (`[Unreleased]` en el CHANGELOG). Último commit del release: `e4dab62` |
 | Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.12.0`) |
 | Último release | **`v0.12.0`** — ingesta tabular y respuesta honesta: entran **Markdown, JSON, XLSX y CSV** (de 3 a 7 tipos de archivo), las preguntas de agregación sobre una fuente tabular se **rechazan** en vez de contestarse con un total calculado sobre una muestra, y el badge del chat pasa a decir lo que realmente mide (`retrieval_agreement`) |
@@ -673,15 +673,24 @@ El *por qué* de cada decisión está en su
   corrió TDD estándar en vez del `strict_tdd: true` del proyecto, por directiva explícita de
   velocidad (una sola tarea recibió un RED observado antes del GREEN). Cobertura de módulos por
   bloque ≥ 90% (frontend Vitest ≥ 80%).
-- **1467 tests backend + 1 skipped, exit 0, cobertura 89%** — cifra del árbol final de `v0.12.0`, **ya vencida**: la corrida más reciente registrada en el repo da **1963 passed / 1 skipped** ([`multi-domain-workspace-access/reviews/ledger.md:82`](../../openspec/changes/archive/multi-domain-workspace-access/reviews/ledger.md)). **Esta auditoría de docs no volvió a correr la suite**, así que la cifra nueva se cita con su fuente, no se declara como medición propia. Fue medida con
-  medidos con `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados.
-  <br>El suite **no-integración** son **1145 tests en ~11 min**; la corrida local completa está
-  hoy en **~50-72 min**, así que **CI es el gate autoritativo** (`test:backend` con servicios
-  pre-calentados, `test:backend:memory`, `test:frontend`) y la corrida completa local se difiere
-  por protocolo.
-  <br>Crecimiento desde el tag: 1113 (merge `50b0dbfd`) → 1136 (`sources-debt-paydown`) → 1220
-  (2026-08-14) → 1416 (XLSX) → **1467** (guard + CSV). Los tres cambios de `v0.12.0` sumaron
-  ~4.500 líneas de test: ~2.311 (XLSX), ~1.544 (guard) y ~621 (CSV).
+- **Dónde está el número vigente.** Las cifras de tests de este documento son una foto fechada,
+  no un contador: la de `v0.12.0` (1467 backend / 489 frontend) quedó vencida porque cada cambio
+  posterior registró su corrida en su propio ledger y nadie la copió acá. **El número vigente se
+  consulta en la última fila de `gates` de `openspec/metrics/sdd-cycle-times.jsonl`, o en el
+  pipeline de CI**, que es el gate autoritativo.
+- **Backend al 2026-10-29 (`origin/dev` `cd11c20c`): 4229 tests colectados** — 3025 unit + 1200
+  integración + 4 en otras carpetas (`pytest --collect-only`, **colectados, no ejecutados**). La
+  última corrida completa ejecutada es la de los gates de `ingesta-xls` (2026-10-28): **4110
+  colectados, 1 fallo y 1 skip**; el fallo es el test inestable bajo carga **T-08**
+  (`pendientes.md`), que pasa 3/3 aislado. Los 119 de diferencia son los tests de
+  `matriz-acceso-retrieval`, `reporte-accesos` y del escape de invitaciones, que pasaron en sus
+  propios gates pero todavía no corrieron todos juntos en local; los corre CI. **Cobertura del
+  backend: sin medición local reciente** — en local se corre con `--no-cov` porque la cobertura
+  cuesta 2,4× el tiempo; el número lo produce CI.
+  <br>Tiempos medidos (2026-08-31, en `CLAUDE.md`): suite completa **37,2 min sin cobertura** y
+  **89,1 min con cobertura**; los dos archivos `*_memory_ceiling.py` dominan el tiempo de unit y
+  se corren aparte. Por eso **CI es el gate autoritativo** (`test:backend` con servicios
+  pre-calentados, `test:backend:memory`, `test:frontend`).
 - **La integración se ejercita de verdad en CI, y no puede volver a saltarse en silencio**
   (`v0.11.0`): `test:backend` levanta Postgres (pgvector), Valkey, MinIO y OpenSearch como
   `services:` del job, y `KB_REQUIRE_INTEGRATION=1` hace que un skip por falta de infraestructura
@@ -701,11 +710,11 @@ El *por qué* de cada decisión está en su
   índice de **producción**).
 - **E2E backend**: flujo HTTP real → RBAC → cola → worker → chunks bajo RLS, con aislamiento cross-tenant.
 - **E2E frontend**: 13 escenarios Playwright en 4 specs (prod build, OIDC mock).
-- **Frontend**: **489 tests + 2 skipped** sobre el árbol final de `v0.12.0` — **también vencida**: la corrida más reciente registrada da **130 archivos / 1237 passed + 2 skipped** ([`multi-domain-workspace-access/tasks.md:58`](../../openspec/changes/archive/multi-domain-workspace-access/tasks.md)); el salto grande viene de la migración de la UI, no de crecimiento incremental. Sin re-medir acá. Los 2
-  skipped son los de cuarentena, **pre-existentes** (ver §9). Crecimiento desde el tag: 385 (merge
-  `50b0dbfd`) → 435 (`sources-debt-paydown`) → 479 (2026-08-14) → **489** (badge de concordancia).
-  Cobertura medida en la corrida del 2026-08-14: 86.22% statements / 82.11% branches /
-  86.25% functions / 87.60% lines — los cuatro umbrales pasan.
+- **Frontend al 2026-10-28 (gates de `ingesta-xls`): 213 archivos, 2332 passed, cobertura 94,57%
+  de statements** (gate: 80%). Vale para `origin/dev` al 2026-10-29: desde esa corrida no cambió
+  ningún archivo de `apps/frontend`. Siguen los 2 tests en cuarentena con `it.skip`, **pre-existentes**
+  (T-03 en `pendientes.md`). Con cobertura la suite tarda ~15-34 min, así que va en background y
+  nunca en paralelo con la del backend (ver `CLAUDE.md`).
 - **Gates de arquitectura**: `import-linter` (**3 contratos KEPT** — capas hexagonales, pureza de
   `domain`/`application`/`ports`/`rag`, y "solo los adapters tocan SDKs de infra") +
   `test_otel_purity.py` (AST-walk que confina el SDK de OTel fuera de las capas puras) + guardrail
