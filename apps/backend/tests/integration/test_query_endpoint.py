@@ -8,11 +8,13 @@ STRICT TDD: these tests were written FIRST (RED) before query.py was wired (GREE
 
 Infrastructure:
   - Postgres: pgvector/pgvector:pg16 + alembic upgrade head + mobeats_app role (RLS)
-  - OpenSearch: opensearch_container fixture from conftest.py (module-scoped)
+  - OpenSearch: NOT used. Every test injects ``_FakeSearch`` (lexical branch always
+    empty), so the BM25 half and its collection filter are not exercised here; the real
+    index is covered by test_access_matrix_retrieval.py and test_opensearch_adapter.py
   - Real RS256 JWT via make_jwt_token + fake_jwks (conftest B2, no real Keycloak)
   - Fake LLM: _FakeLLM (hereda de LLMPort) con resultados fijos de tool/generate
-  - Fake Embedding: returns fixed 1024-dim zero vector
-  - Real OpenSearch adapter (testcontainer) for lexical_search (returns empty — no indexed docs)
+  - Fake Embedding: returns the fixed 1024-dim unit vector the seeded chunks carry
+  - Fake search (``_FakeSearch``) for lexical_search: always returns []
   - Real Postgres sessionmaker (testcontainer) for PgVectorRetrievalAdapter
 
 Patterns reused:
