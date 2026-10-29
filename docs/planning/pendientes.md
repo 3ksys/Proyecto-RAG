@@ -70,7 +70,9 @@ verificó que siguiera abierto.
 - [ ] **I-01** OCR de PDFs escaneados: pospuesto por decisión del usuario, no cancelado. Engram
   #2013, 2026-08-18. La mitad PPTX de este punto está **implementada** por `ingesta-pptx`
   (embarcada y archivada el 2026-10-27 en `openspec/changes/archive/2026-10-27-ingesta-pptx/`): el
-  punto queda abierto solo por OCR.
+  punto queda abierto solo por OCR. Nota 2026-10-29: PPTX **validado en dev** (deploy de `20d0f114`,
+  revisión 107): un `.pptx` con título, cuadro de texto, notas del orador y tabla, subido desde
+  "Gestión de fuentes", quedó Completado y el chat respondió con datos que solo estaban en él.
 - [ ] **I-02** El techo de 300 MiB de XLSX no está validado contra el límite de memoria del pod: falta
   medir un workbook cerca de los caps en Linux. Archive de `ingest-xlsx-source-type`, 2026-08-17.
 - [ ] **I-03** Proyección de CSV/XLSX: una columna sin nombre se etiqueta por letra (`L: ARS`) y una
@@ -95,6 +97,8 @@ verificó que siguiera abierto.
   `.xls` — cerrado 2026-10-28 por `ingesta-xls` (commits `12150091` parser, `3f120405` registro,
   `8ebf0cef` y `913066e7` correcciones del review; archivado en
   `openspec/changes/archive/2026-10-28-ingesta-xls/`). El punto sigue abierto por `.doc`, diferido.
+  Nota 2026-10-29: `.xls` **validado en dev** (deploy de `20d0f114`, revisión 107): un `.xls` subido
+  desde "Gestión de fuentes" quedó Completado y el chat respondió con datos que solo estaban en él.
 - [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
   así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
   DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
@@ -123,6 +127,13 @@ verificó que siguiera abierto.
   los 3 Admin 120 docs; Capacitaciones N1 y Talento Humano N1 86 (incluyen los 74 R de Capacitaciones);
   Comercial & Ventas N1 44; el resto 12. 8 de 13 usuarios siguen en Pendiente. Ningún usuario está
   hoy en Producto N2/N3, así que la observación (1) no afecta a nadie todavía.
+  **Parte A verificada además de punta a punta en dev el 2026-10-29** (deploy de `20d0f114`, revisión
+  107), con un usuario real de Capacitaciones Nivel 1 (matriz: su área P/R/C, todas las áreas P,
+  Talento Humano R) y cinco documentos marcadores: vio Capacitaciones C, Talento Humano R y
+  Administración y Finanzas P; **no** vio Talento Humano C ni Administración y Finanzas R. La consulta
+  de control como Admin recuperó los cinco, y preguntados uno por uno, los dos prohibidos respondieron
+  "no hay información". Los datos de prueba se borraron después. S-01 sigue abierto solo por compartir
+  el reporte con Tekiio.
 - [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
   aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
   2026-09-02.
@@ -190,6 +201,10 @@ verificó que siguiera abierto.
 
 - [ ] **X-01** No hay release desde `v0.12.0` (2026-08-19): ~1350 commits en `dev` sin taggear, y
   `docs/architecture/estado-actual.md` quedó desactualizado (revisado por última vez el 2026-09-02).
+  Nota 2026-10-29: `estado-actual.md` recibió una actualización **parcial** (ingesta PPTX/XLS,
+  forma de nombres XLSX, matriz y reporte de accesos); el resto del trabajo posterior al 2026-09-02
+  (Drive, Áreas, streaming, usuarios e invitaciones, entre otros) sigue sin reflejarse ahí ni en
+  `[Unreleased]` del `CHANGELOG.md`.
 - [ ] **X-02** La nota de `CLAUDE.md` sobre "10% de citas sin resolver" quedó vieja: hoy son 27 de
   2126 (ver T-02).
 - [ ] **X-03** Registrar los nuevos requerimientos de UAT. Engram #3293, 2026-10-22.

@@ -102,7 +102,7 @@ flowchart TB
 | **Amazon EKS** | Control plane, K8s 1.35, endpoint **privado** | Orquestación. Acceso por túnel SSM | `endpoint_public_access=false` |
 | **Managed Node Group** | 1× `m7g.large` (Graviton arm64, 2 vCPU/8 GiB), desired 1 / min 1 / max 3 | Corre todos los pods + add-ons. SSM habilitado (jump host al endpoint privado) | arm64 debe matchear la imagen arm64 del runner |
 | **api** (FastAPI) | pod · 1 réplica | Sirve `/query`, `/validate`, `/sources`. RAG in-process (query_analyzer → retriever → reranker → generator/validator). Valida el **token de sesión propio** (RS256, por `kid`) y resuelve la identidad contra RDS en cada request | IRSA → Bedrock/S3/OpenSearch |
-| **worker** (Arq) | pod · 1 réplica | Ingesta async: S3 → parse (PDF/DOCX/TXT/MD/JSON/XLSX/CSV — 7 tipos, el registry de `parser_factory.py` es la fuente) → chunk → embed (Cohere) → persist (pgvector) → index (OpenSearch). Cola vía Valkey | Retry + dead-letter |
+| **worker** (Arq) | pod · 1 réplica | Ingesta async: S3 → parse (PDF/DOCX/TXT/MD/JSON/XLSX/CSV/PPTX/XLS — 9 tipos de contenido, 10 extensiones contando `.xlt`; el registry de `parser_factory.py` es la fuente) → chunk → embed (Cohere) → persist (pgvector) → index (OpenSearch). Cola vía Valkey | Retry + dead-letter |
 | **frontend** (Next.js 14) | pod · 1 réplica | SPA del chat. OIDC Auth Code + PKCE contra Google; canjea el code por el token de sesión en `POST /auth/session`. Respuestas citadas, badge de concordancia y tokens/costo | `NEXT_PUBLIC_*` horneadas en build |
 | **Add-ons** | ALB Controller · EBS CSI · External Secrets | Provisionan el ALB, volúmenes EBS gp3 y sincronizan Secrets Manager → K8s Secrets | Los 3 con IRSA |
 
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ### 3.2 Ingesta (worker)
 
-`POST /sources` (alta + encola) → upload a **S3** `{org_id}/{source_id}/{filename}` → el **worker** baja el raw → parsea (PDF/DOCX/TXT/MD/JSON/XLSX/CSV) → chunkea (≤2048 chars, límite de Cohere) → embebe (**Cohere**) → persiste en **pgvector** → indexa en **OpenSearch** → marca la source `completed`/`failed`. Cola y estado vía **Valkey**.
+`POST /sources` (alta + encola) → upload a **S3** `{org_id}/{source_id}/{filename}` → el **worker** baja el raw → parsea (PDF/DOCX/TXT/MD/JSON/XLSX/CSV/PPTX/XLS) → chunkea (≤2048 chars, límite de Cohere) → embebe (**Cohere**) → persiste en **pgvector** → indexa en **OpenSearch** → marca la source `completed`/`failed`. Cola y estado vía **Valkey**.
 
 ---
 

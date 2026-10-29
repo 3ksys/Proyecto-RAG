@@ -18,6 +18,10 @@ Este directorio contiene las guías de setup del entorno de desarrollo y CI.
 | `unclassified-collections-runbook.md` | Detectar y clasificar las colecciones que quedaron sin `sensitivity` tras el eje de acceso MVP1 (su corpus es invisible para todos, sin ningún error) |
 | `consulta-multi-area-coleccion-deploy-runbook.md` | Deploy de la migración `a6b7c8d9e0f1` (alcance por selección): medir el backfill antes, ventana avisada, **fix forward** y nunca volver a la imagen anterior, límites del downgrade |
 | `invitaciones-ses-runbook.md` | Encender el envío de invitaciones por SES en dev (checklist SES, variables `ses_*` de Terraform antes del flag del chart, verificación con un envío real, rollback = flag apagado) |
+| `admin-content-grants-runbook.md` | Áreas sin filas del Admin (grants de contenido después del deploy), y §Reporte de accesos: `python -m mobeats_kb.infrastructure.ops.access_report` (quién ve qué, solo lectura, sin emails) |
+| `evaluate-answers-runbook.md` | Evaluación de respuestas con la herramienta de operador `evaluate_answers` (dataset fuera de Git, reporte JSON comparable entre corridas) |
+| `reingest-letter-spaced-pdfs-runbook.md` | Re-ingesta de PDFs letra-espaciados |
+| `service-account-drive-unidad-compartida.md` | Service account de GCP contra una Unidad compartida de Drive (identidad, permisos y prueba de lectura) |
 | `reset-dev-runbook.md` | Vaciar y resembrar `dev` de punta a punta (dos jobs manuales del pipeline; el vaciado es irreversible y pide confirmación tipeada) |
 
 ## Referencias

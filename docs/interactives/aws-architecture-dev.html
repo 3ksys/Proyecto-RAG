@@ -371,7 +371,7 @@
       fn:"Sirve /query, /validate, /sources, etc. Corre el pipeline RAG en proceso (query_analyzer → retriever → reranker → generator/validator). Valida el JWT de Cognito.",
       sec:"IRSA → Bedrock / S3 / OpenSearch, sin claves estáticas. Corre en el nodo (sin costo aparte)." },
     { id:"worker", layer:"compute", name:"worker (Arq)", kind:"pod · 1 réplica", cost:0, type:"free",
-      fn:"Ingesta asíncrona: baja el raw de S3 → parsea (PDF/DOCX/TXT) → chunkea → embebe (Cohere) → persiste en pgvector → indexa en OpenSearch. Cola vía Valkey.",
+      fn:"Ingesta asíncrona: baja el raw de S3 → parsea (PDF/DOCX/TXT/MD/JSON/XLSX/CSV/PPTX/XLS) → chunkea → embebe (Cohere) → persiste en pgvector → indexa en OpenSearch. Cola vía Valkey.",
       sec:"Mismo IRSA del backend. Retry + dead-letter (Arq)." },
     { id:"frontend", layer:"compute", name:"frontend (Next.js 14)", kind:"pod · 1 réplica", cost:0, type:"free",
       fn:"SPA del chat. OIDC Authorization Code + PKCE contra Cognito, respuestas citadas, badge de confianza y de tokens/costo. Llama al api por su subdominio HTTPS.",
