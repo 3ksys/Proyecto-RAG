@@ -229,3 +229,42 @@ Lo que hay que saber antes de correrlo:
 Volver a correr `admin_grants_job detect`: el Job tiene que terminar **Complete**, con
 `areas visibles` mayor que cero y `filas Admin faltantes: 0`. Y el control funcional: el
 Admin tiene que ver el área en el selector de colección del chat y en `GET /collections`.
+
+## Reporte de accesos (quién ve qué)
+
+Herramienta de solo lectura para validar con el cliente la configuración Área + Nivel. Contesta
+"quién puede ver qué" con la MISMA resolución que usa producción (`resolve_access`, filas del
+Nivel o filas Admin, solo colecciones clasificadas). Spec: `access-report`.
+
+```bash
+apps/backend/scripts/kubectl-dev.sh exec -n mobeats-kb-dev deploy/mobeats-kb-api --   python -m mobeats_kb.infrastructure.ops.access_report --org-id <uuid-org>
+# o, con el túnel ya abierto:
+kubectl exec -n mobeats-kb-dev deploy/mobeats-kb-api --   python -m mobeats_kb.infrastructure.ops.access_report --org-id <uuid-org> --format json
+```
+
+- Usa el `APP_DATABASE_URL` que el pod ya tiene (rol `mobeats_app`, con RLS) y setea solo
+  `app.current_org_id`: las seis tablas que lee se aíslan por organización, no por usuario.
+- Abre una transacción `READ ONLY` que siempre termina en `rollback`: no puede escribir.
+- `--format text` (default) es para leer; `--format json` trae el detalle completo sin compactar.
+- Exit `1` si la organización no tiene áreas (o el UUID no existe: bajo RLS se ve igual); exit `2`
+  si el `--org-id` no es un UUID.
+- No imprime emails (ni siquiera los lee); sí imprime `display_name`. Tratarlo igual como dato
+  interno: compartir con el cliente por su canal, no en issues ni chats.
+
+Qué significa cada sección:
+
+1. **Colecciones**: área, sensibilidad (`P` Público interno, `R` Restringido, `C` Confidencial),
+   fuentes activas (no borradas) e indexadas (`status = 'completed'`).
+2. **Matriz configurada**: cada Área + Nivel (con su alias) y una fila `ADMIN` (todos los Admin),
+   con las carpetas habilitadas por área y `docs` = documentos indexados que alcanza. Si un sujeto
+   tiene `P` en TODAS las áreas se muestra una vez como "P en todas las áreas", seguido solo de las
+   áreas donde tiene más que `P`.
+3. **Usuarios**: nombre, estado y sujeto (`ADMIN`, `ADMIN + Área N#`, `Área N#` o
+   `sin área/nivel`), con lo que alcanza.
+
+**Observaciones** lista solo hechos objetivos, sin juzgar qué debería querer el cliente:
+
+- *sin clasificar: nadie la ve* — colección sin sensibilidad o sin área; ningún grant la alcanza.
+- *salto de sensibilidad* — en un área, un sujeto tiene `R` o `C` sin `P`.
+- *sin área/nivel* — usuario que no es Admin y no tiene Nivel: no ve nada.
+- *fuentes sin indexar* — colección con fuentes activas que todavía no terminaron de indexarse.

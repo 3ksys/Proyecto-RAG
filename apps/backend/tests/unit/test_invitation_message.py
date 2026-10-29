@@ -71,19 +71,20 @@ def test_invitation_message_strips_the_name_it_keeps() -> None:
 def test_invitation_message_escapes_name_and_link_in_html() -> None:
     message = build_invitation_message(
         to="x@tekiio.com",
-        recipient_name="<script>alert(1)</script>",
+        recipient_name='<script>alert("1")</script>',
         app_url='https://x"><script>alert(2)</script>',
     )
 
     html = message.html
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
-    assert "<script>alert(1)" not in html
+    # The quotes pin quote=True on the name too, not only on the link.
+    assert "&lt;script&gt;alert(&quot;1&quot;)&lt;/script&gt;" in html
+    assert "<script>alert(" not in html
     escaped_link = "https://x&quot;&gt;&lt;script&gt;alert(2)&lt;/script&gt;"
     assert f'<a href="{escaped_link}">{escaped_link}</a>' in html
     assert 'https://x"><script>' not in html
     assert "<script" not in html
     # The plain-text part is not markup: it keeps the values verbatim.
-    assert message.text.startswith("Hola <script>alert(1)</script>:")
+    assert message.text.startswith('Hola <script>alert("1")</script>:')
     assert 'entrá a https://x"><script>alert(2)</script> con' in message.text
 
 

@@ -104,6 +104,25 @@ verificó que siguiera abierto.
 - [ ] **S-01** Sensibilidad y acceso a la información (punto aparte que el usuario pospuso). La
   clasificación de los documentos es del admin de la KB (Tekiio); de nuestro lado queda la oferta de un
   listado de solo lectura de colección / nivel / usuarios con acceso. Engram #3132, 2026-10-08.
+  **Parte A (mecanismo) verificada el 2026-10-27 por `matriz-acceso-retrieval`**: matriz exhaustiva
+  Área × Nivel × sensibilidad contra pgvector y OpenSearch reales, sin fugas
+  (`openspec/changes/archive/2026-10-27-matriz-acceso-retrieval/`). **Parte B (herramienta) existe
+  desde el 2026-10-27 por `reporte-accesos`**: `python -m mobeats_kb.infrastructure.ops.access_report
+  --org-id <uuid>` (runbook: `docs/setup/admin-content-grants-runbook.md` §Reporte de accesos;
+  `openspec/changes/archive/2026-10-27-reporte-accesos/`). Ya corrió sobre dev el 2026-10-27.
+  **Queda**: compartir ese reporte con Tekiio para que valide su configuración. Lo que surgió (hechos,
+  no juicios): (1) Producto N2/N3 sin Público interno en las otras áreas, y Producto N2 con Talento
+  Humano R sin P; (2) Talento Humano R concedido a N1/N2 de casi todas las áreas pero no a Comercial,
+  SDM-Proyectos, Tecnología, ARCOR ni Customer Success N1; (3) Customer Success N1 tiene Arquitectura
+  PR pero no el Talento Humano PR que tiene su N2; (4) grants cruzados sueltos: IA N1→Tecnología PR,
+  IA N2→SDM-Localizaciones PR, Producto N1→Tecnología PR; (5) una colección vacía sin clasificar.
+  **Evidencia de la corrida en dev (2026-10-27, solo lectura):** de 45 carpetas (15 áreas × P/R/C) solo
+  5 tienen documentos, 120 indexados: Capacitaciones R 74 y P 3, Comercial & Ventas R 32, IA +
+  Microproductos P 9 (1 de 10 sin indexar) y C 2. Patrón configurado: todo nivel ve el Público interno
+  de todas las áreas; en la propia, N1 ve PRC, N2 PR y N3 P; Admin ve PRC en todas. Alcance por usuario:
+  los 3 Admin 120 docs; Capacitaciones N1 y Talento Humano N1 86 (incluyen los 74 R de Capacitaciones);
+  Comercial & Ventas N1 44; el resto 12. 8 de 13 usuarios siguen en Pendiente. Ningún usuario está
+  hoy en Producto N2/N3, así que la observación (1) no afecta a nadie todavía.
 - [ ] **S-02** Drift de Terraform: `module "cognito"` (pool + Lambda Pre-Token) se sigue aplicando
   aunque el IdP ya es Google (`infra/terraform/main.tf:80`). **Chico**. `estado-actual.md` §9,
   2026-09-02.
@@ -113,6 +132,12 @@ verificó que siguiera abierto.
   la propia pestaña **(sin verificar si alcanza)**.
 - [ ] **S-05** Camino a producción (qa-gate, deploy-prod, security scan, WAF, rotar el secret de RDS,
   runner dentro de la VPC): diferido a propósito por la fase MVP. Engram #1707, 2026-07-28.
+- [ ] **S-06** Integridad chunk-fuente (H2): ninguna restricción obliga a que `chunks.collection_id`
+  sea igual al `sources.collection_id` de su fuente (dos FKs compuestas independientes, migración
+  `20260605_0001_b3c4d5e6f7a8_create_sources_chunks.py`); la ingesta toma la colección del payload del
+  job (`application/use_cases/ingest_document.py`). No es explotable hoy; un bug en ese camino daría a
+  un chunk otra sensibilidad que la de su fuente. Arreglo: FK compuesta o trigger. **Grande**
+  (migración), agrupar con P-01 + P-02. Archive de `matriz-acceso-retrieval`, 2026-10-27.
 - [ ] **S-08** XLSX: el DOM que lxml construye para `styles.xml`, `workbook.xml`, las relaciones y el
   manifiesto no tiene tope propio de elementos ni de atributos (PPTX sí: `pptx_max_part_elements`,
   `pptx_max_part_attributes`), y no lo ve `tracemalloc`, así que el techo de 300 MiB de XLSX no lo
@@ -152,6 +177,9 @@ verificó que siguiera abierto.
   SigNoz local cuelga el `helm upgrade`. `estado-actual.md` §9.
 - [ ] **T-06** El build corre siempre en CI y ADR-010 está desactualizado. **Chico**.
   `estado-actual.md` §9.
+- [ ] **T-07** RELIABILITY-001: el caso e2e de `POST /query` en `test_access_matrix_retrieval.py`
+  solo asevera las `sources` fusionadas; una rama léxica muerta pasaría. Hacer que asevere que la rama
+  léxica respondió. **Chico**. Archive de `matriz-acceso-retrieval`, 2026-10-27.
 - [ ] **T-08** Test de integración inestable bajo carga:
   `tests/integration/test_reingest_letter_spaced_pdfs.py::test_reingest_apply_times_out_per_source_and_keeps_enqueuing`
   (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
