@@ -58,7 +58,7 @@ data:
         tls:
           insecure: true
       {{- end }}
-      # Debug exporter — logs spans to collector stdout (useful for local troubleshooting).
+      # Debug exporter — writes spans and log records to collector stdout (useful for local troubleshooting).
       # Set verbosity: detailed for full span inspection; normal for production.
       debug:
         verbosity: normal
@@ -75,6 +75,17 @@ data:
           # SigNoz off (minimal/AWS): debug ONLY. NO self-looping otlp — la config previa
           # exportaba al propio :4317 del collector (loop de feedback amplificante).
           # B8 cablea el exporter externo real (SigNoz Cloud / CloudWatch).
+          exporters: [debug]
+          {{- end }}
+        # logs mirrors traces (spec signoz-helm-deploy §el-collector-tiene-pipeline-de-logs):
+        # without it the collector answers the SDK's log export with Unimplemented. With
+        # SigNoz off it only reaches the collector's stdout (debug), exactly like traces.
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          {{- if .Values.signoz.enabled }}
+          exporters: [otlp, debug]
+          {{- else }}
           exporters: [debug]
           {{- end }}
 ---

@@ -409,3 +409,123 @@ def test_api_main_emits_the_effective_workspace_domain_set_at_import(
         # `main._settings` y `main.app` construidos con el env monkeypatcheado.
         with patch("mobeats_kb.api.telemetry.configure_otel"):
             importlib.reload(main_mod)
+
+
+# ---------------------------------------------------------------------------
+# Requirement: el-handler-de-stdout-coexiste-con-el-export-de-logs
+# (asserts on ``logging.getLogger()`` itself, never ``caplog``)
+# ---------------------------------------------------------------------------
+
+
+def _configure_otel_for_coexistence(
+    monkeypatch: pytest.MonkeyPatch, *, endpoint: str, log_exporter: object | None
+) -> None:
+    """Real ``configure_otel`` with the span exporter and auto-instrumentation stubbed.
+
+    ``log_exporter=None`` keeps the REAL OTLP log exporter (pointed at ``endpoint``).
+    """
+    import mobeats_kb.api.telemetry as tel
+    from mobeats_kb.api.settings import get_settings
+    from tests.unit.observability.conftest import _reset_tracer_provider
+
+    monkeypatch.setenv("OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+    get_settings.cache_clear()
+    _reset_tracer_provider()
+
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    with (
+        patch.object(tel, "OTLPSpanExporter", return_value=InMemorySpanExporter()),
+        patch.object(tel, "_install_auto_instrumentation"),
+    ):
+        if log_exporter is None:
+            tel.configure_otel(app=None, service_name="mobeats-kb-worker")
+        else:
+            with patch.object(tel, "OTLPLogExporter", return_value=log_exporter):
+                tel.configure_otel(app=None, service_name="mobeats-kb-worker")
+
+
+@pytest.fixture()
+def reset_otel_state() -> None:
+    import mobeats_kb.api.telemetry as tel
+    from mobeats_kb.api.logging_config import _reset_log_configured_for_tests
+    from mobeats_kb.api.settings import get_settings
+    from tests.unit.observability.conftest import _reset_tracer_provider
+
+    _reset_log_configured_for_tests()
+    tel._CONFIGURED = False
+    yield
+    tel._reset_otel_logs_for_tests()
+    tel._CONFIGURED = False
+    _reset_log_configured_for_tests()
+    _reset_tracer_provider()
+    get_settings.cache_clear()
+
+
+def _stdout_handlers(root: logging.Logger) -> list[logging.Handler]:
+    import sys
+
+    return [
+        h
+        for h in root.handlers
+        if isinstance(h, logging.StreamHandler) and getattr(h, "stream", None) is sys.stdout
+    ]
+
+
+def _otlp_handlers(root: logging.Logger) -> list[logging.Handler]:
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler
+
+    return [h for h in root.handlers if isinstance(h, LoggingHandler)]
+
+
+def test_stdout_and_otlp_log_handlers_coexist_without_duplicates(
+    reset_root_handlers: None, reset_otel_state: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+
+    from mobeats_kb.api.logging_config import configure_logging
+
+    exporter = InMemoryLogRecordExporter()
+    # Worker order (``_worker_startup``): logging first, then OTel; each twice.
+    for _ in range(2):
+        configure_logging(level="INFO")
+        _configure_otel_for_coexistence(
+            monkeypatch, endpoint="http://test-collector:4317", log_exporter=exporter
+        )
+
+    root = logging.getLogger()
+    assert len(_stdout_handlers(root)) == 1
+    assert len(_otlp_handlers(root)) == 1
+    # Nothing else of ours on the root (pytest's own capture handlers aside).
+    ours = [h for h in root.handlers if type(h).__module__ != "_pytest.logging"]
+    assert len(ours) == 2
+
+
+def test_stdout_still_receives_logs_when_otlp_export_fails(
+    reset_root_handlers: None,
+    reset_otel_state: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import socket
+
+    from mobeats_kb.api.logging_config import configure_logging
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+
+    configure_logging(level="INFO")
+    _configure_otel_for_coexistence(
+        monkeypatch, endpoint=f"http://127.0.0.1:{closed_port}", log_exporter=None
+    )
+    # Both handlers are live: the record goes through the failing OTLP path too.
+    assert len(_otlp_handlers(logging.getLogger())) == 1
+
+    logging.getLogger("mobeats_kb.infrastructure.workers.ingest").warning(
+        "stdout survives a failed export"
+    )
+
+    out = capsys.readouterr().out
+    assert "WARNING mobeats_kb.infrastructure.workers.ingest stdout survives a failed export" in out

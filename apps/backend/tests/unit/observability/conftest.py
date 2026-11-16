@@ -37,6 +37,20 @@ def _reset_tracer_provider() -> None:
     _trace._TRACER_PROVIDER_SET_ONCE._done = False  # type: ignore[attr-defined]
 
 
+@pytest.fixture(autouse=True)
+def _detach_otel_log_pipeline():
+    """Remove the OTLP log handler a test's ``configure_otel`` left on the ROOT logger.
+
+    The handler outlives the test (the root logger is process-wide); without this
+    teardown it would keep exporting every later test's records to whatever
+    endpoint that test configured.
+    """
+    yield
+    from mobeats_kb.api.telemetry import _reset_otel_logs_for_tests
+
+    _reset_otel_logs_for_tests()
+
+
 @pytest.fixture
 def span_exporter():
     """InMemorySpanExporter con TracerProvider de test (SimpleSpanProcessor síncrono).

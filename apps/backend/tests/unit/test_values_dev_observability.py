@@ -1,4 +1,4 @@
-"""El perfil dev exporta trazas directo a signoz-dev (query-latency-baseline, unidad A).
+"""El perfil dev exporta trazas y logs directo a signoz-dev (query-latency-baseline, unidad A).
 
 Spec: signoz-helm-deploy §perfil-dev-exporta-directo-a-signoz-dev.
 
@@ -54,3 +54,25 @@ def test_values_dev_does_not_deploy_collector_or_signoz() -> None:
 
     assert values["otelCollector"]["enabled"] is False
     assert values["signoz"]["enabled"] is False
+
+
+def _comment_above(text: str, key_line: str) -> str:
+    """The contiguous ``#`` comment block right above ``key_line``."""
+    lines = text.splitlines()
+    index = lines.index(key_line)
+    block: list[str] = []
+    for line in reversed(lines[:index]):
+        if not line.startswith("#"):
+            break
+        block.append(line)
+    return "\n".join(reversed(block))
+
+
+def test_values_dev_observability_comment_names_traces_and_logs() -> None:
+    """The comment of the dev observability block says BOTH signals are exported."""
+    text = (_CHART / "values-dev.yaml").read_text(encoding="utf-8")
+    comment = _comment_above(text, "observability:")
+
+    assert comment, "values-dev.yaml lost the comment that explains the observability block"
+    assert "trazas" in comment
+    assert "logs" in comment

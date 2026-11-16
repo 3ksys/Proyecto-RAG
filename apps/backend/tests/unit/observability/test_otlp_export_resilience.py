@@ -30,6 +30,7 @@ degrada hasta CrashLoop"). Su rojo se obtiene por mutación (tarea 2.4), no acá
 
 from __future__ import annotations
 
+import logging
 import socket
 import statistics
 import threading
@@ -57,6 +58,10 @@ _SPANS_TO_EMIT = 500
 _EMISSION_BUDGET_S = 1.0
 # Deadline del exporter (10 s, ``api/telemetry.py``) + 2 s de margen (spec).
 _SHUTDOWN_BUDGET_S = 12.0
+# Two pipelines (traces + logs), one pending batch each: 2 x (10 s + 2 s) (spec
+# otel-bootstrap §export-de-logs-inalcanzable-no-degrada-api-ni-worker).
+_BOTH_PROVIDERS_SHUTDOWN_BUDGET_S = 24.0
+_LOGS_TO_EMIT = 500
 _QUERY_REPETITIONS = 10
 _QUERY_LATENCY_MARGIN_S = 0.1
 
@@ -158,6 +163,10 @@ def _configure_real_pipeline(monkeypatch: pytest.MonkeyPatch, endpoint: str) -> 
         tel.configure_otel()
 
     assert len(captured) == 1, "configure_otel debía registrar exactamente un provider"
+    # The log pipeline is part of what is under test: without its handler on the
+    # root logger, every log assertion below would pass vacuously.
+    assert tel._LOG_HANDLER is not None
+    assert tel._LOG_HANDLER in logging.getLogger().handlers
     return captured[0]
 
 
@@ -201,6 +210,88 @@ def test_span_emission_does_not_block_with_unreachable_otlp_endpoint(
         )
     finally:
         provider.shutdown()
+
+
+def _emit_logs(count: int) -> float:
+    logger = logging.getLogger("mobeats_kb.test.otlp_export_resilience")
+    started = time.perf_counter()
+    for i in range(count):
+        logger.warning("resilience probe %d", i)
+    return time.perf_counter() - started
+
+
+# Hard bound on the WHOLE emission, enforced by a join and not by measuring after the
+# fact. A blocking pipeline (synchronous processor) ties every ``logger.warning`` to
+# the exporter's 10 s deadline: 500 logs would take ~83 min before ``elapsed`` could
+# be compared, so the test hung instead of failing (mutant observed in Fase 3,
+# timeout rc=124). With the join, that mutant fails by assertion within seconds.
+_EMISSION_JOIN_BOUND_S = 5.0
+
+
+def _emit_logs_bounded(count: int, bound_s: float) -> tuple[float | None, BaseException | None]:
+    """Emit ``count`` logs in a daemon thread; ``(None, None)`` if not done in ``bound_s``."""
+    elapsed: list[float] = []
+    raised: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            elapsed.append(_emit_logs(count))
+        except BaseException as exc:  # noqa: BLE001 - reported by the test
+            raised.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(timeout=bound_s)
+    return (elapsed[0] if elapsed else None), (raised[0] if raised else None)
+
+
+@pytest.mark.parametrize("unreachable", ["closed-port", "silent-server"])
+@pytest.mark.usefixtures("_isolated_telemetry")
+def test_log_emission_does_not_block_with_unreachable_otlp_endpoint(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, unreachable: str
+) -> None:
+    """500 ``WARNING`` logs take < 1 s and none raises, with nobody on the other side."""
+    if unreachable == "closed-port":
+        endpoint = _closed_local_endpoint()
+    else:
+        endpoint = request.getfixturevalue("silent_otlp_server").endpoint
+    provider = _configure_real_pipeline(monkeypatch, endpoint)
+    try:
+        elapsed, raised = _emit_logs_bounded(_LOGS_TO_EMIT, _EMISSION_JOIN_BOUND_S)
+        assert raised is None, f"logger.warning lanzó con el endpoint inalcanzable: {raised!r}"
+        assert elapsed is not None, (
+            f"{_LOGS_TO_EMIT} logs no terminaron en {_EMISSION_JOIN_BOUND_S}s: "
+            "logger.warning quedó atado al export"
+        )
+        assert elapsed < _EMISSION_BUDGET_S, (
+            f"{_LOGS_TO_EMIT} logs tardaron {elapsed:.3f}s: logger.warning quedó atado al export"
+        )
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.usefixtures("_isolated_telemetry")
+def test_log_and_trace_provider_shutdown_is_bounded_with_unreachable_endpoint(
+    monkeypatch: pytest.MonkeyPatch, silent_otlp_server: _SilentTcpServer
+) -> None:
+    """One pending batch of spans and one of logs to a silent server: both shut down < 24 s."""
+    import mobeats_kb.api.telemetry as tel
+
+    tracer_provider = _configure_real_pipeline(monkeypatch, silent_otlp_server.endpoint)
+    logger_provider = tel._LOGGER_PROVIDER
+    assert logger_provider is not None
+    _emit_spans(_SPANS_TO_EMIT)
+    _emit_logs(_LOGS_TO_EMIT)
+
+    started = time.perf_counter()
+    tracer_provider.shutdown()
+    logger_provider.shutdown()
+    elapsed = time.perf_counter() - started
+
+    assert silent_otlp_server.connections_accepted >= 1, (
+        "el exporter nunca llegó al servidor: el export no colgó y el test no midió el deadline"
+    )
+    assert elapsed < _BOTH_PROVIDERS_SHUTDOWN_BUDGET_S, f"shutdown tardó {elapsed:.1f}s"
 
 
 @pytest.mark.usefixtures("_isolated_telemetry")
@@ -284,6 +375,8 @@ class _SpanEmittingUseCase:
         # The turn orchestrator consumes `stream()` for /query too (T0/T1/T2, D4).
         tracer = trace.get_tracer("test.otlp_export_resilience")
         with tracer.start_as_current_span("rag.pipeline"):
+            # Exercises the log export path on every request too.
+            logging.getLogger("mobeats_kb.test.otlp_export_resilience").warning("query probe")
             for name in ("rag.query_analyzer", "rag.embedder", "rag.retriever", "rag.generator"):
                 with tracer.start_as_current_span(name):
                     pass
