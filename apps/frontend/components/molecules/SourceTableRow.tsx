@@ -95,6 +95,15 @@
  * (below) still satisfies that contract exactly the way `SourceList`'s own
  * `SourceRow` already does with `onRequestDelete`.
  *
+ * FAILED ROW (resiliencia-throttling-embeddings, spec
+ * `fila-fallida-de-la-tabla-expone-motivo-y-codigo`): the «Fallido» chip is the
+ * trigger of a popover that shows the failure reason and the correlation id.
+ * The popover (and its open/closed state) lives in `FailureReasonDisclosure`, a
+ * child mounted ONLY for `status === "failed"`, so this row stays hook-free and
+ * every other row renders exactly as before. Still no new column: the trigger
+ * lives in the Estado cell (`tabla-de-fuentes-una-columna-un-hecho`), and the
+ * panel floats through a portal instead of stretching the row.
+ *
  * ANTI-REGRESSION (ledger C.1): the `/sources` page can delete a source
  * (RBAC-gated, `SourcesPanel`/`SourceList`'s established `onRequestDelete`
  * contract) but the Figma frame's row has NO delete affordance at all —
@@ -110,6 +119,7 @@
 import { Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { getStatusConfig } from "@/components/molecules/SourceList";
+import { FailureReasonDisclosure } from "@/components/molecules/FailureReasonDisclosure";
 import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
 import { NO_FORMAT_LABEL } from "@/lib/sourcesFilter";
 import { syncStatusLabel } from "@/lib/syncStatus";
@@ -255,23 +265,30 @@ export function SourceTableRow({ source, collectionName, onRequestDelete }: Sour
       </td>
 
       {/* Estado — ONE chip: the ingestion status. This is the field the
-          status filter has always filtered; now the header names it. */}
+          status filter has always filtered; now the header names it. On a
+          FAILED row the chip opens a popover with the reason and the
+          correlation id (see `FailureReasonDisclosure`); on every other row it
+          stays a plain, non-interactive chip. */}
       <td
         className="w-[150px] border-b border-muted px-4 py-[18px] align-middle"
         data-testid="estado-cell"
       >
-        <div className="flex h-8 items-center justify-center">
-          <Badge
-            variant="outline"
-            className={cn(
-              "rounded-full border-transparent px-3 py-1.5 text-sm font-medium",
-              statusConfig.classes
-            )}
-            data-testid={`status-badge-${source.status}`}
-          >
-            {statusConfig.label}
-          </Badge>
-        </div>
+        {source.status === "failed" ? (
+          <FailureReasonDisclosure source={source} />
+        ) : (
+          <div className="flex h-8 items-center justify-center">
+            <Badge
+              variant="outline"
+              className={cn(
+                "rounded-full border-transparent px-3 py-1.5 text-sm font-medium",
+                statusConfig.classes
+              )}
+              data-testid={`status-badge-${source.status}`}
+            >
+              {statusConfig.label}
+            </Badge>
+          </div>
+        )}
       </td>
 
       {/* Sincronización — the sync state, read-only. The header finally names

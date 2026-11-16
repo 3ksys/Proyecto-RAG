@@ -100,6 +100,7 @@ from mobeats_kb.infrastructure.adapters.email.null_invitation_mailer import Null
 from mobeats_kb.infrastructure.adapters.email.ses_invitation_mailer import SesInvitationMailer
 from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
     BedrockEmbeddingAdapter,
+    ThrottlingRetryPolicy,
 )
 from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
     OllamaEmbeddingAdapter,
@@ -605,9 +606,13 @@ def get_embedding_adapter() -> EmbeddingPort:
     """
     settings = get_settings()
     if settings.embedding_provider == "bedrock":
+        # FAIL-FAST throttling policy: a user is waiting on this query, so 2 quick retries
+        # (worst case with jitter ~1.7 s) and then the RFC 7807 503. The worker injects a
+        # patient policy of its own; the two must never share one.
         return BedrockEmbeddingAdapter(
             region=settings.bedrock_region,
             model=settings.bedrock_embedding_model,
+            retry_policy=ThrottlingRetryPolicy(waits_s=(0.5, 1.0)),
         )
     return OllamaEmbeddingAdapter(
         base_url=settings.ollama_base_url,

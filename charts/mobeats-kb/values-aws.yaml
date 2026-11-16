@@ -160,7 +160,13 @@ api:
     host: "kb.mobeats.com.ar"
 
 worker:
-  replicaCount: 2
+  # ONE replica (with WorkerSettings.max_jobs = 1): ingestion and queries share a single
+  # Bedrock embeddings tokens-per-minute quota, and a second consumer would double the
+  # pressure on it. (The 2026-11-12 throttling happened in dev with ONE worker: it came
+  # from back-to-back sub-batches inside a job, which the adapter backoff addresses.)
+  # Losing worker redundancy is an accepted cost (resiliencia-throttling-embeddings).
+  # Pinned by test_values_aws_runs_a_single_worker_replica.
+  replicaCount: 1
   resources:
     requests:
       memory: "512Mi"

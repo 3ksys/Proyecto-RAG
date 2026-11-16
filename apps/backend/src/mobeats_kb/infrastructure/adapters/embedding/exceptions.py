@@ -6,6 +6,7 @@ Hierarchy (independent of httpx — design §10 / spec §jerarquia-de-errores):
       EmbeddingTimeoutError                   # Ollama did not respond in time (D7)
       EmbeddingConnectionError                # ECONNREFUSED / network failure
       EmbeddingResponseError                  # body malformed / key missing / bad shape
+      EmbeddingThrottledError                 # provider throttling outlived the retry policy
       EmbeddingDimensionError                 # dim != 1024 (D1 defensive validation)
 
 These classes MUST NOT inherit from any httpx exception — the adapter wraps those
@@ -54,6 +55,18 @@ class EmbeddingResponseError(EmbeddingAdapterError):
     - Empty 'embeddings' list (no vector returned)
     - Non-JSON body / malformed response
     - Count mismatch (len(embeddings) != len(inputs))
+    """
+
+
+class EmbeddingThrottledError(EmbeddingAdapterError):
+    """The embeddings provider kept throttling after the adapter's retry policy ran out.
+
+    Raised by ``BedrockEmbeddingAdapter`` once a ``ThrottlingException`` /
+    ``TooManyRequestsException`` survives every retry of the injected
+    ``ThrottlingRetryPolicy``. A subclass of the base on purpose: every caller that
+    catches ``EmbeddingAdapterError`` today (the API's RFC 7807 -> 503 handler
+    included) keeps catching it unchanged, while the ingest worker can single it
+    out to re-enqueue the job instead of failing the source.
     """
 
 

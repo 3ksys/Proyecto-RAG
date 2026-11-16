@@ -31,6 +31,10 @@ dependencies = [
     # todas las llamadas HTTP de OpenSearch automáticamente. No existe paquete dedicado
     # opentelemetry-instrumentation-opensearch-py en PyPI (ADR-036).
     "opentelemetry-instrumentation-aiohttp-client",
+    # opentelemetry-instrumentation-logging: its LoggingHandler exports stdlib log records
+    # through an explicit LoggerProvider (api/telemetry.py). Replaces the SDK handler, which is
+    # deprecated in opentelemetry-sdk 1.42. Pinned to the installed instrumentation set.
+    "opentelemetry-instrumentation-logging==0.63b1",
     "pypdf",
     "python-docx",
     # Bounded (unlike this line's parser-library neighbours pypdf/python-docx,

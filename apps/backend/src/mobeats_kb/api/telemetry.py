@@ -1,6 +1,8 @@
 """Bootstrap OTel para el proceso (B7 F1/F2).
 
-Módulo responsable de construir y registrar el pipeline de tracing:
+Módulo responsable de construir y registrar el pipeline de tracing y, al lado,
+el de logs (``_install_log_export``, otel-bootstrap
+§configure-otel-exporta-logs-correlacionados):
 - ``configure_otel(app, *, service_name)`` — función pública, idempotente,
   no-op si ``OTEL_ENABLED=false`` (rollback nivel 1).
 - ``_install_auto_instrumentation()`` — instala los instrumentors automáticos
@@ -23,12 +25,17 @@ AD-B7-3: opentelemetry-sdk e importaciones pesadas están SOLO en api/ e infrast
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any
 
 from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.logging.handler import LoggingHandler
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -50,6 +57,17 @@ _LOCK = threading.Lock()
 # §export-otlp-inalcanzable-no-degrada-la-api). No es un campo de Settings: no hay
 # un caso de uso que pida variarlo por entorno.
 _OTLP_EXPORT_TIMEOUT_S = 10
+
+# Log pipeline built by ``configure_otel`` (one per process, like the tracer).
+_LOGGER_PROVIDER: LoggerProvider | None = None
+_LOG_HANDLER: logging.Handler | None = None
+
+# Logger namespaces the export path itself writes to. Exporting their records
+# would feed an export failure back into the exporter (a failed export logs a
+# warning, which is exported, which fails...). They still reach stdout.
+_NON_EXPORTED_LOGGER_PREFIXES: tuple[str, ...] = ("opentelemetry", "grpc")
+
+_logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +101,8 @@ def configure_otel(
          ``_OTLP_EXPORT_TIMEOUT_S``), BatchSpanProcessor. Nada de esto conecta: el
          canal gRPC es perezoso y el export corre en el hilo del procesador.
       4. Registrar el provider globalmente con ``trace.set_tracer_provider``.
+      4b. Construir el pipeline de logs con el MISMO Resource y adjuntar su handler
+         al logger raíz (``_install_log_export``). Nunca lanza.
       5. Instalar los auto-instrumentors (AD-B7-5: SQLAlchemy vía sync_engine;
          Redis solo si ``instrument_redis``).
       6. (Fuera del lock) Instalar FastAPIInstrumentor si ``app`` no es ``None``.
@@ -113,12 +133,71 @@ def configure_otel(
             )
             provider.add_span_processor(BatchSpanProcessor(exporter))
             trace.set_tracer_provider(provider)
+            _install_log_export(resource, endpoint=settings.otel_otlp_endpoint)
             _CONFIGURED = True
             _install_auto_instrumentation(instrument_redis=instrument_redis)  # §4.1
 
     # (3) FastAPIInstrumentor — fuera del lock; idempotente por instancia de app
     if app is not None:
         FastAPIInstrumentor.instrument_app(app)
+
+
+# ---------------------------------------------------------------------------
+# Export de logs (otel-bootstrap §configure-otel-exporta-logs-correlacionados)
+# ---------------------------------------------------------------------------
+
+
+class _ExporterOwnLoggersFilter(logging.Filter):
+    """Reject records from the exporter's own loggers (``opentelemetry.*``, ``grpc*``)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not any(
+            record.name == prefix or record.name.startswith(prefix + ".")
+            for prefix in _NON_EXPORTED_LOGGER_PREFIXES
+        )
+
+
+def _install_log_export(resource: Resource, *, endpoint: str) -> None:
+    """Build the OTLP log pipeline and attach its handler to the ROOT logger.
+
+    Called ONLY from the ``_CONFIGURED`` guard of ``configure_otel``, so there is
+    one provider and one handler per process. The stdout handler of
+    ``configure_logging`` is left untouched: both coexist on the root logger
+    (logging-bootstrap §el-handler-de-stdout-coexiste-con-el-export-de-logs).
+
+    - Same ``Resource`` as the tracer, same endpoint and explicit export
+      deadline (``_OTLP_EXPORT_TIMEOUT_S``); nothing connects here (lazy gRPC
+      channel) and exports run on the batch processor's thread, so an
+      unreachable endpoint never blocks ``logger.info``.
+    - The handler is ``opentelemetry-instrumentation-logging``'s, NOT the SDK's
+      ``LoggingHandler`` (deprecated in 1.42). It reads the current context per
+      record, which is what puts ``trace_id``/``span_id`` on a log emitted inside
+      a span. ``LoggingInstrumentor`` is not used: it would read the GLOBAL
+      logger provider, replace the record factory and wrap ``logging.config``.
+    - Level follows ``LOG_LEVEL``.
+
+    Never raises: a broken log pipeline must not take tracing or the process
+    down. The failure is logged (stdout still works) and logs are not exported.
+    """
+    global _LOGGER_PROVIDER, _LOG_HANDLER
+
+    try:
+        settings = get_settings()
+        logger_provider = LoggerProvider(resource=resource)
+        exporter = OTLPLogExporter(endpoint=endpoint, timeout=_OTLP_EXPORT_TIMEOUT_S)
+        logger_provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
+        handler = LoggingHandler(logger_provider=logger_provider)
+        handler.setLevel(settings.log_level.upper())
+        handler.addFilter(_ExporterOwnLoggersFilter())
+    except Exception:
+        _logger.warning(
+            "OTLP log export disabled: the log pipeline could not be built", exc_info=True
+        )
+        return
+
+    logging.getLogger().addHandler(handler)
+    _LOGGER_PROVIDER = logger_provider
+    _LOG_HANDLER = handler
 
 
 # ---------------------------------------------------------------------------
@@ -183,3 +262,22 @@ def _install_auto_instrumentation(*, instrument_redis: bool = True) -> None:
 
     # aiohttp-client — global; captura las llamadas HTTP de AsyncOpenSearch (ADR-036)
     AioHttpClientInstrumentor().instrument()
+
+
+def _reset_otel_logs_for_tests() -> None:
+    """Detach the OTLP log handler and shut its provider down. Tests ONLY.
+
+    ``configure_otel`` attaches the handler to the ROOT logger, which outlives a
+    test; without this, every later test would export through a stale pipeline.
+    Removes EVERY handler of this kind, not only the tracked one: a test that
+    resets ``_CONFIGURED`` and configures again leaves the first one untracked.
+    NOT for production code.
+    """
+    global _LOGGER_PROVIDER, _LOG_HANDLER
+    root = logging.getLogger()
+    for handler in [h for h in root.handlers if isinstance(h, LoggingHandler)]:
+        root.removeHandler(handler)
+    if _LOGGER_PROVIDER is not None:
+        _LOGGER_PROVIDER.shutdown()
+    _LOGGER_PROVIDER = None
+    _LOG_HANDLER = None

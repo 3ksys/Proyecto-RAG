@@ -102,6 +102,29 @@ verificó que siguiera abierto.
 - [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
   así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
   DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
+- [ ] **I-09** Botón «Reintentar» en la tabla de fuentes para una fuente `failed`: hoy la re-encola
+  solo el equipo, con el comando de operación `infrastructure/ops/reenqueue_failed_sources.py`
+  (`--org-id` obligatorio). El botón necesita un endpoint propio con chequeo de permisos sobre la
+  colección (quién puede reintentar una fuente ajena), reutilizando el flip condicional
+  `failed`→`queued` del comando; reemplaza al comando para los usuarios finales. La copia de
+  `embedding_throttled` no promete el botón hasta que exista. **Grande** (permisos). Diferido por
+  `resiliencia-throttling-embeddings`, 2026-11-13.
+- [ ] **I-10** Presupuesto proactivo de tokens por minuto para la ingesta: la ingesta y las consultas
+  de los usuarios comparten una sola cuota de embeddings de Bedrock, y hoy la ingesta solo
+  **reacciona** al throttling (backoff del adapter + reintento del job). Un presupuesto que limite la
+  ingesta antes de saturar protegería a las consultas. Se dimensiona con los logs nuevos (warning por
+  reintento del adapter, `ingest_source THROTTLED` del worker). En AWS `dev` (`values-dev.yaml`) el
+  api y el worker los exportan directo a signoz-dev; con el collector del perfil `values-aws.yaml` el
+  pipeline de logs exporta solo a `debug`, así que ahí se leen en stdout y no en SigNoz. Sin esa
+  medición no se elige un número. **Medio**. `resiliencia-throttling-embeddings`,
+  2026-11-13.
+- [ ] **I-11** Un job con muchos sub-lotes de embeddings bajo throttling sostenido puede terminar en
+  `timeout_failed` y no se reintenta: la espera acotada del adapter (~149 s en el peor caso) es **por
+  llamada** a `invoke_model`, y el `job_timeout` (1800 s) acota el job entero, así que alrededor de
+  12 sub-lotes de 96 fragmentos throttleados hasta el límite lo agotan. La cancelación se clasifica
+  `timeout_failed`, que es final, y la copia de ese código culpa al tamaño del archivo («probá
+  subirlo dividido»), no a la saturación. Inferido del código, **no observado**. **Chico/Medio**.
+  `resiliencia-throttling-embeddings`, 2026-11-13.
 
 ## Seguridad y permisos
 

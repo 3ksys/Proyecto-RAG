@@ -30,12 +30,14 @@ import pytest
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
     BedrockEmbeddingAdapter,
+    ThrottlingRetryPolicy,
 )
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
     EmbeddingAdapterError,
     EmbeddingConnectionError,
     EmbeddingDimensionError,
     EmbeddingResponseError,
+    EmbeddingThrottledError,
 )
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 
@@ -186,3 +188,213 @@ class TestErrorMapping:
         )
         with pytest.raises(EmbeddingConnectionError):
             await _adapter(client).embed("x")
+
+
+# ---------------------------------------------------------------------------
+# Throttling: bounded, injected retry policy (resiliencia-throttling-embeddings).
+#
+# On 2026-11-12 eight ingest jobs died on a Bedrock ThrottlingException raised by
+# back-to-back 96-text sub-batches. The adapter now retries throttling ONLY, with a
+# policy injected per composition root, and maps an exhausted policy to its own
+# EmbeddingThrottledError (still an EmbeddingAdapterError for every existing caller).
+# ---------------------------------------------------------------------------
+
+
+def _client_error(code: str) -> botocore.exceptions.ClientError:
+    return botocore.exceptions.ClientError(
+        {"Error": {"Code": code, "Message": "Too many tokens, please wait"}},
+        "InvokeModel",
+    )
+
+
+class _RecordingSleep:
+    """Injected sleep: records the requested waits and returns at once (no real waiting)."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+def _no_jitter(low: float, high: float) -> float:
+    return 0.0
+
+
+def _throttling_adapter(
+    client: MagicMock,
+    *,
+    waits: tuple[float, ...],
+    sleep: Any | None = None,
+) -> BedrockEmbeddingAdapter:
+    return BedrockEmbeddingAdapter(
+        region="us-east-1",
+        model=_MODEL,
+        client=client,
+        retry_policy=ThrottlingRetryPolicy(waits_s=waits),
+        sleep=sleep if sleep is not None else _RecordingSleep(),
+        jitter=_no_jitter,
+    )
+
+
+class TestThrottlingRetry:
+    """reintento-acotado-ante-throttling-con-politica-inyectada."""
+
+    @pytest.mark.parametrize("code", ["ThrottlingException", "TooManyRequestsException"])
+    async def test_exhausted_throttling_raises_embedding_throttled_error(self, code: str) -> None:
+        client = MagicMock()
+        client.invoke_model.side_effect = _client_error(code)
+        adapter = _throttling_adapter(client, waits=(0.0, 0.0))
+
+        with pytest.raises(EmbeddingThrottledError) as excinfo:
+            await adapter.embed_batch(["a"])
+
+        assert isinstance(excinfo.value, EmbeddingAdapterError)
+        assert not isinstance(excinfo.value, botocore.exceptions.ClientError)
+        # 1 initial attempt + 2 retries of the policy.
+        assert client.invoke_model.call_count == 3
+
+    async def test_non_throttling_client_error_is_not_retried(self) -> None:
+        client = MagicMock()
+        client.invoke_model.side_effect = _client_error("ValidationException")
+        adapter = _throttling_adapter(client, waits=(0.0, 0.0))
+
+        with pytest.raises(EmbeddingAdapterError) as excinfo:
+            await adapter.embed_batch(["a"])
+
+        assert not isinstance(excinfo.value, EmbeddingThrottledError)
+        assert client.invoke_model.call_count == 1
+
+    async def test_transient_throttling_recovers_within_policy(self) -> None:
+        client = MagicMock()
+        client.invoke_model.side_effect = [
+            _client_error("ThrottlingException"),
+            _client_error("ThrottlingException"),
+            {"body": _FakeBody({"embeddings": [_vec(seed=0.1), _vec(seed=0.2)]})},
+        ]
+        sleep = _RecordingSleep()
+        adapter = _throttling_adapter(client, waits=(5.0, 10.0, 20.0), sleep=sleep)
+
+        embs = await adapter.embed_batch(["a", "b"])
+
+        assert len(embs) == 2
+        assert all(e.dimension == _DIM for e in embs)
+        assert embs[0].values[0] == pytest.approx(0.1)
+        assert embs[1].values[0] == pytest.approx(0.2)
+        assert client.invoke_model.call_count == 3
+        # The waits follow the policy in order, one per retry actually taken.
+        assert sleep.waits == [5.0, 10.0]
+
+    async def test_lazy_client_uses_standard_retries_with_two_attempts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """botocore's own retries are bounded so they do not multiply the adapter's."""
+        captured: dict[str, Any] = {}
+
+        def _fake_boto3_client(service: str, **kwargs: Any) -> MagicMock:
+            captured["service"] = service
+            captured.update(kwargs)
+            return _fake_client({"embeddings": [_vec()]})
+
+        monkeypatch.setattr(
+            "mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter.boto3.client",
+            _fake_boto3_client,
+        )
+        adapter = BedrockEmbeddingAdapter(region="us-east-1", model=_MODEL)
+        assert captured == {}, "Constructing the adapter must stay I/O-free (lazy client)"
+
+        await adapter.embed_batch(["a"])
+
+        assert captured["service"] == "bedrock-runtime"
+        assert captured["region_name"] == "us-east-1"
+        assert captured["config"].retries == {"mode": "standard", "max_attempts": 2}
+
+    async def test_backoff_wait_is_scaled_by_the_injected_jitter(self) -> None:
+        client = MagicMock()
+        client.invoke_model.side_effect = _client_error("ThrottlingException")
+        sleep = _RecordingSleep()
+        bounds: list[tuple[float, float]] = []
+
+        def _max_jitter(low: float, high: float) -> float:
+            bounds.append((low, high))
+            return high
+
+        adapter = BedrockEmbeddingAdapter(
+            region="us-east-1",
+            model=_MODEL,
+            client=client,
+            retry_policy=ThrottlingRetryPolicy(waits_s=(10.0, 20.0), jitter_ratio=0.25),
+            sleep=sleep,
+            jitter=_max_jitter,
+        )
+
+        with pytest.raises(EmbeddingThrottledError):
+            await adapter.embed_batch(["a"])
+
+        assert bounds == [(-0.25, 0.25), (-0.25, 0.25)]
+        assert sleep.waits == [pytest.approx(12.5), pytest.approx(25.0)]
+
+    async def test_each_throttling_retry_logs_a_warning_without_texts(self) -> None:
+        """Asserted on the REAL root logger, not caplog: caplog installs its own handler
+        and would survive a mutation that demotes the record below WARNING."""
+        import logging
+
+        secret_texts = ["confidential chunk alpha", "confidential chunk beta"]
+        client = MagicMock()
+        client.invoke_model.side_effect = [
+            _client_error("ThrottlingException"),
+            _client_error("TooManyRequestsException"),
+            {"body": _FakeBody({"embeddings": [_vec(), _vec()]})},
+        ]
+        adapter = _throttling_adapter(client, waits=(5.0, 10.0))
+
+        records: list[logging.LogRecord] = []
+
+        class _ListHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        root = logging.getLogger()
+        handler = _ListHandler(level=logging.WARNING)
+        root.addHandler(handler)
+        try:
+            await adapter.embed_batch(secret_texts)
+        finally:
+            root.removeHandler(handler)
+
+        retry_records = [
+            r
+            for r in records
+            if r.levelno == logging.WARNING and "throttl" in r.getMessage().lower()
+        ]
+        assert len(retry_records) == 2, [r.getMessage() for r in records]
+        for attempt, (record, wait) in enumerate(zip(retry_records, (5.0, 10.0), strict=True), 1):
+            message = record.getMessage()
+            assert f"retry {attempt}/2" in message
+            assert f"{wait:.2f}s" in message
+            assert _MODEL in message
+            for text in secret_texts:
+                assert text not in message
+
+    async def test_throttling_backoff_wait_is_cancellable(self) -> None:
+        import asyncio
+        import time
+
+        client = MagicMock()
+        client.invoke_model.side_effect = _client_error("ThrottlingException")
+        # Real asyncio.sleep: the property under test is that the wait is cancellable.
+        adapter = _throttling_adapter(client, waits=(60.0,), sleep=asyncio.sleep)
+
+        task = asyncio.ensure_future(adapter.embed_batch(["a"]))
+        for _ in range(200):
+            if client.invoke_model.call_count >= 1:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # let the coroutine reach the 60 s backoff wait
+
+        started = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert time.monotonic() - started < 1.0
+        assert client.invoke_model.call_count == 1

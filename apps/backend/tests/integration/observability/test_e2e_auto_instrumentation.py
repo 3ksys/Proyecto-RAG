@@ -125,7 +125,11 @@ def configured_app(otel_test_provider: InMemorySpanExporter):
     #   - Redis/httpx/aiohttp-client son parches globales de librería, sin I/O.
     # Verificado ejecutándolo: `configure_otel(app)` completa sin Postgres, Redis ni
     # OpenSearch arriba.
-    with patch("mobeats_kb.api.telemetry.OTLPSpanExporter") as mock_exporter_class:
+    # The OTLP log exporter too (configure_otel also builds the log pipeline).
+    with (
+        patch("mobeats_kb.api.telemetry.OTLPSpanExporter") as mock_exporter_class,
+        patch("mobeats_kb.api.telemetry.OTLPLogExporter", return_value=MagicMock()),
+    ):
         mock_exporter_class.return_value = MagicMock()
         # El import de main.py ya invoca `configure_otel(app)` en import-time
         # (main.py:156), así que TIENE que ocurrir dentro del patch del exporter:
@@ -139,6 +143,7 @@ def configured_app(otel_test_provider: InMemorySpanExporter):
     yield app
 
     _uninstrument_all()
+    tel._reset_otel_logs_for_tests()
     tel._CONFIGURED = False
     os.environ.pop("OTEL_ENABLED", None)
     get_settings.cache_clear()

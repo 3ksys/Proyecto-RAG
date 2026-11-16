@@ -17,8 +17,9 @@ RECONCILIATION decisions documented:
   3. transcript/video status: using 'pending_transcription' (table CHECK constraint)
      NOT 'pending_parser' (old spec wording). Source: design §7.1 + migration CHECK.
 
-SCOPE: B3 only — no real google_drive/openproject download, no re-ingesta (Fase 11),
-       no embedding (B4). manual/pdf/docx via storage + transcript/video pending.
+SCOPE (historical, B3): manual/pdf/docx via storage + transcript/video pending. Embedding
+       (B4/B8) and re-ingestion were added later; embedding saturation has its own
+       retry branch (resiliencia-throttling-embeddings, see `IngestRetryRequested`).
 
 FINDING-2 FIX (Fase 10 adversarial review):
   StorageError and DB errors previously left source in 'queued' forever because
@@ -44,6 +45,32 @@ from typing import Any
 
 logger = logging.getLogger("mobeats_kb.worker.ingest")
 
+# Deferred wait before the NEXT try when the embeddings provider stays saturated, indexed
+# by the try that just failed (1st -> 120 s, 2nd -> 300 s, 3rd -> 600 s). Each one sits on
+# top of the adapter's own in-job backoff, so a throttling storm gets ~17 minutes of
+# headroom across the job before the source is marked failed.
+EMBEDDING_THROTTLED_RETRY_DEFERS_S: tuple[int, ...] = (120, 300, 600)
+
+
+class IngestRetryRequested(Exception):
+    """The ingest job asks the queue to run it again after ``defer_seconds``.
+
+    The worker's own signal, deliberately NOT ``arq.Retry``: ``arq`` may only be imported
+    inside ``infrastructure/adapters/queue/`` (``test_arq_not_imported_outside_adapter``).
+    The worker decides and writes the source status; ``worker_settings._ingest_source_impl``
+    translates this signal into ``arq.Retry(defer=...)``.
+    """
+
+    def __init__(self, defer_seconds: int) -> None:
+        super().__init__(f"ingest job retry requested in {defer_seconds}s")
+        self.defer_seconds = defer_seconds
+
+
+def _embedding_throttled_retry_defer_s(job_try: int) -> int:
+    """Defer for the retry that follows try ``job_try`` (1-based); the last value repeats."""
+    index = min(max(job_try, 1), len(EMBEDDING_THROTTLED_RETRY_DEFERS_S)) - 1
+    return EMBEDDING_THROTTLED_RETRY_DEFERS_S[index]
+
 
 async def run_ingest_source(
     ctx: dict[str, Any],
@@ -54,6 +81,8 @@ async def run_ingest_source(
     source_type: str,
     config: dict[str, Any],
     storage_key: str | None = None,
+    job_try: int = 1,
+    max_tries: int = 1,
 ) -> dict[str, Any]:
     """Execute the real ingestion pipeline for a source.
 
@@ -71,12 +100,17 @@ async def run_ingest_source(
                      Required for parseable source types (manual, pdf, docx).
                      For transcript/video the pipeline short-circuits to
                      pending_transcription without fetching the object.
+        job_try:     1-based number of this attempt (arq's ``ctx["job_try"]``).
+        max_tries:   Total attempts the queue allows. The defaults (1/1) make every
+                     attempt final, i.e. no job-level retry unless the caller opts in.
 
     Returns:
         dict with status, source_id, org_id, chunks_count.
 
     Raises:
         ValueError: If org_id is missing (design §4.3 hard requirement).
+        IngestRetryRequested: Embedding saturation on a non-final try — the source
+            was left ``queued`` and the job must be re-enqueued after the defer.
         Any storage/DB exception propagates to the dead-letter wrapper.
     """
     if not org_id:
@@ -104,11 +138,13 @@ async def run_ingest_source(
     from mobeats_kb.application.services.upload_policy import build_raw_storage_key
     from mobeats_kb.application.use_cases.ingest_document import (
         ABORTED_SOURCE_DELETED_STATUS,
+        EMBEDDING_THROTTLED_PREFIX,
         PERSISTENCE_FAILURE_PREFIX,
         STORAGE_FAILURE_PREFIX,
         TIMEOUT_FAILURE_PREFIX,
         IngestDocumentUseCase,
     )
+    from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingThrottledError
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
         SQLAChunkRepository,
@@ -277,6 +313,45 @@ async def run_ingest_source(
                 proc_exc,
             )
 
+    async def _write_status_unless_deleted(status: str, diagnostic: str | None) -> bool:
+        """Write ``status`` in a NEW transaction unless the source was soft-deleted.
+
+        Returns ``False`` ONLY when the source is deleted (nothing written); ``True``
+        otherwise — including when the write itself failed, which is logged and not
+        raised, exactly like ``_mark_failed``: the caller's decision (retry or re-raise)
+        must not be replaced by a secondary DB error.
+
+        Same deleted-source fence as ``_mark_processing`` (D8, Fence A): a source deleted
+        while the job waited on the embeddings provider keeps its row exactly as the
+        delete left it, and gets no retry.
+        """
+        try:
+            async with sessionmaker() as status_session:
+                async with status_session.begin():
+                    status_conn = await status_session.connection()
+                    await set_tenant_guc(status_conn, claims)
+                    status_repo = SQLAChunkRepository(status_conn)
+                    if await status_repo.is_source_deleted(source_id):
+                        return False
+                    await status_repo.update_source_status(
+                        source_id, status, error_message=diagnostic
+                    )
+        except Exception as status_exc:  # noqa: BLE001
+            logger.error(
+                "ingest_source: could not write status=%s after embedding throttling: %r",
+                status,
+                status_exc,
+            )
+        return True
+
+    def _aborted_source_deleted() -> dict[str, Any]:
+        return {
+            "status": ABORTED_SOURCE_DELETED_STATUS,
+            "source_id": source_id,
+            "org_id": org_id,
+            "chunks_count": 0,
+        }
+
     await _mark_processing()
 
     try:
@@ -408,11 +483,62 @@ async def run_ingest_source(
                 f"{TIMEOUT_FAILURE_PREFIX}job cancelled after exceeding the ingestion time budget"
             )
         raise  # re-raise so arq's cancellation semantics are preserved
+    except EmbeddingThrottledError as exc:
+        # MUST stay ABOVE the generic branch: `EmbeddingThrottledError` is an
+        # `EmbeddingAdapterError`, i.e. an `Exception`, and the generic branch would
+        # label it `persistence_failed` — whose copy sends the user to «Sobrescribir»,
+        # impossible for a Drive source. That is what happened to 8 sources on
+        # 2026-11-12.
+        #
+        # Saturation is transient and the pipeline is safe to re-run: it runs in ONE
+        # transaction (already rolled back here) and embedding precedes every chunk
+        # write, so a throttled attempt left no chunks behind.
+        pipeline_error = exc
+        if job_try < max_tries:
+            defer_s = _embedding_throttled_retry_defer_s(job_try)
+            # `queued` without a diagnostic: the source is waiting for its retry, not
+            # failed. Writing it also renews `updated_at`, so the orphan reconciler does
+            # not mark a source `orphaned` while it waits.
+            if not await _write_status_unless_deleted("queued", None):
+                logger.info(
+                    "ingest_source ABORTED (source soft-deleted while throttled): "
+                    "org_id=%s source_id=%s",
+                    org_id,
+                    source_id,
+                )
+                return _aborted_source_deleted()
+            logger.warning(
+                "ingest_source THROTTLED, retry requested: org_id=%s source_id=%s "
+                "try=%d/%d defer=%ds error=%r",
+                org_id,
+                source_id,
+                job_try,
+                max_tries,
+                defer_s,
+                exc,
+            )
+            raise IngestRetryRequested(defer_s) from exc
+        logger.error(
+            "ingest_source FAILED (embedding throttled on the final try): org_id=%s "
+            "source_id=%s try=%d/%d error=%r",
+            org_id,
+            source_id,
+            job_try,
+            max_tries,
+            exc,
+        )
+        if not await _write_status_unless_deleted("failed", f"{EMBEDDING_THROTTLED_PREFIX}{exc}"):
+            return _aborted_source_deleted()
+        raise  # re-raise the original exception to the dead-letter wrapper
     except Exception as exc:  # noqa: BLE001
         # The generic branch. `persistence_failed` is the RIGHT name for its
         # DOMINANT class — a failure after a successful parse: `persist_chunks`
-        # or embedding generation. (The best-effort OpenSearch index call cannot
-        # reach here: it is swallowed inside the use case.)
+        # or a NON-saturation embedding error (dimension, response shape,
+        # connection). Embedding SATURATION never lands here: it has its own
+        # `except EmbeddingThrottledError` branch above, which retries the job
+        # and, on the final try, writes `embedding_throttled`. (The best-effort
+        # OpenSearch index call cannot reach here: it is swallowed inside the use
+        # case.)
         #
         # BUT THE CLAIM "only after a successful parse" WOULD BE FALSE, so it is
         # not made (FIXVAL-001, scoped fix-delta validator). A residual PRE-parse

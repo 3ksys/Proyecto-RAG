@@ -132,6 +132,73 @@ def test_arq_span_records_exception_and_reraises(span_exporter: InMemorySpanExpo
 
 
 # ---------------------------------------------------------------------------
+# Test 3b: un reintento diferido (arq.Retry) NO es un span de error
+# (resiliencia-throttling-embeddings)
+# ---------------------------------------------------------------------------
+
+
+def test_arq_span_marks_a_deferred_retry_without_error_status(
+    span_exporter: InMemorySpanExporter,
+) -> None:
+    """arq's retry signal is an exception, but a deferred retry is not a failure.
+
+    Painting it ERROR would turn the dashboard red exactly during the throttling
+    incident this change addresses. The span carries the retry as attributes instead,
+    the signal is still re-raised (arq needs it to re-enqueue) and no dead-letter is
+    written on a non-final try.
+    """
+    from unittest.mock import AsyncMock
+
+    from arq import Retry
+
+    async def throttled_job(ctx, **kwargs):
+        raise Retry(defer=120)
+
+    redis = AsyncMock()
+    redis.lrange = AsyncMock(return_value=[])
+    wrapped = _make_wrapper(throttled_job, max_tries=4)
+    ctx = {"job_id": "retry-id", "job_try": 1, "redis": redis}
+
+    with pytest.raises(Retry):
+        asyncio.run(wrapped(ctx))
+
+    job_spans = [s for s in span_exporter.get_finished_spans() if s.name == "arq.job.throttled_job"]
+    assert len(job_spans) == 1
+    span = job_spans[0]
+    assert span.status.status_code != StatusCode.ERROR
+    assert not any(event.name == "exception" for event in span.events)
+    attrs = span.attributes
+    assert attrs is not None
+    assert attrs.get("arq.job.retry_deferred") is True
+    assert attrs.get("arq.job.retry_defer_seconds") == 120
+    redis.rpush.assert_not_awaited()
+
+
+def test_arq_span_marks_a_cancelled_job_as_error_without_dead_letter(
+    span_exporter: InMemorySpanExporter,
+) -> None:
+    """job_timeout cancels the job with CancelledError (a BaseException): the span keeps
+    its ERROR status and exception event, the cancellation propagates, and the wrapper
+    never dead-letters it (arq owns the cancellation accounting)."""
+    from unittest.mock import AsyncMock
+
+    async def cancelled_job(ctx, **kwargs):
+        raise asyncio.CancelledError()
+
+    redis = AsyncMock()
+    redis.lrange = AsyncMock(return_value=[])
+    wrapped = _make_wrapper(cancelled_job, max_tries=1)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(wrapped({"job_id": "cancel-id", "job_try": 1, "redis": redis}))
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "arq.job.cancelled_job")
+    assert span.status.status_code == StatusCode.ERROR
+    assert any(event.name == "exception" for event in span.events)
+    redis.rpush.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
 # Test 4: no-op sin provider (OTEL_ENABLED=false)
 # ---------------------------------------------------------------------------
 

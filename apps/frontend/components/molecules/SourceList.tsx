@@ -90,7 +90,7 @@ const TYPE_LABELS: Record<SourceType, string> = {
 //
 // TOTAL on any input, mirroring the same shape as CreateSourceForm's
 // submitErrorMessageFor / DeleteConfirmDialog's errorMessageFor (mapping IN,
-// copy OUT — never the raw value). A code outside the known 4 keys — including
+// copy OUT — never the raw value). A code outside the known keys — including
 // the server's own "unknown" fallback, `null`, and `undefined` (a legacy row
 // that predates this field) — ALL degrade to the SAME generic message. No raw
 // exception string, status code, or path ever reaches this map's input; the
@@ -103,7 +103,16 @@ const TYPE_LABELS: Record<SourceType, string> = {
 // adding a new sentinel there requires adding a matching key HERE, or it
 // silently degrades to GENERIC_FAILURE_REASON below. Nothing enforces this
 // pairing automatically; if you add a code on one side, go add it on the
-// other side too.
+// other side too, and list it in the `SourceSummary` comment of
+// `types/api.ts` and in the `SourceSummary` schema description
+// (`api/schemas/sources.py`). Closed set today: parse_failed,
+// persistence_failed, storage_failed, timeout_failed, orphaned,
+// drive_fetch_failed, drive_too_large, no_text_extracted, enqueue_failed,
+// invalid_job_payload, embedding_throttled (+ the `unknown` fallback).
+//
+// Two surfaces render this copy through `failureReasonFor` (exported for that
+// reason): the legacy `SourceRow` below and the `/sources` table's
+// `SourceTableRow` (via `FailureReasonDisclosure`). Never duplicate the map.
 const FAILURE_REASON_COPY: Record<string, string> = {
   parse_failed:
     "No pudimos leer el archivo: puede estar dañado o en un formato no compatible.",
@@ -196,12 +205,26 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // El camino real es reducir el archivo o dividirlo, y eso es lo que dice.
   drive_too_large:
     "Este archivo supera el tamaño máximo que podemos ingerir. Reducilo o dividilo en partes más chicas: subirlo a mano tiene el mismo límite.",
+  // resiliencia-throttling-embeddings. Producido por la rama
+  // `except EmbeddingThrottledError` de `infrastructure/workers/ingest.py` en el
+  // ÚLTIMO intento del job: el proveedor de embeddings siguió saturado después
+  // del backoff del adapter y de los reintentos con espera creciente del job.
+  //
+  // Por qué NO reusa `persistence_failed` (que es donde caía antes): aquella
+  // afirma "Leímos el archivo" y manda a «Sobrescribir». Lo segundo es imposible
+  // para una fuente de Drive —no hay nada que volver a subir—, y reintentar a
+  // mano ya no agrega nada: el sistema reintentó solo. Tampoco dice "probá más
+  // tarde" como única salida ni promete un botón de reintento que no existe. El
+  // camino real es el código de correlación: el equipo la re-encola con el
+  // comando de operación (`ops/reenqueue_failed_sources.py`).
+  embedding_throttled:
+    "El servicio que usamos para indexar el contenido estuvo saturado y, aunque reintentamos automáticamente varias veces, no pudimos procesar esta fuente. No es un problema del archivo: avisale al equipo con el identificador de abajo para que la vuelvan a procesar.",
 };
 
 const GENERIC_FAILURE_REASON =
   "No pudimos procesar esta fuente por un error inesperado.";
 
-function failureReasonFor(code: string | null | undefined): string {
+export function failureReasonFor(code: string | null | undefined): string {
   if (code != null && code in FAILURE_REASON_COPY) {
     return FAILURE_REASON_COPY[code];
   }

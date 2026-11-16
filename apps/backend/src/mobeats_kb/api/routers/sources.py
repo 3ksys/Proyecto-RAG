@@ -88,6 +88,7 @@ from mobeats_kb.application.services.upload_policy import (
     sanitize_filename,
 )
 from mobeats_kb.application.use_cases.ingest_document import (
+    EMBEDDING_THROTTLED_PREFIX,
     ORPHANED_FAILURE_PREFIX,
     PARSE_FAILURE_PREFIX,
     PERSISTENCE_FAILURE_PREFIX,
@@ -410,6 +411,16 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     # emparejamiento manual que los codigos de arriba.
     if raw.startswith(ORPHANED_FAILURE_PREFIX):
         return "orphaned"
+    # resiliencia-throttling-embeddings: written by ingest.py's
+    # `except EmbeddingThrottledError` branch on the FINAL try, after the adapter's
+    # backoff and the job-level deferred retries both ran out. Before that branch
+    # existed, saturation fell into the generic handler as `persistence_failed`,
+    # whose copy sends the user to «Sobrescribir» — impossible for a Drive source.
+    #
+    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
+    # warning as the codes above.
+    if raw.startswith(EMBEDDING_THROTTLED_PREFIX):
+        return "embedding_throttled"
     # drive-shared-drive-sync (task 3.14): Drive refused to hand over the
     # file CONTENT (an export over the ceiling). Written by the sync engine,
     # never by `ingest.py`: by the time the ingest job runs, the raw object is

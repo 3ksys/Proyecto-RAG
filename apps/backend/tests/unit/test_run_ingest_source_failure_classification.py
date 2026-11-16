@@ -309,6 +309,69 @@ async def test_post_parse_failure_still_classifies_as_persistence_failed(
     assert _failure_code("failed", raw) == "persistence_failed"
 
 
+async def test_non_throttling_embedding_error_still_classifies_as_persistence_failed(
+    worker_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only embedding SATURATION gets its own branch: any other EmbeddingAdapterError
+    (dimension, response shape, connection) keeps the generic persistence sentinel in a
+    single attempt — no `queued` write, no retry signal.
+    """
+    from mobeats_kb.application.use_cases.ingest_document import PERSISTENCE_FAILURE_PREFIX
+    from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
+        EmbeddingDimensionError,
+    )
+
+    class _OkStorage:
+        async def get_object(self, bucket: str, key: str) -> bytes:
+            return b"some readable text content for the parser to return"
+
+        async def put_object(self, bucket: str, key: str, data: bytes, content_type: str) -> None:
+            return None
+
+    class _OkParser:
+        def parse(self, raw: bytes) -> str:
+            return "Parsed text long enough to chunk. " * 20
+
+    class _OkParserFactory:
+        def get_parser(self, content_type: str) -> _OkParser:
+            return _OkParser()
+
+    class _WrongDimensionEmbedding:
+        async def embed_batch(self, texts: list[str], model: str | None = None) -> Any:
+            raise EmbeddingDimensionError("embeddings[0] has dim=768, expected 1024")
+
+    monkeypatch.setattr(
+        "mobeats_kb.infrastructure.parsers.parser_factory.ParserFactory",
+        _OkParserFactory,
+    )
+
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    worker_ctx["storage"] = _OkStorage()
+    worker_ctx["embedding_port"] = _WrongDimensionEmbedding()
+
+    with pytest.raises(EmbeddingDimensionError):
+        await run_ingest_source(
+            worker_ctx,
+            org_id="11111111-1111-1111-1111-111111111111",
+            project_ids=["22222222-2222-2222-2222-222222222222"],
+            source_id="33333333-3333-3333-3333-333333333333",
+            source_type="manual",
+            config={"content_type": "text/plain", "filename": "doc.txt"},
+            storage_key="11111111-1111-1111-1111-111111111111/"
+            "33333333-3333-3333-3333-333333333333/doc.txt",
+            job_try=1,
+            max_tries=4,
+        )
+
+    failed_writes = [c for c in _FakeChunkRepo.calls if c[1] == "failed"]
+    assert len(failed_writes) == 1, f"Expected one 'failed' write, got {_FakeChunkRepo.calls!r}"
+    raw = failed_writes[0][2]
+    assert raw is not None and raw.startswith(PERSISTENCE_FAILURE_PREFIX), raw
+    assert _failure_code("failed", raw) == "persistence_failed"
+    assert [c for c in _FakeChunkRepo.calls if c[1] == "queued"] == []
+
+
 # ---------------------------------------------------------------------------
 # job_timeout: a CANCELLED job must not leave the source claiming it is queued.
 #

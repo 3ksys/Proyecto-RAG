@@ -317,6 +317,32 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
 
+  // La otra mitad del par `embedding_throttled` (resiliencia-throttling-embeddings).
+  // El proveedor de embeddings siguió saturado después de los reintentos
+  // automáticos del job. Lo que se fija es que NO herede la copy de
+  // `persistence_failed`, que es donde caía antes: "Leímos el archivo" y
+  // «Sobrescribir» son falsos o imposibles acá — una fuente de Drive no tiene
+  // nada que sobrescribir. El camino real es el código de correlación y el equipo.
+  it("test_failure_reason_embedding_throttled_never_sends_to_overwrite_or_claims_the_file_was_read", () => {
+    render(<SourceList sources={[failedSource("embedding_throttled")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Dice qué pasó: el proveedor estaba saturado y ya se reintentó solo.
+    expect(reason).toHaveTextContent(/saturad/i);
+    expect(reason).toHaveTextContent(/automáticamente/i);
+    // Nombra el identificador y al equipo como camino para reprocesarla.
+    expect(reason).toHaveTextContent(/identificador/i);
+    expect(reason).toHaveTextContent(/equipo/i);
+    // No manda a «Sobrescribir» ni a subirlo, ni afirma que se leyó el archivo.
+    expect(reason).not.toHaveTextContent(/sobrescribir/i);
+    expect(reason).not.toHaveTextContent(/leímos/i);
+    expect(reason).not.toHaveTextContent(/subilo/i);
+    // Ni promete un botón de reintento, ni deja "más tarde" como única salida.
+    expect(reason).not.toHaveTextContent(/botón/i);
+    expect(reason).not.toHaveTextContent(/más tarde/i);
+    // Y no es el genérico — un código sin copy degrada a él EN SILENCIO.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

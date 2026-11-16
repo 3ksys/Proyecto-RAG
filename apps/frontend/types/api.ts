@@ -710,10 +710,14 @@ export type SourceStatus =
  * declared LAST now that `failure_code` follows it (sources-debt-paydown).
  *
  * `failure_code` (sources-debt-paydown, design.md D7): closed-set classification
- * of a `failed` source's raw diagnostic — `parse_failed | no_text_extracted |
- * enqueue_failed | invalid_job_payload | unknown | null`. `null`/absent on a
- * non-`failed` source, or on a legacy `failed` row that predates this field
- * (both degrade to generic copy in `SourceList.tsx`'s `failureReasonFor`). The
+ * of a `failed` source's raw diagnostic — `parse_failed | persistence_failed |
+ * storage_failed | timeout_failed | orphaned | drive_fetch_failed |
+ * drive_too_large | no_text_extracted | enqueue_failed | invalid_job_payload |
+ * embedding_throttled | unknown | null`. The producer is `_failure_code` in
+ * `api/routers/sources.py`; the consumer is `FAILURE_REASON_COPY` in
+ * `SourceList.tsx` — a code added on one side MUST be added on the other.
+ * `null`/absent on a non-`failed` source, or on a legacy `failed` row that
+ * predates this field (both degrade to generic copy in `failureReasonFor`). The
  * raw server-side diagnostic string is NEVER part of this contract (U1).
  *
  * `format_label` (product addition, requested by the user during the dev

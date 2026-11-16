@@ -290,8 +290,8 @@ signoz:
   enabled: false
 
 # Observabilidad ON, export DIRECTO a la instancia SigNoz de la empresa (query-latency-baseline):
-# el api (y el worker, que comparte el ConfigMap mobeats-kb-otel-config) manda las trazas por
-# OTLP gRPC sin TLS ni ingestion key a signoz-dev. No hace falta collector in-cluster: no hay
+# el api (y el worker, que comparte el ConfigMap mobeats-kb-otel-config) manda las trazas y los
+# logs por OTLP gRPC sin TLS ni ingestion key a signoz-dev. No hace falta collector in-cluster: no hay
 # procesamiento ni ruteo que hacer entre el api y SigNoz, así que otelCollector y signoz quedan OFF.
 # Un endpoint inalcanzable NO degrada el api: el export corre en otro hilo y cada intento está
 # acotado a 10 s (api/telemetry.py; spec otel-bootstrap §export-otlp-inalcanzable-no-degrada-la-api).
