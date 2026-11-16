@@ -77,7 +77,8 @@ PARSE_FAILURE_PREFIX = "parse_failed: "
 
 # ingest-nul-sanitization-and-worker-logging (design D5/D6): prefix written
 # onto `config->>'error'` when the pipeline fails AFTER a successful parse —
-# persist_chunks, embeddings, or the best-effort OpenSearch index call, i.e.
+# persist_chunks, a non-saturation embedding error (saturation has its own
+# EMBEDDING_THROTTLED_PREFIX below), or the best-effort OpenSearch index call, i.e.
 # anything caught by infrastructure/workers/ingest.py's outer `except
 # Exception` (`:260-288`). Written from ingest.py, NOT from this use case:
 # the worker owns the transaction (`session.begin()`, ingest.py:196-197), so
@@ -136,6 +137,16 @@ TIMEOUT_FAILURE_PREFIX = "timeout_failed: "
 # infraestructura, asi que reintentar EL MISMO archivo si puede funcionar. Prometer lo
 # contrario mandaria al usuario a partir un archivo que no tenia nada de malo.
 ORPHANED_FAILURE_PREFIX = "orphaned: "
+
+# resiliencia-throttling-embeddings: written by infrastructure/workers/ingest.py on the
+# FINAL try of a job whose embeddings provider stayed saturated (EmbeddingThrottledError)
+# after both the adapter's backoff and the job-level deferred retries. Earlier tries do
+# not write it: they leave the source `queued` and re-enqueue the job.
+#
+# Its own code rather than `persistence_failed`: nothing was persisted, and that copy's
+# «Sobrescribir» advice is impossible for a Drive source. Saturation is transient, so the
+# path back is to reprocess the same file once the provider has headroom.
+EMBEDDING_THROTTLED_PREFIX = "embedding_throttled: "
 
 _logger = logging.getLogger(__name__)
 

@@ -24,9 +24,10 @@ from fastapi.testclient import TestClient
 from mobeats_kb.api.dependencies import get_auth_port
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.api.routers.sources import _failure_code
-from mobeats_kb.api.schemas.sources import SYNC_STATUSES
+from mobeats_kb.api.schemas.sources import SYNC_STATUSES, SourceSummary
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.application.use_cases.ingest_document import (
+    EMBEDDING_THROTTLED_PREFIX,
     PARSE_FAILURE_PREFIX,
     PERSISTENCE_FAILURE_PREFIX,
     STORAGE_FAILURE_PREFIX,
@@ -552,6 +553,11 @@ def test_get_sources_guardrail_requires_collection_id_in_path() -> None:
             f"{PARSE_FAILURE_PREFIX}Invalid PDF header",
             "parse_failed",
         ),
+        (
+            "failed",
+            f"{EMBEDDING_THROTTLED_PREFIX}Bedrock InvokeModel still throttled",
+            "embedding_throttled",
+        ),
         ("failed", "No text extracted from document", "no_text_extracted"),
         (
             "failed",
@@ -596,6 +602,52 @@ def test_failure_code_classifies_the_closed_set(
 # this change closes (spec sources-management, scenario "a chunk-persistence
 # failure shows the new sentinel's actionable copy, not the generic fallback").
 # ---------------------------------------------------------------------------
+
+
+def test_failure_code_classifies_embedding_throttling_as_its_own_sentinel() -> None:
+    """Embedding saturation gets its OWN code (resiliencia-throttling-embeddings).
+
+    Never `persistence_failed`: that copy sends the user to «Sobrescribir», which a
+    Drive source cannot do, and nothing was persisted. Never `unknown` either: that is
+    the generic message the closed set exists to avoid.
+    """
+    raw = (
+        f"{EMBEDDING_THROTTLED_PREFIX}Bedrock InvokeModel still throttled for "
+        "cohere.embed-multilingual-v3 after 5 adapter retries: ThrottlingException"
+    )
+    code = _failure_code("failed", raw)
+    assert code == "embedding_throttled"
+    assert code not in ("persistence_failed", "unknown")
+    # A non-failed row never surfaces it, even with the prefix still in config.
+    assert _failure_code("queued", raw) is None
+
+
+_CLOSED_FAILURE_CODES = (
+    "parse_failed",
+    "persistence_failed",
+    "storage_failed",
+    "timeout_failed",
+    "orphaned",
+    "drive_fetch_failed",
+    "drive_too_large",
+    "no_text_extracted",
+    "enqueue_failed",
+    "invalid_job_payload",
+    "embedding_throttled",
+    "unknown",
+)
+
+
+def test_source_summary_schema_description_names_every_failure_code() -> None:
+    """The published OpenAPI description of `SourceSummary` lists the whole closed set.
+
+    The frontend's `FAILURE_REASON_COPY` is paired with `_failure_code` by hand; the
+    schema description is the contract a reader of the API sees, so a code missing
+    there is a code a consumer cannot know to handle.
+    """
+    description = SourceSummary.model_json_schema()["description"]
+    missing = [code for code in _CLOSED_FAILURE_CODES if f"`{code}`" not in description]
+    assert missing == [], f"SourceSummary description does not name: {missing}"
 
 
 def test_failure_code_classifies_persist_chunks_failure_as_dedicated_sentinel() -> None:

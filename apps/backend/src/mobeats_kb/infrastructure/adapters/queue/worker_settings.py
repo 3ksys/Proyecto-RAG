@@ -2,7 +2,8 @@
 
 This module defines:
   - WorkerSettings: arq worker configuration class
-  - ingest_source:  STUB job function (Fase 6 scope only — real E2E is Fase 10/B3.7)
+  - ingest_source:  the ingestion job; its body is `infrastructure/workers/ingest.py`
+    (`run_ingest_source`), this module only registers it and owns the arq boundary
   - generate_document_stub: STUB job function
   - initial_sync: sincronizacion inicial de una carpeta de Drive recien
     vinculada. El nombre es el contrato con `areas.py`, que lo encola por
@@ -11,16 +12,19 @@ This module defines:
   - _make_job_wrapper: factory that wraps job functions with dead-letter logic (design §4.2)
   - _worker_startup / _worker_shutdown: lifecycle hooks
 
-SCOPE DEFERRAL (design §4, tasks.md coordination note):
-  - "marcar Source status=failed" in DB is DEFERRED to Fase 10 (B3.7/B3.11).
-    In Fase 6 the dead-letter ONLY persists to the Valkey list `arq:dead-letter`.
-  - ingest_source is a STUB: it accepts the tenant-context payload but does NOT
-    perform the real download-parse-chunk-persist pipeline (that is Fase 10).
-  - generate_document_stub is a STUB.
-  - The table 'sources' does not exist yet (Fase 9/B3.11).
+SCOPE (historical note: the Fase 6 deferrals are closed):
+  - ingest_source runs the real pipeline (Fase 10 / B3.7), and the worker writes the
+    source status itself (`failed`, `queued` on a throttling retry) besides the
+    Valkey dead-letter list `arq:dead-letter`.
+  - generate_document_stub is still a STUB.
 
-arq RETRY BEHAVIOR (ADR-019):
-  - Jobs raise arq.Retry to request re-queuing. Each Retry counts as one attempt.
+arq RETRY BEHAVIOR (ADR-019, resiliencia-throttling-embeddings):
+  - arq re-enqueues a job ONLY when it raises arq.Retry (or is cancelled); any other
+    exception is final after one attempt. Retry is OPT-IN per failure class: today
+    the only job that raises it is ingest_source, and only for embedding saturation
+    on a non-final try (`_ingest_source_impl` translates the worker's own
+    `IngestRetryRequested` into `arq.Retry(defer=...)`, 120/300/600 s).
+  - Each Retry counts as one attempt.
   - After max_tries total attempts, arq checks job_try > max_tries at the NEXT
     dequeue: it calls finish_failed_job BEFORE invoking the function — so
     after_job_end is NOT called for the exhaustion event.
@@ -47,9 +51,10 @@ import logging
 import os
 from typing import Any
 
-from arq import cron
+from arq import Retry, cron
 from arq.connections import RedisSettings
 from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.drive_sync_schedule import DRIVE_SYNC_CRON_MINUTES
@@ -175,13 +180,33 @@ def _make_job_wrapper(fn: Any, max_tries: int) -> Any:
         # trace.get_tracer() se resuelve aquí (en tiempo de ejecución) para usar
         # el provider activo en ese momento — permite testabilidad con InMemorySpanExporter.
         _job_tracer = trace.get_tracer(_WORKER_TRACER_NAME)
-        with _job_tracer.start_as_current_span(f"arq.job.{_job_name}") as span:
+        # The span's automatic exception handling is OFF on purpose: it would mark arq's
+        # retry signal as an ERROR. Every other exception is recorded below by hand with
+        # the same event and status the automatic path produced.
+        with _job_tracer.start_as_current_span(
+            f"arq.job.{_job_name}", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("arq.job_id", ctx.get("job_id", "unknown"))
             span.set_attribute("arq.job_try", ctx.get("job_try", 0))
             try:
                 return await fn(ctx, **kwargs)
-            except Exception as exc:
-                span.record_exception(exc)
+            except BaseException as exc:
+                if isinstance(exc, Retry):
+                    # A deferred retry is not a failure (resiliencia-throttling-embeddings):
+                    # no exception event, no ERROR status — the retry is in the attributes.
+                    span.set_attribute("arq.job.retry_deferred", True)
+                    span.set_attribute(
+                        "arq.job.retry_defer_seconds", (exc.defer_score or 0) // 1000
+                    )
+                else:
+                    span.record_exception(exc, escaped=True)
+                    span.set_status(
+                        Status(StatusCode.ERROR, description=f"{type(exc).__name__}: {exc}")
+                    )
+                if not isinstance(exc, Exception):
+                    # CancelledError (job_timeout) and other BaseExceptions: recorded on
+                    # the span as before, never dead-lettered here, always re-raised.
+                    raise
                 job_try: int = ctx.get("job_try", 0)
                 if job_try >= max_tries:
                     # Terminal attempt: write dead-letter BEFORE re-raising.
@@ -203,7 +228,7 @@ def _make_job_wrapper(fn: Any, max_tries: int) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Job functions (STUBS for Fase 6 — real logic in Fase 10)
+# Job functions (ingest_source delegates to infrastructure/workers/; the rest are stubs)
 # ---------------------------------------------------------------------------
 
 
@@ -221,18 +246,29 @@ async def _ingest_source_impl(
 
     Delegates to run_ingest_source (infrastructure/workers/ingest.py),
     which contains the real E2E pipeline (Fase 10 / B3.7).
-    """
-    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
 
-    return await run_ingest_source(
-        ctx,
-        org_id=org_id,
-        project_ids=project_ids,
-        source_id=source_id,
-        source_type=source_type,
-        config=config,
-        storage_key=storage_key,
-    )
+    THE ARQ BOUNDARY LIVES HERE. The worker decides when a job deserves another try
+    (embedding saturation on a non-final try) and writes the source status itself,
+    but it cannot raise ``arq.Retry``: ``arq`` may only be imported inside this
+    package. It raises its own ``IngestRetryRequested`` and this function translates
+    it into ``arq.Retry(defer=...)``, the only signal that makes arq re-enqueue a job.
+    """
+    from mobeats_kb.infrastructure.workers.ingest import IngestRetryRequested, run_ingest_source
+
+    try:
+        return await run_ingest_source(
+            ctx,
+            org_id=org_id,
+            project_ids=project_ids,
+            source_id=source_id,
+            source_type=source_type,
+            config=config,
+            storage_key=storage_key,
+            job_try=int(ctx.get("job_try", 1)),
+            max_tries=_MAX_TRIES,
+        )
+    except IngestRetryRequested as signal:
+        raise Retry(defer=signal.defer_seconds) from signal
 
 
 async def _generate_document_stub_impl(
@@ -272,18 +308,12 @@ async def ingest_source(
     config: dict[str, Any],
     storage_key: str | None = None,
 ) -> dict[str, Any]:
-    """STUB: ingest a source document (Fase 6 scope).
+    """Ingest a source document: the job arq registers as ``ingest_source``.
 
-    SCOPE DEFERRAL (tasks.md Fase 6 coordination):
-      The real pipeline (download -> raw S3 -> parse -> chunk -> persist) is
-      implemented in Fase 10 (B3.7). In Fase 6 this stub:
-        - Validates that tenant context is present (org_id, project_ids)
-        - Logs the ingestion request
-        - Returns a stub result indicating the job was received
-
-      "marcar Source status=failed" in Postgres is ALSO deferred to Fase 10
-      (the sources table does not exist yet — B3.11). The dead-letter Valkey
-      list IS operational in Fase 6 for failure tracking.
+    The pipeline (download -> raw S3 -> parse -> chunk -> embed -> persist) and every
+    source status write live in ``run_ingest_source`` (infrastructure/workers/ingest.py),
+    reached through ``_ingest_source_impl``. Only embedding saturation on a non-final
+    try is retried (as ``arq.Retry``); every other failure is final after one attempt.
 
     The exception MUST propagate if something fails (anti-pattern: swallowing
     exceptions -> job appears complete with 0 chunks — FORBIDDEN by design §4.2).
@@ -447,11 +477,17 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
         # never loads boto3. Mirrors get_embedding_adapter() (the query path).
         from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
             BedrockEmbeddingAdapter,
+            ThrottlingRetryPolicy,
         )
 
+        # PATIENT throttling policy: ingestion can wait, a query cannot (the API injects
+        # its own fail-fast policy). 5 retries at ~5/10/20/40/60 s — worst case with jitter
+        # ~149 s, far below `job_timeout`. If it still runs out, the ingest job itself is
+        # re-enqueued with a longer defer (`infrastructure/workers/ingest.py`).
         ctx["embedding_port"] = BedrockEmbeddingAdapter(
             region=settings.bedrock_region,
             model=settings.bedrock_embedding_model,
+            retry_policy=ThrottlingRetryPolicy(waits_s=(5.0, 10.0, 20.0, 40.0, 60.0)),
         )
     else:
         ctx["embedding_port"] = OllamaEmbeddingAdapter(
@@ -602,6 +638,7 @@ class WorkerSettings:
         reconciles the spec's "default 3" to 4 per ADR-019). Individual tests may
         use a lower max_tries by instantiating arq.Worker directly.
       - retry_jobs = True: Arq retries jobs that raise arq.Retry (up to max_tries).
+        Only ingest_source raises it, and only for embedding saturation.
       - job_timeout: NO se documenta el número acá. Vive en el atributo, con su
         derivación al lado. Este docstring decía "300: 5-minute timeout" mucho
         después de que el valor pasara a 1800, y el 2026-08-16 esa cifra vieja
@@ -638,9 +675,10 @@ class WorkerSettings:
     # takes ~7s/chunk → ~400s for the biggest local docs. 300s was too short. 1800s
     # (30 min) gives ample headroom for CPU ingestion of large BRDs. AWS/GPU is far faster.
     job_timeout: int = 1800
-    # max_jobs=1: process documents ONE AT A TIME so each ingestion gets the full CPU.
-    # With concurrent jobs competing for the same CPU, per-request embedding time
-    # balloons and blows the per-request timeout. Sequential is predictable on CPU.
+    # max_jobs=1: process documents ONE AT A TIME. Originally for CPU embedding (concurrent
+    # jobs blew the per-request timeout); on Bedrock it is what keeps the worker a single
+    # consumer of the embeddings quota it shares with the query path (values-aws.yaml
+    # also runs ONE worker replica). Pinned by test_worker_processes_one_job_at_a_time.
     max_jobs: int = 1
     keep_result: int = 3600
 

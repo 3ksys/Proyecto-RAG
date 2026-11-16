@@ -24,10 +24,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 import boto3
 import botocore.exceptions
+from botocore.config import Config
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
@@ -35,6 +40,7 @@ from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
     EmbeddingConnectionError,
     EmbeddingDimensionError,
     EmbeddingResponseError,
+    EmbeddingThrottledError,
     EmbeddingTimeoutError,
 )
 from mobeats_kb.ports.embedding_port import EmbeddingPort
@@ -48,6 +54,40 @@ _COHERE_MAX_TEXTS = 96
 # truncamos a 2048 chars como red de seguridad (el chunking ya debería entrar, pero un chunk
 # outlier no debe tumbar todo el batch).
 _COHERE_MAX_CHARS = 2048
+
+_logger = logging.getLogger(__name__)
+
+# botocore's own retry layer, bounded: 2 attempts in `standard` mode. The adapter owns
+# the throttling backoff (cancellable, logged per retry, policy injected per caller), so
+# botocore must not multiply it. NOT `adaptive`: its client-side rate limiter waits with a
+# thread sleep that cannot be cancelled and would also slow down the shared query path.
+_CLIENT_CONFIG = Config(retries={"mode": "standard", "max_attempts": 2})
+
+# Bedrock error codes that mean "slow down", as opposed to a request that will never
+# succeed (AccessDenied, ValidationException, ...). Only these are retried.
+_THROTTLING_ERROR_CODES = frozenset({"ThrottlingException", "TooManyRequestsException"})
+
+
+def _error_code(exc: botocore.exceptions.ClientError) -> str:
+    return str(exc.response.get("Error", {}).get("Code", ""))
+
+
+def _is_throttling(exc: botocore.exceptions.ClientError) -> bool:
+    return _error_code(exc) in _THROTTLING_ERROR_CODES
+
+
+@dataclass(frozen=True)
+class ThrottlingRetryPolicy:
+    """How patiently the adapter retries a throttled ``invoke_model``.
+
+    Args:
+        waits_s: Base wait before each retry, in seconds; one entry per retry, so
+            ``len(waits_s)`` is the number of retries after the initial attempt.
+        jitter_ratio: Each wait is scaled by ``1 + uniform(-jitter_ratio, jitter_ratio)``.
+    """
+
+    waits_s: tuple[float, ...] = ()
+    jitter_ratio: float = 0.1
 
 
 class BedrockEmbeddingAdapter(EmbeddingPort):
@@ -68,16 +108,29 @@ class BedrockEmbeddingAdapter(EmbeddingPort):
         model: str = "cohere.embed-multilingual-v3",
         client: Any | None = None,
         batch_size: int = _COHERE_MAX_TEXTS,
+        retry_policy: ThrottlingRetryPolicy | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        jitter: Callable[[float, float], float] = random.uniform,
     ) -> None:
         self._region = region
         self._model = model
         self._client = client
         self._batch_size = max(1, min(batch_size, _COHERE_MAX_TEXTS))
+        self._retry_policy = retry_policy if retry_policy is not None else ThrottlingRetryPolicy()
+        self._sleep = sleep
+        self._jitter = jitter
+
+    @property
+    def retry_policy(self) -> ThrottlingRetryPolicy:
+        """The throttling retry policy this adapter was built with (read-only)."""
+        return self._retry_policy
 
     def _get_client(self) -> Any:
         """Lazily build the bedrock-runtime client (or return the injected one)."""
         if self._client is None:
-            self._client = boto3.client("bedrock-runtime", region_name=self._region)
+            self._client = boto3.client(
+                "bedrock-runtime", region_name=self._region, config=_CLIENT_CONFIG
+            )
         return self._client
 
     async def embed(self, text: str, model: str | None = None) -> Embedding:
@@ -111,31 +164,62 @@ class BedrockEmbeddingAdapter(EmbeddingPort):
         safe_texts = [t[:_COHERE_MAX_CHARS] for t in texts]
         body = json.dumps({"texts": safe_texts, "input_type": input_type, "truncate": "END"})
         client = self._get_client()
-        try:
-            resp = await asyncio.to_thread(
-                client.invoke_model,
-                modelId=model,
-                body=body,
-                accept="application/json",
-                contentType="application/json",
-            )
-        except botocore.exceptions.ClientError as exc:
-            # API-level error (AccessDenied, ValidationException, Throttling, ...).
-            raise EmbeddingAdapterError(f"Bedrock InvokeModel failed for {model}: {exc}") from exc
-        except (
-            botocore.exceptions.ConnectTimeoutError,
-            botocore.exceptions.ReadTimeoutError,
-        ) as exc:
-            raise EmbeddingTimeoutError(f"Bedrock did not respond in time: {exc}") from exc
-        except botocore.exceptions.EndpointConnectionError as exc:
-            raise EmbeddingConnectionError(
-                f"Could not reach the Bedrock endpoint in {self._region}: {exc}"
-            ) from exc
-        except botocore.exceptions.BotoCoreError as exc:
-            # Any other boto core failure (credentials, config, transport).
-            raise EmbeddingConnectionError(f"Bedrock client error: {exc}") from exc
+        waits = self._retry_policy.waits_s
+        retry = 0
+        while True:
+            try:
+                resp = await asyncio.to_thread(
+                    client.invoke_model,
+                    modelId=model,
+                    body=body,
+                    accept="application/json",
+                    contentType="application/json",
+                )
+                break
+            except botocore.exceptions.ClientError as exc:
+                if not _is_throttling(exc):
+                    # API-level error (AccessDenied, ValidationException, ...): not retried.
+                    raise EmbeddingAdapterError(
+                        f"Bedrock InvokeModel failed for {model}: {exc}"
+                    ) from exc
+                if retry >= len(waits):
+                    raise EmbeddingThrottledError(
+                        f"Bedrock InvokeModel still throttled for {model} after "
+                        f"{len(waits)} adapter retries: {exc}"
+                    ) from exc
+                wait = self._jittered(waits[retry])
+                retry += 1
+                # Never log the texts: they are customer content.
+                _logger.warning(
+                    "Bedrock embedding throttled (%s); retry %d/%d in %.2fs model=%s",
+                    _error_code(exc),
+                    retry,
+                    len(waits),
+                    wait,
+                    model,
+                )
+                # asyncio.sleep, NOT time.sleep inside to_thread: a CancelledError
+                # (arq's job_timeout) must interrupt the wait and propagate at once.
+                await self._sleep(wait)
+            except (
+                botocore.exceptions.ConnectTimeoutError,
+                botocore.exceptions.ReadTimeoutError,
+            ) as exc:
+                raise EmbeddingTimeoutError(f"Bedrock did not respond in time: {exc}") from exc
+            except botocore.exceptions.EndpointConnectionError as exc:
+                raise EmbeddingConnectionError(
+                    f"Could not reach the Bedrock endpoint in {self._region}: {exc}"
+                ) from exc
+            except botocore.exceptions.BotoCoreError as exc:
+                # Any other boto core failure (credentials, config, transport).
+                raise EmbeddingConnectionError(f"Bedrock client error: {exc}") from exc
 
         return self._parse_and_validate(resp, expected_count=len(texts))
+
+    def _jittered(self, base_wait: float) -> float:
+        """Scale a base wait by ``1 + uniform(-ratio, ratio)`` (never below zero)."""
+        ratio = self._retry_policy.jitter_ratio
+        return max(0.0, base_wait * (1.0 + self._jitter(-ratio, ratio)))
 
     @staticmethod
     def _parse_and_validate(resp: Any, expected_count: int) -> list[list[float]]:

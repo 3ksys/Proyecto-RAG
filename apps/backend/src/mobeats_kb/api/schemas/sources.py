@@ -234,8 +234,11 @@ class SourceSummary(BaseModel):
         failure_code: Closed-set classification of a `failed` source's raw
             diagnostic (sources-debt-paydown, design.md D7), or `None` when the
             source is not `failed` or its raw diagnostic predates this field.
-            One of: `parse_failed | no_text_extracted | enqueue_failed |
-            invalid_job_payload | unknown | None`. Computed by
+            One of the closed set `parse_failed`, `persistence_failed`,
+            `storage_failed`, `timeout_failed`, `orphaned`,
+            `drive_fetch_failed`, `drive_too_large`, `no_text_extracted`,
+            `enqueue_failed`, `invalid_job_payload`, `embedding_throttled`,
+            or the fallback `unknown` — or `None`. Computed by
             `api/routers/sources.py::_failure_code` from
             `s.config->>'error'` — appended LAST to `_LIST_SOURCES_SQL`,
             selecting ONLY that JSONB key so a credential stored alongside it
