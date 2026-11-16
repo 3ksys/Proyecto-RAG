@@ -167,6 +167,33 @@ El sidebar adopta una segunda variante bajo `/chat` que renderiza la lista de co
 
 ### Added
 
+**Ingesta y observabilidad — saturación de embeddings visible y recuperable**
+(`resiliencia-throttling-embeddings`)
+
+- **Logs exportados por OTLP.** `configure_otel` registra un `LoggerProvider` con el mismo
+  `Resource` que las trazas y cuelga del logger raíz el handler de
+  `opentelemetry-instrumentation-logging==0.63b1`, junto al de stdout (sin duplicados). Cada log
+  emitido dentro de un span lleva `trace_id`/`span_id`; los loggers propios del exportador
+  (`opentelemetry.*`, `grpc*`) no se exportan, el nivel sigue a `LOG_LEVEL`, y una falla al armar el
+  pipeline de logs no tumba las trazas ni el proceso. Con el endpoint inalcanzable, emitir logs no
+  bloquea y el apagado queda acotado.
+- **Pipeline `logs` en el collector**, espejo de `traces` por perfil. **En el perfil AWS
+  (`values-aws.yaml`) el collector exporta los logs solo a `debug`**, igual que las trazas: el
+  pipeline existe para que el export del SDK no reciba `Unimplemented`, pero **los logs de ese
+  perfil no llegan a SigNoz**. Llegan a SigNoz solo por la rama `signoz.enabled` del template, que
+  se renderiza únicamente con el collector habilitado. En AWS `dev`, `values-dev.yaml` no usa
+  collector: el api y el worker exportan trazas y logs directo a signoz-dev (configurado, todavía
+  no validado en un despliegue).
+- **Comando de operación** `python -m mobeats_kb.infrastructure.ops.reenqueue_failed_sources`:
+  re-encola fuentes `failed` de una organización (`--org-id` obligatorio; `--collection-id`,
+  `--source-id`, `--failure-code`, `--dry-run`). Corre con el rol de la app bajo RLS, pasa
+  `failed`→`queued` solo si la fila sigue `failed` al escribir, y si el encolado falla devuelve la
+  fuente a `failed` con su diagnóstico previo.
+- **Motivo de falla en la tabla de fuentes**: el chip de estado de una fila fallida abre, con
+  mouse o teclado, el motivo y el identificador de correlación, con la misma copia que la lista.
+  El panel es un popover flotante (`@radix-ui/react-popover`) que no estira la fila ni queda
+  recortado por la tabla.
+
 **Identidad — IdP Google Workspace y token de sesión propio** (`identity-authz-and-areas`,
 `google-idp-and-backend-session`; ADR-038)
 
@@ -349,6 +376,17 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 
 ### Fixed
 
+- **Ingesta bajo saturación de Bedrock** (`resiliencia-throttling-embeddings`): el throttling de
+  embeddings (`ThrottlingException`, `TooManyRequestsException`) ya no termina en
+  `persistence_failed`, cuya copia mandaba a «Sobrescribir» —imposible para una fuente de Drive—
+  como les pasó a 8 fuentes el 2026-11-12. El adapter reintenta con espera creciente, cancelable y
+  con un warning por reintento (paciente en el worker, acotada en la API); botocore queda en
+  `standard` con 2 intentos. Si la saturación sigue, el job se re-encola con espera de 120/300/600 s
+  (la fuente queda `queued`, sin error en la traza del span), y en el último intento la fuente
+  termina `failed` con su propio código, `embedding_throttled`, y una copia que nombra al equipo y
+  al identificador. El perfil AWS (`values-aws.yaml`) pasa a **un solo** worker
+  (`replicaCount: 1`, con `max_jobs = 1`). Lo que queda abierto: I-09, I-10 e I-11 en
+  `docs/planning/pendientes.md`.
 - **Drive**: un cambio a nivel de unidad (sin id de archivo) hacía que Drive respondiera 400 y el
   cursor se trabara en cada corrida; se saltean y se loguean (`drive_sync_change_skipped`). Un
   cambio problemático ya no aborta la corrida entera (evento `change_isolated`). Vincular una
