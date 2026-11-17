@@ -131,6 +131,14 @@ verificó que siguiera abierto.
   sugerir dividir el archivo. Eso mitiga el síntoma pero no el mecanismo: el `job_timeout` sigue
   acotando el job entero mientras la espera del adapter es por llamada, así que un reintento bajo el
   mismo throttling sostenido puede volver a terminar en `timeout_failed`. El punto sigue abierto.
+- [ ] **I-12** El botón «Reintentar» de la tabla de fuentes **no está validado de punta a punta en
+  dev**: el 2026-11-17, tras el deploy de `reintentar-fuentes-fallidas` (pipeline 12806, `deploy:dev`
+  job 62117), las 38 fuentes fallidas de dev tenían códigos no reintentables (24 `parse_failed`,
+  13 `no_text_extracted`, 1 `drive_too_large`), así que ninguna fila ofrecía el botón. Validarlo con
+  la primera fuente que falle con un código reintentable —lo más probable, `embedding_throttled`
+  después de una ingesta grande—: la fila debe pasar a «En cola» tras el refetch y terminar
+  procesada. El botón «Actualizar fuentes» sí se vio renderizado en dev. **Chico** (solo
+  validación). `reintentar-fuentes-fallidas`, 2026-11-17.
 
 ## Seguridad y permisos
 

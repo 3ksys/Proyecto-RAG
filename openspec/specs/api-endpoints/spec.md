@@ -40,6 +40,10 @@
 > **Modificado por `usuarios-invitacion-y-borrado`** (carril Grande, UAT-54779 parte U-02b y P-11, archivado el 2026-10-23). **Agregó 5**: `los-errores-de-gestion-de-usuarios-llevan-un-code-cerrado`, `delete-users-elimina-solo-un-usuario-pending`, `put-users-deactivation-desactiva-y-reactiva`, `post-users-invitation-reenvia-la-invitacion-de-un-pending`, `las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids`. **Modificó 2**: `get-users-gestion-de-org-admin` (estado de invitación por usuario e `invitations_enabled`), `post-users-crea-usuario-pending-con-area-y-nivel-o-admin` (dominio del email antes del duplicado e `invitation.status` en el 201).
 > Delta de origen: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/specs/api-endpoints/spec.md`. Evidencia, review (4R, espejo `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/usuarios-invitacion-y-borrado/archive-report` (Engram).
 > Bloques copiados enteros del delta; sin ajustes de archivado (las marcas "a crear" se conservan como en el delta: los tests existen y el verify los corrió).
+>
+> **Modificado por `reintentar-fuentes-fallidas`** (carril Medio, archivado el 2026-11-17). **Agregó 1**: `post-retry-reencola-una-fuente-fallida-reintentable`. **Modificó 1**: `la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin` (la tabla y el guard suman `POST /collections/{collection_id}/sources/{source_id}/retry`: siete rutas).
+> Delta de origen: `openspec/changes/archive/2026-11-17-reintentar-fuentes-fallidas/specs/api-endpoints/spec.md`. Evidencia (suite completa en CI, pipelines 12804 y 12806) en `sdd/reintentar-fuentes-fallidas/archive-report` (Engram).
+> Bloques copiados enteros del delta; ajuste de archivado: las marcas "a crear" se reemplazaron por la ubicación del test, que existe.
 
 ---
 
@@ -3002,6 +3006,7 @@ autorizar con un control de **sujeto Admin**. Las de fuentes usan el que ya exis
 | `POST /collections/{collection_id}/sources/upload` | `require_admin_subject()` | `require("gestionar_fuentes_propias")` |
 | `GET /collections/{collection_id}/sources/formats` | `require_admin_subject()` | `require()` sin permiso |
 | `DELETE /collections/{collection_id}/sources/{source_id}` | `require_admin_subject()` | ya era sujeto Admin, sin cambio |
+| `POST /collections/{collection_id}/sources/{source_id}/retry` | `require_admin_subject()` | ruta nueva (`reintentar-fuentes-fallidas`) |
 | `GET /drive-sync-events` | `require_admin_subject_many()` | `GET /collections/{collection_id}/drive-sync-events` con `require_admin_subject()` |
 
 El control es **conjuntivo**: la colección del path —o **cada** colección de la lista, en la
@@ -3022,7 +3027,8 @@ MUST declarar `collection_id` como parámetro de query **requerido de tipo lista
 **MUST NOT** introducirse ninguna clave de permiso nueva, ni reusarse una de las 6 de
 administración. **Tener `gestionar_fuentes_propias` MUST NOT habilitar a un sujeto Área+Nivel en
 ninguna de estas rutas.** Qué pasa con esa clave en el catálogo —retirarla o dejarla sin efecto—
-lo decide `design`; los dos mecanismos cumplen este requirement.
+lo decide `design`; los dos mecanismos cumplen este requirement. El reintento de una fuente fallida
+**no** es una excepción: lo ejerce el mismo sujeto Admin, sin clave propia.
 
 Esto **cierra la exposición del bucket sin colección** de la bitácora: `unattributed=true` devuelve
 eventos de alcance organización, y los lee sólo el Admin.
@@ -3030,7 +3036,8 @@ eventos de alcance organización, y los lee sólo el Admin.
 Ninguna ruta de las dos superficies MUST quedar fuera del guard: el guard MUST reconocer la
 superficie de fuentes por su prefijo y la de la bitácora por el segmento `drive-sync-events` en
 **cualquier** parte del path, y MUST exigir la factory de cada superficie.
-(Previously: la bitácora era `GET /collections/{collection_id}/drive-sync-events` con
+(Previously: la tabla tenía seis rutas; no existía `POST .../sources/{source_id}/retry`, y los
+escenarios y el guard contaban seis. Antes: la bitácora era `GET /collections/{collection_id}/drive-sync-events` con
 `require_admin_subject()`, citado como `rbac.py:459`; *"las rutas MUST seguir siendo
 colección-scopeadas, que es lo que mantiene su cobertura por el guardrail"*, y el guard las encontraba
 por dos prefijos.)
@@ -3039,10 +3046,10 @@ por dos prefijos.)
 
 - **GIVEN** un sujeto Área+Nivel con la colección en su conjunto resuelto y los 5 permisos de
   plataforma concedidos, incluido `gestionar_fuentes_propias`
-- **WHEN** llama a cada una de las seis rutas de la tabla
-- **THEN** las seis responden 403 en `application/problem+json`
-- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route` — **EXISTENTE**, reapuntado a la ruta nueva
-  (parametrizado sobre las seis; con los 5 permisos concedidos, porque sin ellos el test no distingue
+- **WHEN** llama a cada una de las siete rutas de la tabla
+- **THEN** las siete responden 403 en `application/problem+json`
+- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route` — **EXISTENTE, cambia**: la parametrización suma la ruta de reintento
+  (parametrizado sobre las siete; con los 5 permisos concedidos, porque sin ellos el test no distingue
   el gate de sujeto del gate de permiso)
 
 #### Scenario: el Admin llega a cada ruta, incluida la subida manual
@@ -3052,7 +3059,8 @@ por dos prefijos.)
 - **THEN** responde 200, 200, 201 y 200
 - _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route` — **EXISTENTE**, reapuntado
   (la subida es el caso que daba 403 al Admin: nunca ejerce claves de plataforma,
-  `access_resolution.py:295-296`)
+  `access_resolution.py:295-296`). El camino feliz del reintento lo cubre
+  `post-retry-reencola-una-fuente-fallida-reintentable`, que necesita una fuente `failed` sembrada
 
 #### Scenario: el Admin fuera de su conjunto resuelto es rechazado
 
@@ -3111,8 +3119,9 @@ por dos prefijos.)
   cuyo path contenga `drive-sync-events`
 - **WHEN** se inspecciona su dependencia de autorización
 - **THEN** las de fuentes usan `require_admin_subject()`, la de la bitácora `require_admin_subject_many()`, y ninguna usa `require()`
-- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject` — **EXISTENTE**, cambia
-  (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las seis rutas de la
+- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject` — **EXISTENTE, cambia**: `_EXPECTED` de
+  `tests/unit/test_sources_routes_require_admin_subject.py` suma `POST .../sources/{source_id}/retry`
+  (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las siete rutas de la
   tabla—, porque un filtro de ruta que no matchea nada pasa siempre)
 
 #### Scenario: el guard reporta una ruta de bitácora con la factory de una colección
@@ -3966,3 +3975,76 @@ no-op MUST NOT emitirla.
 - **WHEN** se intenta borrar un `active` (409) y desactivarse a sí mismo (422)
 - **THEN** no hay ninguna línea `user_lifecycle_changed`
 - _Verificación pytest (integración):_ `test_rejected_lifecycle_actions_emit_no_audit_line` — a crear
+
+### Requirement: post-retry-reencola-una-fuente-fallida-reintentable
+
+`POST /collections/{collection_id}/sources/{source_id}/retry` MUST existir, sin cuerpo, autorizado con
+`require_admin_subject()` — el mismo sujeto que el borrado y la subida; **MUST NOT** introducir una
+clave de permiso nueva. Re-encola la ingesta de una fuente `failed` cuyo código de fallo pertenece a la
+lista cerrada de reintentables (`ingestion-pipeline §reintento-de-fuente-fallida-con-lista-cerrada-de-codigos`).
+
+| Código | Cuándo |
+|---|---|
+| 202 | Fuente reintentable: queda `queued`, sin diagnóstico, y su job de ingesta se encoló. Cuerpo `{source_id, job_id, status: "queued"}`, la misma forma que `CreateSourceResponse` |
+| 401 | Sin token o token revocado |
+| 403 | El llamante no es el sujeto Admin, o la colección no está en su conjunto resuelto |
+| 404 | `source_id` que no parsea como UUID (sin tocar la base, mismo criterio que el `DELETE`), fuente inexistente, borrada, de otra colección o de otra organización (RLS). El mismo 404, sin oráculo de existencia |
+| 409 | La fuente no está `failed` —incluido el segundo clic sobre una ya re-encolada— o su código de fallo no es reintentable. La fuente MUST quedar exactamente como estaba y nada se encola |
+| 503 | La transición se hizo pero el encolado falló: la fuente MUST volver a `failed` con su diagnóstico **previo** (mismo código de fallo que antes del pedido) |
+
+El `source_id` de la respuesta MUST ser el id canónico leído de la fila, nunca el string del path. Por
+cada reintento aceptado MUST emitirse **una** línea de log a nivel `INFO` con `org_id`,
+`collection_id`, `source_id` y el código de fallo previo; MUST NOT incluir el diagnóstico crudo, el
+nombre del documento ni contenido del cliente. No se persiste auditoría en base. Un borrado que llegue
+después del encolado lo cubren los cercos de borrado del worker
+(`ingestion-pipeline §pipeline-descarga-raw-parsea-chunk-persiste`, pasos 0 y 5); este requirement no
+los re-especifica.
+
+#### Scenario: una fuente fallida reintentable queda en cola con su job
+
+- **GIVEN** Postgres real y una fuente `failed` con diagnóstico `embedding_throttled: …`
+- **WHEN** el sujeto Admin llama al `POST .../retry`
+- **THEN** responde 202 con `{source_id, job_id, status: "queued"}`, la fila queda `queued` sin `config.error`, y se encoló un job de ingesta con el payload de la fila
+- _Verificación pytest:_ `test_retry_flips_a_retryable_failed_source_to_queued_and_enqueues_its_ingest_job` (`tests/integration/test_retry_source_endpoint.py`)
+
+#### Scenario: una fuente no fallida, o un segundo clic, es 409 sin efectos
+
+- **GIVEN** una fuente `completed`, y por separado una fuente que acaba de reintentarse
+- **WHEN** se llama al `POST .../retry` sobre cada una
+- **THEN** las dos responden 409, ninguna cambia de estado y no se encola ningún job
+- _Verificación pytest:_ `test_retry_of_a_source_that_is_not_failed_returns_409_and_enqueues_nothing` (`tests/integration/test_retry_source_endpoint.py`; incluye dos llamadas consecutivas sobre la misma fuente)
+
+#### Scenario: un código no reintentable es 409 y la fuente sigue fallida
+
+- **GIVEN** una fuente `failed` por cada código de `parse_failed`, `no_text_extracted`, `drive_fetch_failed`, `drive_too_large`, `invalid_job_payload` y `unknown`
+- **WHEN** se llama al `POST .../retry`
+- **THEN** responde 409, la fuente sigue `failed` con el mismo diagnóstico y no se encola nada
+- _Verificación pytest:_ `test_retry_of_a_non_retryable_failure_code_returns_409_and_leaves_the_source_failed` (`tests/integration/test_retry_source_endpoint.py`; parametrizado sobre los seis)
+
+#### Scenario: id inválido, inexistente, borrado o de otra colección es 404
+
+- **GIVEN** un `source_id` que no parsea, uno inexistente, uno soft-deleteado y uno de otra colección del mismo llamante
+- **WHEN** se llama al `POST .../retry`
+- **THEN** los cuatro responden 404 y ninguna fila cambia
+- _Verificación pytest:_ `test_retry_returns_404_for_an_unparseable_unknown_deleted_or_foreign_collection_source` (`tests/integration/test_retry_source_endpoint.py`)
+
+#### Scenario: una fuente de otra organización es 404
+
+- **GIVEN** una fuente `failed` reintentable de otra organización
+- **WHEN** el sujeto Admin llama al `POST .../retry` con su id
+- **THEN** responde 404 y la fuente de la otra organización queda intacta
+- _Verificación pytest:_ `test_retry_returns_404_for_a_source_of_another_org` (`tests/integration/test_retry_source_endpoint.py`)
+
+#### Scenario: un encolado fallido devuelve 503 y restaura el diagnóstico previo
+
+- **GIVEN** una fuente `failed` con diagnóstico `orphaned: …` y una cola que rechaza el encolado
+- **WHEN** se llama al `POST .../retry`
+- **THEN** responde 503 y la fuente vuelve a `failed` con exactamente el diagnóstico previo (su código sigue siendo `orphaned`)
+- _Verificación pytest:_ `test_retry_restores_failed_with_the_previous_diagnostic_when_enqueue_fails` (`tests/integration/test_retry_source_endpoint.py`)
+
+#### Scenario: el reintento aceptado deja una línea de auditoría sin contenido del cliente
+
+- **GIVEN** una fuente reintentable cuyo diagnóstico y nombre contienen textos distinguibles
+- **WHEN** el reintento se acepta
+- **THEN** el logger raíz real recibe exactamente un registro `INFO` con `org_id`, `collection_id`, `source_id` y el código previo, y ninguno de los dos textos aparece en él
+- _Verificación pytest:_ `test_an_accepted_retry_logs_ids_and_previous_code_without_customer_content` (`tests/unit/test_retry_failed_source_use_case.py`; MUST aseverar el nivel contra el logger raíz real, no solo con `caplog`, que deja pasar la mutación `.info`→`.debug`)
