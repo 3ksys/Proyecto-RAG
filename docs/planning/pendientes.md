@@ -38,6 +38,13 @@ verificó que siguiera abierto.
   estar cubierto por el alcance por área/colección **(sin verificar)**. `estado-actual.md` §9, 2026-07.
 - [ ] **P-09** Textos de los estados vacíos del home (cero módulos visibles), pendientes de diseño.
   **Chico** **(sin verificar)**. Archive de `figma-shell-home-migration`, 2026-08-20.
+- [ ] **P-12** Los filtros **Formato** y **Tipo** de la tabla de fuentes pierden su opción activa
+  cuando desaparece la última fila con ese valor (por ejemplo, al borrar el último documento de un
+  formato mientras ese formato está filtrado): las opciones del `<select>` se derivan de las filas
+  crudas, así que el control pasa a mostrar «Todos» mientras la tabla sigue filtrando por el valor
+  viejo y queda vacía. Es el mismo defecto que `reintentar-fuentes-fallidas` corrigió para
+  **Estado** con `withActiveStatusOption` en `SourcesTableSection.tsx`; preexistente. **Chico**.
+  Encontrado en el apply de `reintentar-fuentes-fallidas`, 2026-11-17.
 
 ## Calidad de respuestas
 
@@ -102,13 +109,6 @@ verificó que siguiera abierto.
 - [ ] **I-08** Las tablas de DOCX no se ingestan: `docx_parser.py` lee solo `document.paragraphs`,
   así que el texto de toda tabla se pierde. Afecta también a **todo Google Doc** (Drive lo exporta como
   DOCX). **Medio**. Encontrado el 2026-10-27 explorando `ingesta-pptx`.
-- [ ] **I-09** Botón «Reintentar» en la tabla de fuentes para una fuente `failed`: hoy la re-encola
-  solo el equipo, con el comando de operación `infrastructure/ops/reenqueue_failed_sources.py`
-  (`--org-id` obligatorio). El botón necesita un endpoint propio con chequeo de permisos sobre la
-  colección (quién puede reintentar una fuente ajena), reutilizando el flip condicional
-  `failed`→`queued` del comando; reemplaza al comando para los usuarios finales. La copia de
-  `embedding_throttled` no promete el botón hasta que exista. **Grande** (permisos). Diferido por
-  `resiliencia-throttling-embeddings`, 2026-11-13.
 - [ ] **I-10** Presupuesto proactivo de tokens por minuto para la ingesta: la ingesta y las consultas
   de los usuarios comparten una sola cuota de embeddings de Bedrock, y hoy la ingesta solo
   **reacciona** al throttling (backoff del adapter + reintento del job). Un presupuesto que limite la
@@ -125,6 +125,12 @@ verificó que siguiera abierto.
   `timeout_failed`, que es final, y la copia de ese código culpa al tamaño del archivo («probá
   subirlo dividido»), no a la saturación. Inferido del código, **no observado**. **Chico/Medio**.
   `resiliencia-throttling-embeddings`, 2026-11-13.
+  Nota 2026-11-17: `timeout_failed` **ya es reintentable** desde la tabla de fuentes (botón
+  «Reintentar» y `POST /collections/{collection_id}/sources/{source_id}/retry`, de
+  `reintentar-fuentes-fallidas`), y su copia ofrece «Reintentar» como primer intento antes de
+  sugerir dividir el archivo. Eso mitiga el síntoma pero no el mecanismo: el `job_timeout` sigue
+  acotando el job entero mientras la espera del adapter es por llamada, así que un reintento bajo el
+  mismo throttling sostenido puede volver a terminar en `timeout_failed`. El punto sigue abierto.
 
 ## Seguridad y permisos
 
@@ -295,3 +301,17 @@ verificó que siguiera abierto.
   — cerrado 2026-10-28 por `xlsx-forma-nombres` (commits `e3d56e3b`, `75a2e4b7`, `4c0bbee5`; RISK-001
   corregido en `cb99f1d7`; archivado en `openspec/changes/archive/2026-10-28-xlsx-forma-nombres/`).
   S-08 y S-09 siguen abiertos.
+- [x] **I-09** Botón «Reintentar» en la tabla de fuentes para una fuente `failed`: hoy la re-encola
+  solo el equipo, con el comando de operación `infrastructure/ops/reenqueue_failed_sources.py`
+  (`--org-id` obligatorio). El botón necesita un endpoint propio con chequeo de permisos sobre la
+  colección (quién puede reintentar una fuente ajena), reutilizando el flip condicional
+  `failed`→`queued` del comando; reemplaza al comando para los usuarios finales. La copia de
+  `embedding_throttled` no promete el botón hasta que exista. **Grande** (permisos). Diferido por
+  `resiliencia-throttling-embeddings`, 2026-11-13. **Reclasificado a Medio**: toda la superficie de
+  fuentes ya exige el sujeto Admin (`require_admin_subject()`) y `sources` no tiene columna de autor,
+  así que "fuente ajena" no es una distinción que exista y el reintento no toca permisos (ver
+  `proposal.md` del cambio).
+  — cerrado 2026-11-17 por `reintentar-fuentes-fallidas`
+  (`POST /collections/{collection_id}/sources/{source_id}/retry` con lista cerrada de seis códigos
+  reintentables, botón «Reintentar» por fila y «Actualizar fuentes» en la barra; el comando de
+  operación reusa el mismo caso de uso y la misma lista)
