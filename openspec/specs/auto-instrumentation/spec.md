@@ -326,8 +326,15 @@ El span DEBE:
 - Atributo `arq.job_try`: `ctx.get("job_try", 0)` (numero de reintento).
 - Abrirse ANTES de `await fn(ctx, **kwargs)` y cerrarse DESPUES (con/sin excepcion).
 - En caso de excepcion: llamar `span.record_exception(exc)` ANTES de re-raise. La dead-letter logic existente DEBE permanecer intacta.
+- **Excepción a la regla anterior**: si lo que sale del job es la señal de reintento de arq, el span
+  MUST NOT quedar en estado `ERROR` ni llevar un evento `exception`; MUST llevar el atributo
+  `arq.job.retry_deferred = true` y `arq.job.retry_defer_seconds` con la espera pedida. La señal
+  MUST re-lanzarse igual (arq la necesita para re-encolar).
 
 El tracer DEBE obtenerse a nivel de modulo: `_tracer = trace.get_tracer("mobeats_kb.worker")`. El span es no-op si `configure_otel` no fue llamado (worker con `OTEL_ENABLED=false`).
+
+(Previously: toda excepción, la señal de reintento incluida, se registraba como excepción y dejaba
+el span en `ERROR`.)
 
 #### Scenario: _make_job_wrapper abre un span arq.job.<nombre> por cada job ejecutado
 
@@ -365,6 +372,14 @@ El tracer DEBE obtenerse a nivel de modulo: `_tracer = trace.get_tracer("mobeats
 - **THEN** el job se ejecuta correctamente sin ningun error relacionado con OTel
 - **AND** `trace.get_tracer("mobeats_kb.worker").start_as_current_span(...)` devuelve un span inerte (no-op) sin lanzar excepciones
 - _Verificacion pytest:_ `test_arq_span_is_noop_without_tracer_provider`
+
+#### Scenario: un reintento diferido no es un span de error
+
+- **GIVEN** `InMemorySpanExporter` activo y un job que lanza la señal de reintento con espera de 120 s, con `job_try = 1` y `max_tries = 4`
+- **WHEN** el wrapper ejecuta el job
+- **THEN** el span no está en `ERROR`, no tiene evento `exception`, tiene `arq.job.retry_deferred == True` y `arq.job.retry_defer_seconds == 120`
+- **AND** la señal se re-lanza y no se escribe dead-letter
+- _Verificacion pytest:_ `test_arq_span_marks_a_deferred_retry_without_error_status` (`tests/unit/observability/test_arq_job_span.py`)
 
 ---
 

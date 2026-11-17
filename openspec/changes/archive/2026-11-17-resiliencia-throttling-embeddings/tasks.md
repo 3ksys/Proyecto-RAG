@@ -198,7 +198,7 @@ Si una corrección posterior toca el archivo mutado, se re-corre su mutante.
   el presupuesto proactivo de tokens por minuto (medirlo con los logs nuevos).
 - [x] 4.2 `CHANGELOG.md` `[Unreleased]`: entrada en `Fixed` (throttling) y `Added` (logs, comando,
   motivo en la tabla), sin afirmar logs en SigNoz para `values-aws`.
-- [ ] 4.3 `python scripts/check-spec-citations.py` y `task ci:validate`.
+- [x] 4.3 `python scripts/check-spec-citations.py` y `task ci:validate`.
 
 La **suite completa** corre una sola vez en la fase de gates, no en apply: backend
 `uv run pytest --no-cov -m "not memory"` partido por lista ordenada de archivos, y

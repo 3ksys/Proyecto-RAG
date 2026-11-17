@@ -417,8 +417,8 @@ verificarse y reemplazarse por las versiones estables vigentes al ejecutar F0
 
 ### Requirement: perfil-dev-exporta-directo-a-signoz-dev
 
-`charts/mobeats-kb/values-dev.yaml` MUST exportar las trazas **directo** a la instancia SigNoz de la
-empresa, sin collector in-cluster:
+`charts/mobeats-kb/values-dev.yaml` MUST exportar las trazas **y los logs** **directo** a la
+instancia SigNoz de la empresa, sin collector in-cluster, por el mismo endpoint OTLP:
 
 | Clave | Valor |
 |---|---|
@@ -431,6 +431,8 @@ El comentario que precede al bloque MUST explicar el motivo vigente (export dire
 empresa; el collector no hace falta) y MUST NOT seguir afirmando que no hay backend OTLP externo.
 El `OTEL_SERVICE_NAME` del api MUST seguir siendo `mobeats-kb-api`; ningún perfil MUST usar el
 `service.name` de servicios de otros equipos. Los demás perfiles MUST NOT cambiar.
+
+(Previously: el perfil exportaba solo "las trazas"; los logs no salían del pod.)
 
 #### Scenario: el perfil dev renderiza el endpoint de signoz-dev y OTel encendido
 
@@ -454,12 +456,45 @@ El `OTEL_SERVICE_NAME` del api MUST seguir siendo `mobeats-kb-api`; ningún perf
 - **THEN** `OTEL_SERVICE_NAME` vale `"mobeats-kb-api"`
 - _Verificación pytest:_ `test_values_dev_exports_directly_to_signoz_dev` (aserción adicional sobre el template, por texto)
 
+#### Scenario: el comentario del perfil dev nombra trazas y logs
+
+- **GIVEN** el comentario que precede al bloque de observabilidad de `values-dev.yaml`
+- **WHEN** se lee
+- **THEN** menciona que se exportan trazas y logs
+- _Verificación pytest:_ `test_values_dev_observability_comment_names_traces_and_logs` (mismo archivo)
+
+---
+
+### Requirement: el-collector-tiene-pipeline-de-logs
+
+Cuando el collector se renderiza, su configuración MUST tener un pipeline `logs` con el mismo
+receptor `otlp`, los mismos procesadores (`memory_limiter`, `batch`) y los mismos exportadores que
+el pipeline `traces` del mismo perfil: `[otlp, debug]` con SigNoz in-cluster, `[debug]` sin él. MUST
+NOT agregarse un exporter `otlp` que apunte al propio collector (loop de feedback ya documentado en
+el template).
+
+#### Scenario: en la rama signoz.enabled los logs van a SigNoz
+
+- **GIVEN** un perfil con `signoz.enabled: true` (`values-local.yaml`) y el collector habilitado
+  (`--set otelCollector.enabled=true`; ese perfil se entrega con `otelCollector.enabled: false` y,
+  tal cual, no renderiza collector)
+- **WHEN** se renderiza el ConfigMap del collector
+- **THEN** existe `service.pipelines.logs` con `receivers: [otlp]` y `exporters: [otlp, debug]`, igual que `traces`
+- _Verificación pytest:_ `test_otel_collector_logs_pipeline_mirrors_traces_per_profile` (`tests/unit/test_otel_collector_logs_pipeline.py`, parametrizado por perfil; el caso `values-local.yaml` resuelve la rama `signoz.enabled` del bloque de configuración del template, que es lo que se renderiza con el collector habilitado)
+
+#### Scenario: sin SigNoz los logs van solo a debug
+
+- **GIVEN** `values-aws.yaml`
+- **WHEN** se renderiza el ConfigMap del collector
+- **THEN** `service.pipelines.logs.exporters` es `[debug]`, igual que `traces`
+- _Verificación pytest:_ `test_otel_collector_logs_pipeline_mirrors_traces_per_profile` (misma parametrización)
+
 ---
 
 > **Diferido (NO en esta capability):**
 >
 > - **Configuracion del pipeline del OTel Collector** (receivers/processors/exporters en el ConfigMap
->   del collector): los detalles del `config.yaml` del collector (que receiver OTLP habilitar,
+>   del collector), SALVO el pipeline `logs`, que exige `el-collector-tiene-pipeline-de-logs`: los detalles del `config.yaml` del collector (que receiver OTLP habilitar,
 >   a donde exportar — SigNoz in-cluster vs SigNoz Cloud) son parte de la implementacion de
 >   `templates/otel-collector.yaml`. Esta spec define el WHAT (el collector existe, tiene tag pineado,
 >   expone :4317, entra en minimal); el HOW (config.yaml del collector) se elabora en el design
