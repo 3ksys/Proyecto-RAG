@@ -1,7 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useIsFetching,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   sourcesSelectionStore,
   useSourcesCollectionSelection,
@@ -91,6 +96,21 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * capabilities vivas) pero SIN PUNTO DE ENTRADA en ninguna pantalla
  * durante este ciclo — ver el delta de `sources-management`.
  *
+ * «Actualizar fuentes» (reintentar-fuentes-fallidas, spec
+ * `boton-actualizar-fuentes-en-la-barra`): invalidates ONLY the `["sources"]`
+ * prefix — never `["collections"]` nor `["supported-formats", …]` — so the
+ * selected collections re-read their sources and nothing else moves. View state
+ * (filters, sort, page) is component state and the selection lives in
+ * `sourcesSelectionStore`, so a refetch preserves all of it, and nothing
+ * navigates. `isRefreshing` is derived from the sources queries in flight
+ * (`useIsFetching`), not from the click.
+ *
+ * Retry (same change): `SourcesPanel` owns it; this page only forwards
+ * `onRequestRetry` and the per-row pending set from `renderList` to the table.
+ * With the Estado filter on «Fallido», a retried row leaves the view after the
+ * refetch (it comes back `queued`); the filter is deliberately NOT changed to
+ * keep it.
+ *
  * SOLO EL SUJETO ADMIN (admin-acceso-completo-y-shell, D10): la página envuelve
  * TODO su contenido en `AdminSubjectGate`, incluido el `QueryClientProvider`.
  * Para un sujeto que no es Admin no existe ningún observer —ni `useCollections`,
@@ -133,6 +153,15 @@ function SourcesPageContent() {
   // which the Admin never holds — so the button was out of the DOM for everyone who
   // could actually upload. UI half of that gate, not a new authorization boundary.
   const canCreateSource = useIsAdminSubject();
+
+  // «Actualizar fuentes»: the `["sources"]` prefix and nothing else (see the
+  // module docstring). In flight = any sources query fetching, the initial
+  // load and a retry's invalidation refetch included.
+  const queryClient = useQueryClient();
+  const isRefreshing = useIsFetching({ queryKey: ["sources"] }) > 0;
+  function handleRefresh() {
+    void queryClient.invalidateQueries({ queryKey: ["sources"] });
+  }
 
   // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
@@ -208,6 +237,8 @@ function SourcesPageContent() {
         onSelectionChange={handleSelectionChange}
         onNewSourceClick={() => setCreateModalOpen(true)}
         canCreateSource={canCreateSource}
+        onRefresh={handleRefresh}
+        isRefreshing={isRefreshing}
       />
 
       {/* Without the resolved set there is nothing to request, and the panel's
@@ -222,7 +253,7 @@ function SourcesPageContent() {
       ) : (
         <SourcesPanel
           collections={selectedCollections}
-          renderList={({ sources, onRequestDelete }) => (
+          renderList={({ sources, onRequestDelete, onRequestRetry, retryingSourceIds }) => (
             <SourcesTableSection
               sources={sources}
               view={view}
@@ -232,6 +263,8 @@ function SourcesPageContent() {
               onPageChange={setPage}
               onPageSizeChange={handlePageSizeChange}
               onRequestDelete={onRequestDelete}
+              onRequestRetry={onRequestRetry}
+              retryingSourceIds={retryingSourceIds}
             />
           )}
         />

@@ -235,10 +235,10 @@ async def test_ingest_pipeline_drive_fetch_failure_writes_no_empty_raw_or_chunks
     assert writer.chunk_cuts == []
 
     # La clasificacion viaja por el mismo canal cerrado que el resto: el
-    # diagnostico crudo se guarda, y `_failure_code` lo mapea a UN codigo.
-    from mobeats_kb.api.routers.sources import _failure_code
+    # diagnostico crudo se guarda, y `failure_code` lo mapea a UN codigo.
+    from mobeats_kb.application.services.failure_codes import failure_code
 
-    assert _failure_code("failed", row.config["error"]) == "drive_fetch_failed"
+    assert failure_code("failed", row.config["error"]) == "drive_fetch_failed"
 
 
 @pytest.mark.asyncio

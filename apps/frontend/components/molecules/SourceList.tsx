@@ -99,7 +99,8 @@ const TYPE_LABELS: Record<SourceType, string> = {
 
 // R2-008 (review correction): this map is the CONSUMER half of a matched
 // pair split across the backend/frontend boundary. The PRODUCER is
-// `_failure_code` in `apps/backend/src/mobeats_kb/api/routers/sources.py` —
+// `failure_code` in `apps/backend/src/mobeats_kb/application/services/failure_codes.py`
+// (moved out of `api/routers/sources.py` by reintentar-fuentes-fallidas) —
 // adding a new sentinel there requires adding a matching key HERE, or it
 // silently degrades to GENERIC_FAILURE_REASON below. Nothing enforces this
 // pairing automatically; if you add a code on one side, go add it on the
@@ -113,6 +114,12 @@ const TYPE_LABELS: Record<SourceType, string> = {
 // Two surfaces render this copy through `failureReasonFor` (exported for that
 // reason): the legacy `SourceRow` below and the `/sources` table's
 // `SourceTableRow` (via `FailureReasonDisclosure`). Never duplicate the map.
+//
+// reintentar-fuentes-fallidas: the six codes in `RETRYABLE_FAILURE_CODES`
+// (below) get a «Reintentar» button on their `/sources` table row, so their
+// copy names it; no other code's copy may mention «Reintentar», because its
+// row offers no such action (pinned by
+// `test_failure_reason_mentions_retry_exactly_for_the_retryable_codes`).
 const FAILURE_REASON_COPY: Record<string, string> = {
   parse_failed:
     "No pudimos leer el archivo: puede estar dañado o en un formato no compatible.",
@@ -124,21 +131,20 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // format-agnostic so it reads true for both.
   no_text_extracted:
     "No encontramos texto para indexar en este archivo: puede estar vacío o no tener contenido extraíble.",
+  // Retryable: nothing is wrong with the file, the job never reached the queue.
   enqueue_failed:
-    "No pudimos poner la fuente en la cola de procesamiento. Probá subirla de nuevo.",
+    "No pudimos poner la fuente en la cola de procesamiento. Tocá «Reintentar» para volver a intentarlo.",
   invalid_job_payload: "Hubo un problema interno al procesar la fuente.",
   // ingest-nul-sanitization-and-worker-logging (task 3.4). Producido en
   // `infrastructure/workers/ingest.py` vía `PERSISTENCE_FAILURE_PREFIX` y
-  // clasificado por `_failure_code` en `api/routers/sources.py`.
+  // clasificado por `failure_code` en `application/services/failure_codes.py`.
   //
-  // La copy nombra el camino de recuperación REAL: volver a subir el mismo
-  // archivo y elegir "Sobrescribir" en el diálogo de duplicado. Esa ruta ya
-  // funciona sobre una fuente `failed` (el lookup por nombre filtra sólo
-  // `deleted_at IS NULL`, sin filtro de status), pero la fila fallida sólo
-  // ofrece "Eliminar" — así que si no se dice acá, el usuario no tiene cómo
-  // saberlo. Es la diferencia entre un mensaje y una instrucción.
+  // La copy nombra el camino de recuperación REAL, que desde
+  // reintentar-fuentes-fallidas es el botón «Reintentar» de la fila. Antes
+  // mandaba a volver a subir el archivo con «Sobrescribir», que es imposible
+  // para una fuente de Drive (no hay nada que volver a subir).
   persistence_failed:
-    "Leímos el archivo pero no pudimos guardar su contenido. Volvé a subir el mismo archivo y elegí «Sobrescribir» para reintentar.",
+    "Leímos el archivo pero no pudimos guardar su contenido. Tocá «Reintentar» para volver a procesarlo.",
   // RELI-001: producido por la rama `except StorageError` de
   // `infrastructure/workers/ingest.py`, que va ARRIBA del handler genérico.
   //
@@ -150,10 +156,13 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // mensaje falso con una instrucción inútil es peor que el genérico.
   //
   // Esta copy es honesta sobre qué pasó (no se pudo RECUPERAR el archivo) y
-  // apunta a una causa de infraestructura/operación, no a un reintento del
-  // usuario: reintentar no es el camino de recuperación de esta clase de fallo.
+  // apunta a una causa de infraestructura, no al archivo. Es REINTENTABLE
+  // (reintentar-fuentes-fallidas): un `StorageError` transitorio (red, throttling
+  // del bucket) se resuelve volviendo a encolar el MISMO objeto, sin re-upload.
+  // Un defecto persistente (permisos del bucket) vuelve a fallar igual, y por eso
+  // el equipo con el identificador sigue siendo el camino si vuelve a pasar.
   storage_failed:
-    "No pudimos recuperar el archivo almacenado, así que no llegamos a leerlo. Es un problema del almacenamiento, no del archivo: avisale al equipo con el identificador de abajo.",
+    "No pudimos recuperar el archivo almacenado, así que no llegamos a leerlo. Es un problema del almacenamiento, no del archivo: tocá «Reintentar», y si vuelve a pasar, avisale al equipo con el identificador de abajo.",
   // Producido por la rama `except asyncio.CancelledError` de
   // `infrastructure/workers/ingest.py`: el `job_timeout` de arq.
   //
@@ -162,12 +171,18 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // así, mostrando "En cola" mientras arq ya la había dado por perdida.
   //
   // Por qué NO reusa `persistence_failed`: no se guardó nada y puede que no se
-  // haya llegado a leer nada, así que "Leímos el archivo" sería falso. Y el
-  // camino de recuperación es distinto: reintentar el MISMO archivo sin cambios
-  // vuelve a agotar el mismo presupuesto. La copy no promete un reintento que no
-  // puede funcionar; nombra el tamaño como la causa, que es lo accionable.
+  // haya llegado a leer nada, así que "Leímos el archivo" sería falso.
+  //
+  // Por qué ofrece «Reintentar» Y conserva el consejo de dividir
+  // (reintentar-fuentes-fallidas, pendientes I-11): desde el backoff ante
+  // throttling (resiliencia-throttling-embeddings) el `job_timeout` también se
+  // consume en ESPERAS a un proveedor saturado, no sólo en procesar. Un timeout
+  // ya no prueba que el archivo sea demasiado grande, así que reintentar el MISMO
+  // archivo es un primer intento razonable. Pero si el tamaño era la causa, el
+  // reintento vuelve a agotar el mismo presupuesto, y dividirlo sigue siendo el
+  // arreglo durable: la copy dice las dos cosas, en ese orden.
   timeout_failed:
-    "El procesamiento tardó más de lo permitido y se canceló. El archivo es demasiado grande para procesarse de una sola vez: probá subirlo dividido en partes más chicas.",
+    "El procesamiento tardó más de lo permitido y se canceló. Tocá «Reintentar» como primer intento; si vuelve a pasar, el archivo es demasiado grande para procesarse de una sola vez: probá subirlo dividido en partes más chicas.",
   // Producido por el RECONCILIADOR, no por el pipeline
   // (`infrastructure/workers/reconcile_orphaned_sources.py`). Es la única copy
   // que describe una falla que ningún `except` pudo capturar: el proceso murió
@@ -178,8 +193,10 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // típica es un evento de infraestructura, así que el MISMO archivo puede
   // andar perfecto en el próximo intento. Mandar a partir un archivo que no
   // tenía nada de malo es trabajo inútil basado en un diagnóstico equivocado.
+  // Reintentable: el camino es «Reintentar» en la fila, no un re-upload con
+  // «Sobrescribir» (imposible para una fuente de Drive).
   orphaned:
-    "El procesamiento se interrumpió y no va a retomarse solo. No es un problema del archivo: probá subirlo de nuevo y elegí «Sobrescribir». Si vuelve a pasar, avisale al equipo con el identificador de abajo.",
+    "El procesamiento se interrumpió y no va a retomarse solo. No es un problema del archivo: tocá «Reintentar». Si vuelve a pasar, avisale al equipo con el identificador de abajo.",
   // drive-shared-drive-sync (3.14). Producido por el MOTOR DE SYNC, no por
   // el pipeline: para cuando el job de ingesta corre, el objeto crudo ya está
   // en storage, así que esta clase de fallo no puede llegarle.
@@ -195,7 +212,7 @@ const FAILURE_REASON_COPY: Record<string, string> = {
     "No pudimos obtener el contenido de este archivo desde Google Drive. Suele pasar con archivos demasiado grandes para exportar: revisalo en Drive o subilo a mano.",
   // drive-shared-drive-sync, corrección del review C-2. Producido por
   // `DRIVE_TOO_LARGE_FAILURE_PREFIX` en el motor de sync y clasificado por
-  // `_failure_code` en `api/routers/sources.py`.
+  // `failure_code` en `application/services/failure_codes.py`.
   //
   // Por qué NO reusa `drive_fetch_failed`: aquella termina en "subilo a mano", y
   // el camino manual aplica EL MISMO tope (`resolve_max_bytes`), así que el
@@ -212,17 +229,50 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   //
   // Por qué NO reusa `persistence_failed` (que es donde caía antes): aquella
   // afirma "Leímos el archivo" y manda a «Sobrescribir». Lo segundo es imposible
-  // para una fuente de Drive —no hay nada que volver a subir—, y reintentar a
-  // mano ya no agrega nada: el sistema reintentó solo. Tampoco dice "probá más
-  // tarde" como única salida ni promete un botón de reintento que no existe. El
-  // camino real es el código de correlación: el equipo la re-encola con el
-  // comando de operación (`ops/reenqueue_failed_sources.py`).
+  // para una fuente de Drive —no hay nada que volver a subir—. Tampoco dice
+  // "probá más tarde" como única salida. Desde reintentar-fuentes-fallidas el
+  // camino real es el botón «Reintentar» de la fila (antes: el código de
+  // correlación y el equipo, que la re-encolaba con el comando de operación
+  // `ops/reenqueue_failed_sources.py`): para cuando el usuario lo ve, la
+  // saturación que agotó los reintentos automáticos suele haber pasado.
   embedding_throttled:
-    "El servicio que usamos para indexar el contenido estuvo saturado y, aunque reintentamos automáticamente varias veces, no pudimos procesar esta fuente. No es un problema del archivo: avisale al equipo con el identificador de abajo para que la vuelvan a procesar.",
+    "El servicio que usamos para indexar el contenido estuvo saturado y, aunque reintentamos automáticamente varias veces, no pudimos procesar esta fuente. No es un problema del archivo: tocá «Reintentar» para volver a procesarla.",
 };
 
 const GENERIC_FAILURE_REASON =
   "No pudimos procesar esta fuente por un error inesperado.";
+
+/**
+ * The failure codes a `failed` source can be retried from (reintentar-fuentes-fallidas).
+ *
+ * MIRROR of the backend-owned allowlist
+ * `apps/backend/src/mobeats_kb/application/services/failure_codes.py::RETRYABLE_FAILURE_CODES`,
+ * which is the one that decides: `POST .../sources/{id}/retry` answers 409 for any
+ * other code. This copy only decides whether the row OFFERS the button, so a
+ * drift here shows a button the server refuses, or hides one it would accept.
+ * Pinned on both sides: `test_frontend_retryable_failure_codes_mirror_the_backend_allowlist`
+ * here, `test_retryable_failure_codes_are_exactly_the_closed_allowlist` there.
+ *
+ * The ONE place the frontend lists them (spec
+ * `fila-fallida-reintentable-ofrece-reintentar`); import it, never re-declare it.
+ */
+export const RETRYABLE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "embedding_throttled",
+  "orphaned",
+  "persistence_failed",
+  "enqueue_failed",
+  "storage_failed",
+  "timeout_failed",
+]);
+
+/** Whether a source row may offer «Reintentar»: `failed` with a retryable code. */
+export function isRetryableFailure(source: Pick<SourceSummary, "status" | "failure_code">): boolean {
+  return (
+    source.status === "failed" &&
+    source.failure_code != null &&
+    RETRYABLE_FAILURE_CODES.has(source.failure_code)
+  );
+}
 
 export function failureReasonFor(code: string | null | undefined): string {
   if (code != null && code in FAILURE_REASON_COPY) {

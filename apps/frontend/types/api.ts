@@ -713,12 +713,18 @@ export type SourceStatus =
  * of a `failed` source's raw diagnostic — `parse_failed | persistence_failed |
  * storage_failed | timeout_failed | orphaned | drive_fetch_failed |
  * drive_too_large | no_text_extracted | enqueue_failed | invalid_job_payload |
- * embedding_throttled | unknown | null`. The producer is `_failure_code` in
- * `api/routers/sources.py`; the consumer is `FAILURE_REASON_COPY` in
- * `SourceList.tsx` — a code added on one side MUST be added on the other.
+ * embedding_throttled | unknown | null`. The producer is `failure_code` in
+ * `application/services/failure_codes.py`; the consumer is `FAILURE_REASON_COPY`
+ * in `SourceList.tsx` — a code added on one side MUST be added on the other.
  * `null`/absent on a non-`failed` source, or on a legacy `failed` row that
  * predates this field (both degrade to generic copy in `failureReasonFor`). The
  * raw server-side diagnostic string is NEVER part of this contract (U1).
+ * RETRYABLE (reintentar-fuentes-fallidas): `embedding_throttled | orphaned |
+ * persistence_failed | enqueue_failed | storage_failed | timeout_failed` — a
+ * `failed` row with one of these offers «Reintentar»
+ * (`POST /collections/{collection_id}/sources/{source_id}/retry`); every other
+ * code is refused with 409. Backend allowlist `RETRYABLE_FAILURE_CODES` in
+ * `failure_codes.py`, mirrored once in `SourceList.tsx`.
  *
  * `format_label` (product addition, requested by the user during the dev
  * smoke test — NOT part of R-GS-07 and NOT in the Figma frame for the

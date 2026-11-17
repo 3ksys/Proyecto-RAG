@@ -277,3 +277,55 @@ async def test_reenqueue_restores_failed_when_enqueue_fails(
     assert exit_code == 1
     assert f"ENQUEUE_FAILED {source_id}" in out.getvalue()
     assert await _state(pg_endpoint, source_id) == ("failed", "embedding_throttled: saturated")
+
+
+async def test_reenqueue_reports_a_non_retryable_failure_code_as_not_eligible(
+    pg_endpoint: PostgresEndpoint, app_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """The retry allowlist applies to EVERY selector, not only to the endpoint.
+
+    A Drive-engine failure may have no raw object, or an older one: re-enqueueing it
+    would end in a misleading ``storage_failed`` or re-index stale bytes as completed.
+    """
+    from mobeats_kb.infrastructure.ops.reenqueue_failed_sources import run
+
+    by_id_collection = await _new_collection(pg_endpoint)
+    drive_id, _ = await _seed_source(
+        pg_endpoint, by_id_collection, status="failed", error="drive_fetch_failed: export refused"
+    )
+    collection_id = await _new_collection(pg_endpoint)
+    parse_id, _ = await _seed_source(
+        pg_endpoint, collection_id, status="failed", error="parse_failed: Invalid PDF header"
+    )
+    orphaned_id, _ = await _seed_source(
+        pg_endpoint, collection_id, status="failed", error="orphaned: worker vanished"
+    )
+    queue = _RecordingQueue()
+    by_id_out = io.StringIO()
+    by_collection_out = io.StringIO()
+
+    by_id_exit = await run(
+        sessionmaker=app_sessionmaker,
+        queue=queue,
+        org_id=_ORG,
+        source_ids=[drive_id],
+        dry_run=False,
+        out=by_id_out,
+    )
+    by_collection_exit = await run(
+        sessionmaker=app_sessionmaker,
+        queue=queue,
+        org_id=_ORG,
+        collection_id=collection_id,
+        dry_run=False,
+        out=by_collection_out,
+    )
+
+    assert (by_id_exit, by_collection_exit) == (0, 0)
+    assert f"NOT_ELIGIBLE  {drive_id}" in by_id_out.getvalue()
+    assert f"NOT_ELIGIBLE  {parse_id}" in by_collection_out.getvalue()
+    assert f"REQUEUED      {orphaned_id}" in by_collection_out.getvalue()
+    assert [payload["source_id"] for _, payload in queue.enqueued] == [orphaned_id]
+    assert await _state(pg_endpoint, drive_id) == ("failed", "drive_fetch_failed: export refused")
+    assert await _state(pg_endpoint, parse_id) == ("failed", "parse_failed: Invalid PDF header")
+    assert await _state(pg_endpoint, orphaned_id) == ("queued", None)

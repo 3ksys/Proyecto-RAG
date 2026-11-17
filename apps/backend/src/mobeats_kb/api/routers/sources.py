@@ -40,7 +40,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -75,6 +76,7 @@ from mobeats_kb.api.schemas.sources import (
     strip_sensitivity_segment,
 )
 from mobeats_kb.api.settings import Settings, get_settings
+from mobeats_kb.application.services.failure_codes import failure_code
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
     StaleOverwriteConflictError,
@@ -87,17 +89,11 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
-from mobeats_kb.application.use_cases.ingest_document import (
-    EMBEDDING_THROTTLED_PREFIX,
-    ORPHANED_FAILURE_PREFIX,
-    PARSE_FAILURE_PREFIX,
-    PERSISTENCE_FAILURE_PREFIX,
-    STORAGE_FAILURE_PREFIX,
-    TIMEOUT_FAILURE_PREFIX,
-)
-from mobeats_kb.application.use_cases.sync_drive_corpus import (
-    DRIVE_FETCH_FAILURE_PREFIX,
-    DRIVE_TOO_LARGE_FAILURE_PREFIX,
+from mobeats_kb.application.use_cases.retry_failed_source import (
+    RetryEnqueueError,
+    RetryFailedSourceUseCase,
+    SourceNotFoundError,
+    SourceNotRetryableError,
 )
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
@@ -115,7 +111,10 @@ from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.search_port import SearchPort
-from mobeats_kb.ports.source_repository_port import SourceLockTimeoutError
+from mobeats_kb.ports.source_repository_port import (
+    SourceLockTimeoutError,
+    SourceRepositoryPort,
+)
 from mobeats_kb.ports.storage_port import StoragePort
 
 logger = logging.getLogger("mobeats_kb.sources")
@@ -300,7 +299,8 @@ sources-debt-paydown, task 3.4) is appended AFTER it, so the index-4 `id` pin
 `error` JSONB key — NEVER the whole `config` blob, which also holds `api_key`
 for `openproject` sources (PRD §11.3, design.md U1) — so a credential can never
 reach this query's result in the first place. The raw value is read into the
-API process solely so `_failure_code` below can classify it; it is never placed
+API process solely so `failure_code` (application/services/failure_codes.py)
+can classify it; it is never placed
 on a response model. `s.config->>'content_type'` (index 6, product addition —
 "format" column requested during the dev smoke test, not in the Figma frame)
 is appended AFTER `error`, so indices 0..5 (including the index-4 `id` pin and
@@ -330,130 +330,6 @@ makes the pick deterministic rather than whatever the planner returned first.
 VISIBLE, the predicate decides which row is JOINED, and the composite
 `(source_id, org_id)` FK on `drive_file_state` is what makes the pair the real
 key. Same discipline as the `chunks` join right above it."""
-
-
-# ---------------------------------------------------------------------------
-# sources-debt-paydown (D7, task 3.4): closed-set classification of the raw
-# `config->>'error'` diagnostic. Total pure function — every input maps to
-# either a code from the CLOSED set below or None; the raw string itself
-# NEVER crosses into the return value or onto any response model (U1). An
-# unrecognized failure degrades to "unknown", never to a passthrough of `raw`.
-#
-# R2-008 (review correction): this function is the PRODUCER half of a
-# matched pair split across the backend/frontend boundary. The CONSUMER is
-# `FAILURE_REASON_COPY` in
-# `apps/frontend/components/molecules/SourceList.tsx` — adding a new
-# sentinel here requires adding a matching key there too, or the frontend
-# silently degrades any new code to its generic fallback copy. Nothing
-# enforces this pairing automatically.
-# ---------------------------------------------------------------------------
-
-
-def _failure_code(status: str, raw: str | None) -> str | None:
-    """Classify a source's raw diagnostic into a closed-set failure code.
-
-    Returns ``None`` unless ``status == "failed"``, and ``None`` again for a
-    ``failed`` row that carries no ``error`` key at all (``raw is None`` — a
-    legacy row from before this diagnostic existed). Otherwise matches one of
-    the sentinels written by the known failure sites (design.md D7 table), or
-    ``"unknown"`` for any other raw text — never the raw text itself.
-    """
-    if status != "failed" or raw is None:
-        return None
-    if raw.startswith(PARSE_FAILURE_PREFIX):
-        return "parse_failed"
-    # ingest-nul-sanitization-and-worker-logging (task 3.3, design D5/D6).
-    # Produced in `infrastructure/workers/ingest.py` — NOT in the use case:
-    # the transaction is opened by the worker (`ingest.py:196-197`), so an
-    # `except` inside `IngestDocumentUseCase` that returns would COMMIT rather
-    # than roll back (see the Fence B comment, `ingest_document.py:291-301`),
-    # and after a failed INSERT asyncpg leaves the transaction aborted so an
-    # inner `update_source_status` would raise `InFailedSQLTransaction`.
-    # `ingest.py` already logs, opens an independent transaction and re-raises
-    # to the dead-letter: the only site with a clean connection.
-    #
-    # PAIRED WITH `FAILURE_REASON_COPY` in
-    # `apps/frontend/components/molecules/SourceList.tsx` — nothing enforces
-    # that pairing, so adding a code here REQUIRES adding its copy there.
-    if raw.startswith(PERSISTENCE_FAILURE_PREFIX):
-        return "persistence_failed"
-    # RELI-001 correction: a failure raised while RETRIEVING the raw object
-    # (any `StorageError` — AccessDenied, NoSuchKey, NoSuchBucket, endpoint
-    # unreachable) happens BEFORE parsing, so it MUST NOT reuse
-    # `persistence_failed`, whose copy asserts the file was read and instructs a
-    # re-upload that cannot fix a bucket-permission defect. Produced by the
-    # dedicated `except StorageError` branch in
-    # `infrastructure/workers/ingest.py`, which sits ABOVE the generic handler.
-    #
-    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
-    # warning as above applies to this code too.
-    if raw.startswith(STORAGE_FAILURE_PREFIX):
-        return "storage_failed"
-    # Written by ingest.py's `except asyncio.CancelledError` branch — arq's
-    # `job_timeout` firing. Before that branch existed the row was never updated
-    # at all and stayed `queued` forever (observed 2026-08-16, an 8 h 29 m job).
-    #
-    # Its own code rather than `persistence_failed`: nothing was persisted and
-    # possibly nothing was even read, so that copy's "Leímos el archivo" would be
-    # false — the same defect RELI-001 closed for storage errors. The recovery
-    # advice differs too: a timeout means the document is too big for the budget,
-    # not that an unchanged retry is worth attempting.
-    #
-    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
-    # warning as the codes above.
-    if raw.startswith(TIMEOUT_FAILURE_PREFIX):
-        return "timeout_failed"
-    # Escrito por el reconciliador, fuera del job. Distinto de `timeout_failed`
-    # porque el consejo cambia: un huerfano suele venir de un evento de
-    # infraestructura, asi que reintentar el mismo archivo puede funcionar.
-    #
-    # EMPAREJADO con `FAILURE_REASON_COPY` en SourceList.tsx — mismo aviso de
-    # emparejamiento manual que los codigos de arriba.
-    if raw.startswith(ORPHANED_FAILURE_PREFIX):
-        return "orphaned"
-    # resiliencia-throttling-embeddings: written by ingest.py's
-    # `except EmbeddingThrottledError` branch on the FINAL try, after the adapter's
-    # backoff and the job-level deferred retries both ran out. Before that branch
-    # existed, saturation fell into the generic handler as `persistence_failed`,
-    # whose copy sends the user to «Sobrescribir» — impossible for a Drive source.
-    #
-    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
-    # warning as the codes above.
-    if raw.startswith(EMBEDDING_THROTTLED_PREFIX):
-        return "embedding_throttled"
-    # drive-shared-drive-sync (task 3.14): Drive refused to hand over the
-    # file CONTENT (an export over the ceiling). Written by the sync engine,
-    # never by `ingest.py`: by the time the ingest job runs, the raw object is
-    # already in storage, so this class of failure cannot reach it.
-    #
-    # Its own code rather than `storage_failed`: that copy says the problem is
-    # ours (the bucket), and here the object never existed because DRIVE would
-    # not produce it. The recovery path differs too — it is a Drive-side action.
-    #
-    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
-    # warning as the codes above.
-    if raw.startswith(DRIVE_FETCH_FAILURE_PREFIX):
-        return "drive_fetch_failed"
-    # drive-shared-drive-sync, review correction C-2: the engine REFUSED to
-    # materialize the file because it exceeds the ingestion ceiling of its
-    # destination format. Drive answered fine; we are the ones saying no.
-    #
-    # Its own code rather than `drive_fetch_failed`: that copy tells the user to
-    # upload the file by hand, and the manual path enforces the SAME cap
-    # (`resolve_max_bytes`), so the advice could not work — the exact defect
-    # RELI-001 closed for `storage_failed`.
-    #
-    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
-    # warning as the codes above.
-    if raw.startswith(DRIVE_TOO_LARGE_FAILURE_PREFIX):
-        return "drive_too_large"
-    if raw == "No text extracted from document":
-        return "no_text_extracted"
-    if raw == "Failed to enqueue ingestion job after upload.":
-        return "enqueue_failed"
-    if raw.startswith("run_ingest_source: project_ids is empty"):
-        return "invalid_job_payload"
-    return "unknown"
 
 
 @router.get(
@@ -496,8 +372,9 @@ async def list_sources(
       Field 'id' is the source's unique identifier, so a specific row can be
       targeted for deletion (DELETE /collections/{collection_id}/sources/{source_id},
       below). Field 'failure_code' (sources-debt-paydown) is the CLOSED-set
-      classification of a `failed` source's raw diagnostic — see `_failure_code`
-      above; the raw diagnostic itself never reaches this response (design.md U1).
+      classification of a `failed` source's raw diagnostic — see `failure_code`
+      in application/services/failure_codes.py; the raw diagnostic itself never
+      reaches this response (design.md U1).
       Field 'format_label' (product addition, dev smoke test — NOT in the Figma
       frame for this table) is the human-readable label for the source's
       ingested file format, derived from `s.config->>'content_type'` via
@@ -520,7 +397,7 @@ async def list_sources(
             status=row[2],
             chunk_count=int(row[3]),
             id=row[4],
-            failure_code=_failure_code(row[2], row[5]),
+            failure_code=failure_code(row[2], row[5]),
             format_label=label_for_content_type(row[6]),
             # Index 7 is the INTERNAL `drive_file_state.state`; it never reaches
             # the response. What is published is its projection onto the closed
@@ -1376,3 +1253,90 @@ async def delete_source(
         )
 
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# POST /collections/{collection_id}/sources/{source_id}/retry — reintentar-fuentes-fallidas
+# api-endpoints §post-retry-reencola-una-fuente-fallida-reintentable
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/collections/{collection_id}/sources/{source_id}/retry",
+    status_code=202,
+    response_model=CreateSourceResponse,
+    summary="Re-enqueue the ingestion of a failed source whose failure code is retryable",
+    tags=["sources"],
+    responses={
+        401: {"model": ProblemDetail, "description": "Not authenticated"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — requires the Admin subject on this collection",
+        },
+        404: {"model": ProblemDetail, "description": "Source not found in this collection"},
+        409: {
+            "model": ProblemDetail,
+            "description": "The source is not failed, or its failure code is not retryable",
+        },
+        503: {
+            "model": ProblemDetail,
+            "description": "The ingestion job could not be enqueued; the source is failed again",
+        },
+    },
+)
+async def retry_source(
+    collection_id: str,
+    source_id: str,
+    claims: Claims = Depends(require_admin_subject()),
+    queue: QueuePort = Depends(get_queue_port),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> CreateSourceResponse:
+    """Retry one ``failed`` source (``RetryFailedSourceUseCase``).
+
+    RBAC: ``require_admin_subject()`` — the same subject that uploads and deletes; no
+    new permission key (``api-endpoints``
+    §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin).
+
+    The rules live in the use case (``application/use_cases/retry_failed_source.py``);
+    this handler is the composition root: it owns the transactions (one per
+    ``repository_scope()``, tenant GUC set inside each) and maps the use case's
+    outcomes to HTTP — not found -> 404, not retryable -> 409, enqueue failed -> 503.
+
+    Like ``delete_source``, an unparseable ``source_id`` is a 404 BEFORE touching the
+    database (typed ``str`` so FastAPI never 422s), and the ``source_id`` returned is
+    the canonical id read back from the row, never the path string.
+    """
+    try:
+        canonical_source_id = str(uuid.UUID(source_id))
+    except ValueError as exc:
+        raise HTTPException(404, detail="Source not found.") from exc
+
+    @asynccontextmanager
+    async def repository_scope() -> AsyncIterator[SourceRepositoryPort]:
+        async with sm() as session:
+            async with session.begin():
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)
+                yield SQLASourceRepository(conn)
+
+    use_case = RetryFailedSourceUseCase(repository_scope=repository_scope, queue=queue)
+    try:
+        accepted = await use_case.execute(
+            collection_id=collection_id, source_id=canonical_source_id
+        )
+    except SourceNotFoundError as exc:
+        raise HTTPException(404, detail="Source not found.") from exc
+    except SourceNotRetryableError as exc:
+        raise HTTPException(409, detail="This source cannot be retried.") from exc
+    except RetryEnqueueError as exc:
+        logger.warning(
+            "retry_source: enqueue FAILED, source restored to failed org_id=%s source_id=%s",
+            claims.org_id,
+            canonical_source_id,
+            exc_info=exc.__cause__,
+        )
+        raise HTTPException(
+            503, detail="The retry could not be queued. The source is still failed."
+        ) from exc
+
+    return CreateSourceResponse(source_id=accepted.source_id, job_id=accepted.job_id)

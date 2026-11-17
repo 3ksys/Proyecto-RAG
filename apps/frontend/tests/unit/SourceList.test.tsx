@@ -30,7 +30,11 @@ import userEvent from "@testing-library/user-event";
 import type { SourceSummary } from "@/types/api";
 
 // Import will fail (RED) until SourceList is implemented in T2-11
-import { SourceList } from "@/components/molecules/SourceList";
+import {
+  SourceList,
+  RETRYABLE_FAILURE_CODES,
+  failureReasonFor,
+} from "@/components/molecules/SourceList";
 
 const MOCK_SOURCES: SourceSummary[] = [
   { id: "src-1", name: "Meeting Notes Q1", type: "manual", status: "completed", chunk_count: 12 },
@@ -190,7 +194,10 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
 
   it("test_failure_reason_enqueue_failed", () => {
     render(<SourceList sources={[failedSource("enqueue_failed")]} />);
-    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/cola/i);
+    const reason = screen.getByTestId("failure-reason");
+    expect(reason).toHaveTextContent(/cola/i);
+    // reintentar-fuentes-fallidas, rule 5: the row's «Reintentar», never a re-upload.
+    expect(reason).not.toHaveTextContent(/subirla de nuevo|subirlo de nuevo|sobrescribir/i);
   });
 
   it("test_failure_reason_invalid_job_payload", () => {
@@ -209,11 +216,16 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
   // shipped without its copy: without the `persistence_failed` key the render
   // silently falls through to GENERIC_FAILURE_REASON and the user is told
   // "error inesperado" for a cause the system knows exactly.
+  //
+  // reintentar-fuentes-fallidas: the recovery path is now the row's
+  // «Reintentar» button. «Sobrescribir» (re-upload the same file) is gone from
+  // this copy: a Drive source has nothing to re-upload.
   it("test_failure_reason_persistence_failed_is_actionable_not_generic", () => {
     render(<SourceList sources={[failedSource("persistence_failed")]} />);
     const reason = screen.getByTestId("failure-reason");
     // Names the recovery path — the point of the code existing at all.
-    expect(reason).toHaveTextContent(/sobrescribir/i);
+    expect(reason).toHaveTextContent(/reintentar/i);
+    expect(reason).not.toHaveTextContent(/sobrescribir/i);
     // And is NOT the generic fallback.
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
@@ -241,15 +253,19 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
   //
   //  1. It must not reuse the `persistence_failed` story. A cancellation can
   //     land before anything is read, so "Leímos el archivo" may be false.
-  //  2. It must not instruct an unchanged re-upload. Re-uploading the SAME file
-  //     re-runs identical work against an identical budget and times out again —
-  //     a futile instruction, the exact defect RELI-001 rejected for storage.
-  //     The actionable advice is to make the file smaller.
-  it("test_failure_reason_timeout_failed_blames_size_and_never_promises_a_plain_retry", () => {
+  //  2. It must keep the size advice. Since the throttling backoff
+  //     (resiliencia-throttling-embeddings) a timeout can also come from waits
+  //     on a saturated provider, so «Reintentar» is a reasonable FIRST attempt
+  //     (reintentar-fuentes-fallidas) — but a genuinely too-large file times out
+  //     again, so splitting it stays named as the durable fix.
+  it("test_failure_reason_timeout_failed_offers_retry_but_still_names_size_and_splitting", () => {
     render(<SourceList sources={[failedSource("timeout_failed")]} />);
     const reason = screen.getByTestId("failure-reason");
-    // Names the real cause and the only recovery that can work.
-    expect(reason).toHaveTextContent(/demasiado grande|partes más chicas/i);
+    // Offers the row's retry as a first attempt...
+    expect(reason).toHaveTextContent(/reintentar/i);
+    // ...and still names the size and the split, both of them.
+    expect(reason).toHaveTextContent(/demasiado grande/i);
+    expect(reason).toHaveTextContent(/partes más chicas/i);
     // Must NOT claim the file was read...
     expect(reason).not.toHaveTextContent(/leímos el archivo/i);
     // ...nor send the user down the overwrite path, which cannot fix a timeout.
@@ -267,11 +283,14 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     render(<SourceList sources={[failedSource("orphaned")]} />);
     const reason = screen.getByTestId("failure-reason");
     // Nombra la interrupción y ofrece el camino que SÍ puede funcionar.
-    expect(reason).toHaveTextContent(/se interrumpió|subirlo de nuevo/i);
+    expect(reason).toHaveTextContent(/se interrumpió/i);
     // No debe culpar al tamaño ni mandar a partir el archivo.
     expect(reason).not.toHaveTextContent(/demasiado grande|partes más chicas/i);
     // Ni afirmar que se leyó el archivo.
     expect(reason).not.toHaveTextContent(/leímos el archivo/i);
+    // reintentar-fuentes-fallidas, regla 5: «Reintentar» en la fila, nunca un
+    // re-upload ni «Sobrescribir».
+    expect(reason).not.toHaveTextContent(/subirlo de nuevo|sobrescribir/i);
     // Y no es el genérico — un código sin copy degrada a él en silencio, así que
     // esta aserción es la que prueba que el emparejamiento se completó.
     expect(reason).not.toHaveTextContent(/error inesperado/i);
@@ -322,21 +341,23 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
   // automáticos del job. Lo que se fija es que NO herede la copy de
   // `persistence_failed`, que es donde caía antes: "Leímos el archivo" y
   // «Sobrescribir» son falsos o imposibles acá — una fuente de Drive no tiene
-  // nada que sobrescribir. El camino real es el código de correlación y el equipo.
+  // nada que sobrescribir. Desde reintentar-fuentes-fallidas el camino real es el
+  // botón «Reintentar» de la fila (antes: el identificador y el equipo, que la
+  // re-encolaba con el comando de operación).
   it("test_failure_reason_embedding_throttled_never_sends_to_overwrite_or_claims_the_file_was_read", () => {
     render(<SourceList sources={[failedSource("embedding_throttled")]} />);
     const reason = screen.getByTestId("failure-reason");
     // Dice qué pasó: el proveedor estaba saturado y ya se reintentó solo.
     expect(reason).toHaveTextContent(/saturad/i);
     expect(reason).toHaveTextContent(/automáticamente/i);
-    // Nombra el identificador y al equipo como camino para reprocesarla.
-    expect(reason).toHaveTextContent(/identificador/i);
-    expect(reason).toHaveTextContent(/equipo/i);
+    // Nombra «Reintentar» como el camino para reprocesarla.
+    expect(reason).toHaveTextContent(/reintentar/i);
     // No manda a «Sobrescribir» ni a subirlo, ni afirma que se leyó el archivo.
     expect(reason).not.toHaveTextContent(/sobrescribir/i);
     expect(reason).not.toHaveTextContent(/leímos/i);
     expect(reason).not.toHaveTextContent(/subilo/i);
-    // Ni promete un botón de reintento, ni deja "más tarde" como única salida.
+    // Nombra la acción por su rótulo, sin describir el control, y no deja
+    // "más tarde" como única salida.
     expect(reason).not.toHaveTextContent(/botón/i);
     expect(reason).not.toHaveTextContent(/más tarde/i);
     // Y no es el genérico — un código sin copy degrada a él EN SILENCIO.
@@ -379,4 +400,65 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(screen.queryByTestId("failure-reason")).not.toBeInTheDocument();
     expect(screen.queryByTitle("src-ok")).not.toBeInTheDocument();
   });
+});
+
+// ---------------------------------------------------------------------------
+// reintentar-fuentes-fallidas (task 2.1): the retryable allowlist and the copy
+// that points to «Reintentar». The backend owns the allowlist
+// (`application/services/failure_codes.py::RETRYABLE_FAILURE_CODES`); its twin
+// test there is `test_retryable_failure_codes_are_exactly_the_closed_allowlist`.
+// Spec: sources-management §fila-fallida-reintentable-ofrece-reintentar,
+//       §failed-source-shows-reason-and-correlation-id (rule 6).
+// ---------------------------------------------------------------------------
+
+/** The backend literal, copied verbatim. Changing one side alone fails here. */
+const BACKEND_RETRYABLE_FAILURE_CODES = [
+  "embedding_throttled",
+  "orphaned",
+  "persistence_failed",
+  "enqueue_failed",
+  "storage_failed",
+  "timeout_failed",
+];
+
+/** The closed set of the classifier plus its `unknown` fallback. */
+const CLOSED_FAILURE_CODES = [
+  "parse_failed",
+  "persistence_failed",
+  "storage_failed",
+  "timeout_failed",
+  "orphaned",
+  "drive_fetch_failed",
+  "drive_too_large",
+  "no_text_extracted",
+  "enqueue_failed",
+  "invalid_job_payload",
+  "embedding_throttled",
+  "unknown",
+];
+
+describe("SourceList — retryable failure codes (reintentar-fuentes-fallidas)", () => {
+  it("test_frontend_retryable_failure_codes_mirror_the_backend_allowlist", () => {
+    expect(Array.from(RETRYABLE_FAILURE_CODES).sort()).toEqual([...BACKEND_RETRYABLE_FAILURE_CODES].sort());
+    // Anti-vacuity: a set, not a list with a duplicate hiding a missing code.
+    expect(new Set(RETRYABLE_FAILURE_CODES).size).toBe(BACKEND_RETRYABLE_FAILURE_CODES.length);
+  });
+
+  it.each(CLOSED_FAILURE_CODES)(
+    "test_failure_reason_mentions_retry_exactly_for_the_retryable_codes (%s)",
+    (code) => {
+      const copy = failureReasonFor(code);
+      if (BACKEND_RETRYABLE_FAILURE_CODES.includes(code)) {
+        expect(copy).toMatch(/reintentar/i);
+      } else {
+        expect(copy).not.toMatch(/reintentar/i);
+      }
+      // Every code of the closed set except the fallback has its OWN copy: a
+      // code that silently degraded to the generic message would pass the
+      // negative branch above for the wrong reason.
+      if (code !== "unknown") {
+        expect(copy).not.toBe(failureReasonFor("unknown"));
+      }
+    }
+  );
 });

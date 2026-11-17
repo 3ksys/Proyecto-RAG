@@ -23,8 +23,8 @@ from fastapi.testclient import TestClient
 
 from mobeats_kb.api.dependencies import get_auth_port
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
-from mobeats_kb.api.routers.sources import _failure_code
 from mobeats_kb.api.schemas.sources import SYNC_STATUSES, SourceSummary
+from mobeats_kb.application.services.failure_codes import failure_code
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.application.use_cases.ingest_document import (
     EMBEDDING_THROTTLED_PREFIX,
@@ -539,7 +539,7 @@ def test_get_sources_guardrail_requires_collection_id_in_path() -> None:
 
 
 # ---------------------------------------------------------------------------
-# sources-debt-paydown, slice B (task 3.1): `_failure_code` closed-set
+# sources-debt-paydown, slice B (task 3.1): `failure_code` closed-set
 # classification — a total pure function, one case per sentinel (design.md D7).
 # ---------------------------------------------------------------------------
 
@@ -585,12 +585,12 @@ def test_get_sources_guardrail_requires_collection_id_in_path() -> None:
 def test_failure_code_classifies_the_closed_set(
     status: str, raw: str | None, expected: str | None
 ) -> None:
-    """`_failure_code(status, raw)` is total and never invents a passthrough (3.1, D7).
+    """`failure_code(status, raw)` is total and never invents a passthrough (3.1, D7).
 
     The raw exception string is read ONLY to classify it — the return value is
     always one of the closed-set codes or None, never `raw` itself.
     """
-    assert _failure_code(status, raw) == expected
+    assert failure_code(status, raw) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -615,11 +615,11 @@ def test_failure_code_classifies_embedding_throttling_as_its_own_sentinel() -> N
         f"{EMBEDDING_THROTTLED_PREFIX}Bedrock InvokeModel still throttled for "
         "cohere.embed-multilingual-v3 after 5 adapter retries: ThrottlingException"
     )
-    code = _failure_code("failed", raw)
+    code = failure_code("failed", raw)
     assert code == "embedding_throttled"
     assert code not in ("persistence_failed", "unknown")
     # A non-failed row never surfaces it, even with the prefix still in config.
-    assert _failure_code("queued", raw) is None
+    assert failure_code("queued", raw) is None
 
 
 _CLOSED_FAILURE_CODES = (
@@ -641,7 +641,7 @@ _CLOSED_FAILURE_CODES = (
 def test_source_summary_schema_description_names_every_failure_code() -> None:
     """The published OpenAPI description of `SourceSummary` lists the whole closed set.
 
-    The frontend's `FAILURE_REASON_COPY` is paired with `_failure_code` by hand; the
+    The frontend's `FAILURE_REASON_COPY` is paired with `failure_code` by hand; the
     schema description is the contract a reader of the API sees, so a code missing
     there is a code a consumer cannot know to handle.
     """
@@ -657,7 +657,7 @@ def test_failure_code_classifies_persist_chunks_failure_as_dedicated_sentinel() 
     change closes (design.md D5/D6).
     """
     raw = f"{PERSISTENCE_FAILURE_PREFIX}some db error"
-    assert _failure_code("failed", raw) == "persistence_failed"
+    assert failure_code("failed", raw) == "persistence_failed"
 
 
 def test_failure_code_classifies_storage_retrieval_failure_as_its_own_sentinel() -> None:
@@ -673,8 +673,8 @@ def test_failure_code_classifies_storage_retrieval_failure_as_its_own_sentinel()
     classifier branch.
     """
     raw = f"{STORAGE_FAILURE_PREFIX}AccessDenied when calling GetObject"
-    assert _failure_code("failed", raw) == "storage_failed"
-    assert _failure_code("failed", raw) != "persistence_failed"
+    assert failure_code("failed", raw) == "storage_failed"
+    assert failure_code("failed", raw) != "persistence_failed"
 
 
 # ---------------------------------------------------------------------------

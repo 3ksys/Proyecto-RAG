@@ -34,7 +34,7 @@
 
 import { useState } from "react";
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
 import type { SourcesCollectionSelection } from "@/lib/sourcesSelection";
@@ -54,6 +54,8 @@ function renderBar(overrides: Partial<Parameters<typeof SourcesFilterBar>[0]> = 
     // describe block below; every OTHER describe block is testing something
     // unrelated and wants the button present.
     canCreateSource: true,
+    onRefresh: vi.fn(),
+    isRefreshing: false,
     ...overrides,
   };
   return { ...render(<SourcesFilterBar {...props} />), props };
@@ -86,6 +88,8 @@ describe("SourcesFilterBar — global search box", () => {
           onSelectionChange={vi.fn()}
           onNewSourceClick={vi.fn()}
           canCreateSource
+          onRefresh={vi.fn()}
+          isRefreshing={false}
         />
       );
     }
@@ -174,5 +178,61 @@ describe("SourcesFilterBar — Nueva fuente button", () => {
     expect(
       screen.queryByRole("button", { name: "Nueva fuente" })
     ).not.toBeInTheDocument();
+  });
+});
+
+// reintentar-fuentes-fallidas (task 2.5). Spec: sources-management
+// §boton-actualizar-fuentes-en-la-barra.
+describe("SourcesFilterBar — Actualizar fuentes", () => {
+  /** Every focusable control of the left group, in document order. */
+  function leftGroupControls() {
+    const left = screen.getByTestId("sources-filter-bar-left-group");
+    return { left, controls: Array.from(left.querySelectorAll("input, button, select")) };
+  }
+
+  it("test_refresh_button_sits_right_after_the_collections_select_and_calls_onRefresh", async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    renderBar({ onRefresh });
+
+    const refresh = screen.getByRole("button", { name: "Actualizar fuentes" });
+    const collections = screen.getByRole("button", { name: /seleccionar colecciones/i });
+    const { left, controls } = leftGroupControls();
+    // The control right after the «Colecciones» selector, in the LEFT group...
+    expect(controls.indexOf(refresh)).toBe(controls.indexOf(collections) + 1);
+    expect(controls.indexOf(collections)).toBeGreaterThanOrEqual(0);
+    // ...while «Nueva fuente» stays in the right group.
+    expect(left).not.toContainElement(screen.getByRole("button", { name: "Nueva fuente" }));
+
+    await user.click(refresh);
+    expect(onRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("test_refresh_button_is_disabled_with_a_spinner_while_refreshing", async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    renderBar({ onRefresh, isRefreshing: true });
+
+    const refresh = screen.getByRole("button", { name: "Actualizar fuentes" });
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(within(refresh).getByTestId("refresh-spinner")).toBeInTheDocument();
+
+    await user.click(refresh);
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it("test_refresh_button_is_enabled_without_a_spinner_when_idle", () => {
+    renderBar({ isRefreshing: false });
+
+    const refresh = screen.getByRole("button", { name: "Actualizar fuentes" });
+    expect(refresh).toBeEnabled();
+    expect(within(refresh).queryByTestId("refresh-spinner")).toBeNull();
+  });
+
+  it("test_refresh_button_is_offered_even_without_canCreateSource", () => {
+    // Refreshing is reading; it is not gated by the upload permission.
+    renderBar({ canCreateSource: false });
+    expect(screen.getByRole("button", { name: "Actualizar fuentes" })).toBeInTheDocument();
   });
 });

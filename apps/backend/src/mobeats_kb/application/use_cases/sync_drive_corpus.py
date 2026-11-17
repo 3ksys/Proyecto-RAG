@@ -96,8 +96,8 @@ logger = logging.getLogger(__name__)
 FOLDER_MIME = "application/vnd.google-apps.folder"
 
 #: Sentinel prefix for a diagnostic written when Drive refused to hand over a
-#: file's CONTENT. Its consumer is ``_failure_code`` in
-#: ``api/routers/sources.py``, which maps it to the closed-set code
+#: file's CONTENT. Its consumer is ``failure_code`` in
+#: ``application/services/failure_codes.py``, which maps it to the closed-set code
 #: ``drive_fetch_failed``; that code's user-facing copy lives in
 #: ``FAILURE_REASON_COPY`` (``components/molecules/SourceList.tsx``). NOTHING
 #: enforces that three-way pairing automatically — the raw text after the
@@ -110,7 +110,7 @@ DRIVE_FETCH_FAILURE_PREFIX = "drive_fetch_failed: "
 #: ``drive_fetch_failed``: that copy tells the user to upload the file by hand,
 #: and the manual path enforces the SAME cap, so the advice could not work — the
 #: defect RELI-001 already closed once for ``storage_failed``. Consumer:
-#: ``_failure_code`` in ``api/routers/sources.py``, paired by hand with
+#: ``failure_code`` in ``application/services/failure_codes.py``, paired by hand with
 #: ``FAILURE_REASON_COPY`` in ``components/molecules/SourceList.tsx``.
 DRIVE_TOO_LARGE_FAILURE_PREFIX = "drive_too_large: "
 

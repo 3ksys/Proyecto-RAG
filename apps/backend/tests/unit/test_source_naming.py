@@ -66,6 +66,21 @@ class _FakeSourceRepository(SourceRepositoryPort):
     ) -> str | None:  # pragma: no cover - unused here, only find_active_by_name is exercised
         raise NotImplementedError
 
+    async def find_retry_candidate(
+        self, source_id: str, collection_id: str
+    ) -> object | None:  # pragma: no cover - unused here
+        raise NotImplementedError
+
+    async def requeue_failed(
+        self, source_id: str, collection_id: str
+    ) -> object | None:  # pragma: no cover - unused here
+        raise NotImplementedError
+
+    async def restore_failed(
+        self, source_id: str, previous_diagnostic: str | None
+    ) -> bool:  # pragma: no cover - unused here
+        raise NotImplementedError
+
     async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
         self.calls.append(name)
         normalized = name.strip().lower()

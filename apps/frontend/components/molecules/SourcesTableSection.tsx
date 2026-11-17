@@ -18,6 +18,14 @@
  * `filtered`. Deriving from the filtered set makes options vanish as the user
  * narrows, which reads as data loss instead of as a filter.
  *
+ * ONE exception, the ACTIVE status value (reintentar-fuentes-fallidas): with the
+ * Estado filter on «Fallido», retrying the last failed row brings it back
+ * `queued`, so "failed" leaves the raw rows and would leave the options too. The
+ * `<select>` would then show «Todos» while the table still filters by «Fallido»
+ * and shows no rows — a control that lies about the filter in force. The spec
+ * says the filter stays on «Fallido» (`reintento-desde-el-panel-refresca-por-invalidacion`),
+ * so the active value is kept as an option (`withActiveStatusOption`).
+ *
  * `clampPage` matters here specifically: narrowing a filter can shrink the
  * total below the caller's current `page` (e.g. page 3 of an unfiltered list
  * becomes page 1 once a filter leaves only 2 rows) — this component clamps so
@@ -36,7 +44,11 @@ import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
 import { getStatusConfig } from "@/components/molecules/SourceList";
 import { SourcesTable } from "@/components/molecules/SourcesTable";
 import { TablePagination } from "@/components/molecules/TablePagination";
-import { filterSources, deriveSourceFilterOptions } from "@/lib/sourcesFilter";
+import {
+  filterSources,
+  deriveSourceFilterOptions,
+  type SourceFilterOptions,
+} from "@/lib/sourcesFilter";
 import { sortSources, type SourceLabelResolvers } from "@/lib/sourcesSort";
 import { getPageCount, clampPage, paginate } from "@/lib/pagination";
 import type { SourcesViewState } from "@/lib/sourcesView";
@@ -68,6 +80,23 @@ export interface SourcesTableSectionProps {
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onRequestDelete?: (sourceId: string) => void;
+  /** reintentar-fuentes-fallidas — passed through to `SourcesTable` untouched. */
+  onRequestRetry?: (sourceId: string) => void;
+  retryingSourceIds?: ReadonlySet<string>;
+}
+
+/** Keeps the status filter in force selectable even when no raw row has it any more. */
+function withActiveStatusOption(
+  options: SourceFilterOptions,
+  status: SourcesViewState["status"]
+): SourceFilterOptions {
+  if (status === "all" || options.statuses.some((option) => option.value === status)) {
+    return options;
+  }
+  return {
+    ...options,
+    statuses: [...options.statuses, { value: status, label: SOURCE_LABELS.statusLabel(status) }],
+  };
 }
 
 export function SourcesTableSection({
@@ -79,6 +108,8 @@ export function SourcesTableSection({
   onPageChange,
   onPageSizeChange,
   onRequestDelete,
+  onRequestRetry,
+  retryingSourceIds,
 }: SourcesTableSectionProps) {
   // 1. filter -> 2. sort -> 3. paginate. Do not reorder; see module docstring.
   const filtered = filterSources(sources, view, SOURCE_LABELS);
@@ -88,7 +119,10 @@ export function SourcesTableSection({
   const pageItems = paginate(sorted, currentPage, pageSize);
 
   // Derived from `sources`, NOT from `filtered` — see module docstring.
-  const filterOptions = deriveSourceFilterOptions(sources, SOURCE_LABELS);
+  const filterOptions = withActiveStatusOption(
+    deriveSourceFilterOptions(sources, SOURCE_LABELS),
+    view.status
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -98,6 +132,8 @@ export function SourcesTableSection({
         onViewChange={onViewChange}
         filterOptions={filterOptions}
         onRequestDelete={onRequestDelete}
+        onRequestRetry={onRequestRetry}
+        retryingSourceIds={retryingSourceIds}
       />
       <TablePagination
         page={currentPage}

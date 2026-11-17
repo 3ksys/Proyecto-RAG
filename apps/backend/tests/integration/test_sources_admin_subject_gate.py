@@ -239,7 +239,7 @@ def _upload_kwargs() -> dict[str, Any]:
 
 
 def _call(client: TestClient, route: str, collection_id: str = _COLLECTION) -> Any:
-    """Las seis rutas de la tabla del requirement, con un cuerpo VALIDO en cada una."""
+    """Las siete rutas de la tabla del requirement, con un cuerpo VALIDO en cada una."""
     base = f"/collections/{collection_id}"
     if route == "list_sources":
         return client.get(f"{base}/sources", headers=_BEARER)
@@ -262,6 +262,8 @@ def _call(client: TestClient, route: str, collection_id: str = _COLLECTION) -> A
         return client.get(f"{base}/sources/formats", headers=_BEARER)
     if route == "delete_source":
         return client.delete(f"{base}/sources/{uuid.uuid4()}", headers=_BEARER)
+    if route == "retry_source":
+        return client.post(f"{base}/sources/{uuid.uuid4()}/retry", headers=_BEARER)
     if route == "drive_sync_events":
         # bitacora-seleccion-multiple D1: bare, the selection in the query.
         return client.get(
@@ -270,22 +272,23 @@ def _call(client: TestClient, route: str, collection_id: str = _COLLECTION) -> A
     raise AssertionError(route)
 
 
-_SIX_ROUTES = (
+_SEVEN_ROUTES = (
     "list_sources",
     "create_source",
     "upload_source",
     "formats",
     "delete_source",
+    "retry_source",
     "drive_sync_events",
 )
 
 
 # --------------------------------------------------------------------------- #
-# El Miembro con los 5 permisos es rechazado en las seis
+# El Miembro con los 5 permisos es rechazado en las siete
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("route", _SIX_ROUTES)
+@pytest.mark.parametrize("route", _SEVEN_ROUTES)
 def test_a_member_is_refused_on_every_sources_and_drive_sync_route(
     make_client: Any, route: str
 ) -> None:

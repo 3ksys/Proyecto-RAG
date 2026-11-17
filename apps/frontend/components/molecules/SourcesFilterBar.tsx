@@ -60,12 +60,20 @@
  * passes the result down, the same container/presentational split
  * `CreateSourceForm.tsx` follows for the same gate.
  *
+ * "Actualizar fuentes" (reintentar-fuentes-fallidas, spec
+ * `boton-actualizar-fuentes-en-la-barra`): an icon button right after
+ * «Colecciones», in the LEFT group («Nueva fuente» stays right). It only calls
+ * `onRefresh`; the page decides what that means (invalidate the `["sources"]`
+ * prefix, nothing else) and derives `isRefreshing` from the sources queries in
+ * flight. While refreshing it is disabled and shows a spinner. Not gated by
+ * `canCreateSource`: refreshing is reading.
+ *
  * PURE: no hooks, no store reads, no HTTP calls. `onSelectionChange` /
- * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
- * this component owns no state.
+ * `onSearchChange` / `onNewSourceClick` / `onRefresh` are all caller-supplied
+ * callbacks — this component owns no state.
  */
 
-import { Plus, Search } from "lucide-react";
+import { Loader2, Plus, RefreshCw, Search } from "lucide-react";
 import { CollectionMultiSelector } from "@/components/molecules/CollectionMultiSelector";
 import type { SourcesCollectionSelection } from "@/lib/sourcesSelection";
 
@@ -95,6 +103,10 @@ export interface SourcesFilterBarProps {
    * explicitly.
    */
   canCreateSource: boolean;
+  /** Re-reads the sources of the selection; see the module docstring. */
+  onRefresh: () => void;
+  /** Whether a sources read is in flight: disables the button and shows a spinner. */
+  isRefreshing: boolean;
 }
 
 export function SourcesFilterBar({
@@ -106,10 +118,12 @@ export function SourcesFilterBar({
   onSelectionChange,
   onNewSourceClick,
   canCreateSource,
+  onRefresh,
+  isRefreshing,
 }: SourcesFilterBarProps) {
   return (
     <div className="flex items-center justify-between gap-6">
-      <div className="flex flex-wrap items-end gap-6">
+      <div data-testid="sources-filter-bar-left-group" className="flex flex-wrap items-end gap-6">
         {/* GLOBAL search — matches every text column (name + format/type/status
             labels), so it is not a duplicate of the "Documento" column filter.
             Client-side over the already-fetched list. */}
@@ -138,6 +152,27 @@ export function SourcesFilterBar({
             collectionNames={collectionNames}
           />
         </div>
+
+        {/* Actualizar fuentes — right after «Colecciones», see module docstring. */}
+        <button
+          type="button"
+          aria-label="Actualizar fuentes"
+          title="Actualizar fuentes"
+          aria-busy={isRefreshing}
+          disabled={isRefreshing}
+          onClick={onRefresh}
+          className="flex size-[50px] items-center justify-center rounded-md border border-input bg-background text-muted-foreground hover:bg-muted hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isRefreshing ? (
+            <Loader2
+              className="size-5 animate-spin"
+              aria-hidden="true"
+              data-testid="refresh-spinner"
+            />
+          ) : (
+            <RefreshCw className="size-5" aria-hidden="true" />
+          )}
+        </button>
 
         {/* NO "Estado" dropdown here — it lives in the table's own "Estado"
             column now. See the module docstring: one control per field. */}

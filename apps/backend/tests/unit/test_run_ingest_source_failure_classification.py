@@ -19,7 +19,7 @@ the re-upload fails identically because the defect is bucket permissions.
 These tests assert on the END-TO-END producer→classifier pair: they call the
 real `run_ingest_source`, capture the `error_message` the worker writes onto
 `config->>'error'`, and feed that EXACT string through the real
-`api.routers.sources._failure_code`. So a regression in either half — the
+`application.services.failure_codes.failure_code`. So a regression in either half — the
 prefix the worker writes, or the branch that classifies it — fails here.
 
 Fakes cover only the DB/storage boundary (sessionmaker, connection, repo,
@@ -35,7 +35,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from mobeats_kb.api.routers.sources import _failure_code
+from mobeats_kb.application.services.failure_codes import failure_code
 from mobeats_kb.ports.storage_port import (
     StorageKeyNotFoundError,
     StoragePermanentError,
@@ -147,7 +147,7 @@ async def _run_with_failing_download(ctx: dict[str, Any], exc: Exception) -> str
     """Drive the real `run_ingest_source` with a failing `get_object`.
 
     Returns the raw `error_message` the worker wrote onto the source — the exact
-    string `_failure_code` receives from `config->>'error'` in production.
+    string `failure_code` receives from `config->>'error'` in production.
     """
     from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
 
@@ -199,7 +199,7 @@ async def test_failing_get_object_never_classifies_as_persistence_failed(
     to the whole `try` block, including `get_object`.
     """
     raw = await _run_with_failing_download(worker_ctx, exc)
-    code = _failure_code("failed", raw)
+    code = failure_code("failed", raw)
 
     assert code != "persistence_failed", (
         "A failure raised BEFORE parsing must not be labelled a persistence "
@@ -306,7 +306,7 @@ async def test_post_parse_failure_still_classifies_as_persistence_failed(
     assert raw.startswith(PERSISTENCE_FAILURE_PREFIX), (
         f"A POST-parse failure must keep the persistence sentinel, got {raw!r}"
     )
-    assert _failure_code("failed", raw) == "persistence_failed"
+    assert failure_code("failed", raw) == "persistence_failed"
 
 
 async def test_non_throttling_embedding_error_still_classifies_as_persistence_failed(
@@ -368,7 +368,7 @@ async def test_non_throttling_embedding_error_still_classifies_as_persistence_fa
     assert len(failed_writes) == 1, f"Expected one 'failed' write, got {_FakeChunkRepo.calls!r}"
     raw = failed_writes[0][2]
     assert raw is not None and raw.startswith(PERSISTENCE_FAILURE_PREFIX), raw
-    assert _failure_code("failed", raw) == "persistence_failed"
+    assert failure_code("failed", raw) == "persistence_failed"
     assert [c for c in _FakeChunkRepo.calls if c[1] == "queued"] == []
 
 
@@ -452,6 +452,6 @@ async def test_cancellation_classifies_as_timeout_not_persistence_or_unknown(
         )
 
     raw = [c for c in _FakeChunkRepo.calls if c[1] == "failed"][0][2]
-    code = _failure_code("failed", raw)
+    code = failure_code("failed", raw)
 
     assert code == "timeout_failed", f"Expected 'timeout_failed', got {code!r} for raw={raw!r}"

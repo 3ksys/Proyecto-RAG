@@ -44,6 +44,8 @@ from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.source_repository_port import (
     ActiveSourceRef,
     DeletedSourceRef,
+    RequeuedSource,
+    RetryCandidate,
     SourceLockTimeoutError,
     SourceRepositoryPort,
 )
@@ -155,6 +157,53 @@ _REPOINT_MANUAL_PAYLOAD_SQL = sa.text(
     "status = 'queued' "
     "WHERE id = :id AND collection_id = :collection_id AND deleted_at IS NULL "
     "AND source_type = 'manual' "
+    "RETURNING id::text"
+)
+
+# reintentar-fuentes-fallidas: the read that lets a retry answer 404 vs 409 WITHOUT a
+# write. Selects ONLY `config->>'error'`, never the whole `config` (it can hold
+# `api_key` for an `openproject` source) — the diagnostic is read to be classified.
+_FIND_RETRY_CANDIDATE_SQL = sa.text(
+    "SELECT id::text AS id, status, config->>'error' AS diagnostic "
+    "FROM sources "
+    "WHERE id = :source_id AND collection_id = :collection_id AND deleted_at IS NULL"
+)
+
+# reintentar-fuentes-fallidas: the conditional flip. Every predicate is a guard and is
+# repeated in the UPDATE itself: `status = 'failed'` (a row another actor moved since
+# the read is never re-enqueued), `deleted_at IS NULL` (a deleted source never comes
+# back to the queue) and `collection_id` (a source of another collection is never
+# touched through this one's path).
+#
+# The PREVIOUS diagnostic is read in the CTE, from the row BEFORE the update — the
+# `RETURNING` of an UPDATE sees the NEW row, which no longer has `config.error`.
+# `FOR UPDATE` locks the row for the rest of the statement, so the value read and the
+# row flipped are the same version.
+_REQUEUE_FAILED_SQL = sa.text(
+    "WITH prev AS ("
+    "  SELECT id, config->>'error' AS previous_diagnostic "
+    "  FROM sources "
+    "  WHERE id = :source_id AND collection_id = :collection_id "
+    "    AND status = 'failed' AND deleted_at IS NULL "
+    "  FOR UPDATE"
+    ") "
+    "UPDATE sources s SET status = 'queued', config = s.config - 'error' "
+    "FROM prev "
+    "WHERE s.id = prev.id AND s.collection_id = :collection_id "
+    "  AND s.status = 'failed' AND s.deleted_at IS NULL "
+    "RETURNING s.id::text AS id, s.org_id::text AS org_id, "
+    "  s.collection_id::text AS collection_id, s.source_type, s.config, s.storage_key, "
+    "  prev.previous_diagnostic"
+)
+
+# reintentar-fuentes-fallidas: undo of `_REQUEUE_FAILED_SQL` after a failed enqueue.
+# Conditional on `queued` + live: a source a worker already picked up, or one deleted
+# meanwhile, is left alone. A NULL previous diagnostic keeps `config` without `error`.
+_RESTORE_FAILED_SQL = sa.text(
+    "UPDATE sources SET status = 'failed', "
+    "  config = CASE WHEN CAST(:error AS text) IS NULL THEN config "
+    "                ELSE config || jsonb_build_object('error', CAST(:error AS text)) END "
+    "WHERE id = :source_id AND status = 'queued' AND deleted_at IS NULL "
     "RETURNING id::text"
 )
 
@@ -302,3 +351,45 @@ class SQLASourceRepository(SourceRepositoryPort):
         )
         row = result.fetchone()
         return row[0] if row is not None else None
+
+    async def find_retry_candidate(
+        self, source_id: str, collection_id: str
+    ) -> RetryCandidate | None:
+        """Read a live source for a retry, writing nothing (see the port)."""
+        result = await self._conn.execute(
+            _FIND_RETRY_CANDIDATE_SQL,
+            {"source_id": source_id, "collection_id": collection_id},
+        )
+        row = result.fetchone()
+        if row is None:
+            return None
+        return RetryCandidate(id=row.id, status=row.status, diagnostic=row.diagnostic)
+
+    async def requeue_failed(self, source_id: str, collection_id: str) -> RequeuedSource | None:
+        """Conditional ``failed -> queued`` flip returning the previous diagnostic."""
+        result = await self._conn.execute(
+            _REQUEUE_FAILED_SQL,
+            {"source_id": source_id, "collection_id": collection_id},
+        )
+        row = result.fetchone()
+        if row is None:
+            return None
+        raw_config = row.config
+        config = json.loads(raw_config) if isinstance(raw_config, str) else dict(raw_config or {})
+        return RequeuedSource(
+            id=row.id,
+            org_id=row.org_id,
+            collection_id=row.collection_id,
+            source_type=row.source_type,
+            config=config,
+            storage_key=row.storage_key,
+            previous_diagnostic=row.previous_diagnostic,
+        )
+
+    async def restore_failed(self, source_id: str, previous_diagnostic: str | None) -> bool:
+        """Put a re-queued source back to ``failed`` with its previous diagnostic."""
+        result = await self._conn.execute(
+            _RESTORE_FAILED_SQL,
+            {"source_id": source_id, "error": previous_diagnostic},
+        )
+        return result.fetchone() is not None

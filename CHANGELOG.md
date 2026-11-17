@@ -167,6 +167,24 @@ El sidebar adopta una segunda variante bajo `/chat` que renderiza la lista de co
 
 ### Added
 
+**Fuentes — reintentar una fuente fallida desde la tabla** (`reintentar-fuentes-fallidas`)
+
+- **Botón «Reintentar» por fila** en «Gestión de fuentes», para el sujeto Admin, en las fuentes
+  `failed` cuyo fallo es transitorio: `embedding_throttled`, `orphaned`, `persistence_failed`,
+  `enqueue_failed`, `storage_failed` y `timeout_failed`. La fuente vuelve a «En cola» y se
+  reprocesa con el mismo job que la subida y la sincronización de Drive, sin volver a subir el
+  archivo —lo que antes era imposible para una fuente de Drive—. Mientras el pedido viaja, la fila
+  muestra un indicador; si el servidor lo rechaza (la fuente cambió de estado, su fallo no admite
+  reintento o la cola no respondió) el panel lo explica.
+- **`POST /collections/{collection_id}/sources/{source_id}/retry`**: mismo permiso que subir y
+  borrar fuentes (sin clave de permiso nueva). Responde 202 con el job encolado; 404 si la fuente no
+  existe en esa colección, está borrada o es de otra organización; 409 si no está `failed` o su
+  código no está en la lista cerrada (`parse_failed`, `no_text_extracted`, `drive_fetch_failed`,
+  `drive_too_large`, `invalid_job_payload` y `unknown` no se reintentan: repetirlos falla igual); 503
+  si el encolado falla, en cuyo caso la fuente vuelve a `failed` con su diagnóstico anterior.
+- **Botón «Actualizar fuentes»** junto al selector de colecciones: recarga la tabla sin recargar la
+  página y conserva filtros, página y selección.
+
 **Ingesta y observabilidad — saturación de embeddings visible y recuperable**
 (`resiliencia-throttling-embeddings`)
 
@@ -342,6 +360,13 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 
 ### Changed
 
+- **Comando de operación `reenqueue_failed_sources`** (`reintentar-fuentes-fallidas`): ahora
+  re-encola **solo** fuentes con un código reintentable —el resto lo reporta `NOT_ELIGIBLE`— y usa
+  el mismo caso de uso y la misma lista cerrada que el botón «Reintentar».
+- **Copia de los seis fallos reintentables** (`reintentar-fuentes-fallidas`): en vez de mandar a
+  volver a subir el archivo o a avisarle al equipo, invitan a tocar «Reintentar». `timeout_failed`
+  lo ofrece como primer intento y sigue sugiriendo dividir un archivo muy grande; `storage_failed` y
+  `orphaned` conservan «si vuelve a pasar, avisale al equipo».
 - **Autoprovisionamiento sin acceso por defecto** (MVP1): la fila de `users` del self-service se
   crea **sin sujeto y sin ningún acceso**; ya no existe el grant `viewer` org-scoped que se
   expandía a toda colección. Alguien tiene que asignarle Área y Nivel.

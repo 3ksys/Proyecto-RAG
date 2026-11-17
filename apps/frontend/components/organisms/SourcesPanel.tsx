@@ -49,8 +49,25 @@
  * identifies the row unambiguously across the union (`sources.id` is a global
  * `uuid PRIMARY KEY`).
  *
- * ORGANISM: reads useSourcesOfCollections/useDeleteSource/useIsAdminSubject.
- * SourceList and DeleteConfirmDialog stay pure molecules.
+ * Retry affordance (reintentar-fuentes-fallidas, spec
+ * `reintento-desde-el-panel-refresca-por-invalidacion`): the SAME gate as delete
+ * (`useIsAdminSubject()`, the backend's `require_admin_subject()`) and
+ * `useRetrySource`. The panel hands `onRequestRetry` and the per-row pending set
+ * to `renderList` (the `/sources` table); the legacy `<SourceList>` default
+ * offers no retry. Per-row pending comes from the mutation cache
+ * (`useRetryingSourceIds`), never from the observer's `isPending`, so two rows
+ * retried at once each show their own. The list refresh is the hook's own
+ * `onSettled` invalidation — no per-call `mutate` callbacks, no polling, no
+ * optimistic status. A failed retry shows in a panel alert of its own
+ * (`sources-retry-error`, NOT `DeleteConfirmDialog`), naming the document of the
+ * LAST retry requested, with distinct copy for 409, 503 and anything else.
+ * What the user loses, accepted by the spec: the previous failure reason is
+ * replaced once the row is requeued, and with the "Fallido" filter on, the
+ * retried row leaves the view after the refetch — the filters are not changed
+ * to keep it.
+ *
+ * ORGANISM: reads useSourcesOfCollections/useDeleteSource/useRetrySource/
+ * useIsAdminSubject. SourceList and DeleteConfirmDialog stay pure molecules.
  */
 
 "use client";
@@ -58,6 +75,7 @@
 import { useState } from "react";
 import { useSourcesOfCollections } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
+import { useRetrySource, useRetryingSourceIds } from "@/lib/api/useRetrySource";
 import { useIsAdminSubject } from "@/lib/auth/useCan";
 import { SourceList } from "@/components/molecules/SourceList";
 import { DeleteConfirmDialog } from "@/components/molecules/DeleteConfirmDialog";
@@ -97,7 +115,26 @@ interface SourcesPanelProps {
   renderList?: (props: {
     sources: CollectionSourceSummary[];
     onRequestDelete?: (sourceId: string) => void;
+    /** Admin subject only; `undefined` hides every row's retry control. */
+    onRequestRetry?: (sourceId: string) => void;
+    /** The ids whose retry is in flight right now (from the mutation cache). */
+    retryingSourceIds?: ReadonlySet<string>;
   }) => React.ReactNode;
+}
+
+/**
+ * The alert copy for a failed retry, by HTTP status. `status` is read
+ * structurally (see the note on `deleteErrorStatus` below for why this file
+ * never imports `ApiError`).
+ */
+function retryErrorMessageFor(sourceName: string, status: number | null): string {
+  if (status === 409) {
+    return `No se pudo reintentar «${sourceName}»: la fuente cambió de estado o su fallo no admite reintento.`;
+  }
+  if (status === 503) {
+    return `No se pudo poner «${sourceName}» en la cola de procesamiento. Probá de nuevo en un rato.`;
+  }
+  return `No se pudo reintentar «${sourceName}» por un error inesperado.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +162,16 @@ export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
   // frontend espeja eso: sujeto Admin, no un permiso que no existe.
   const canDelete = useIsAdminSubject();
   const deleteMutation = useDeleteSource();
+  // reintentar-fuentes-fallidas: same gate as delete (the backend route is
+  // `require_admin_subject()` too). The observer's state is the LATEST retry
+  // requested — exactly what the error alert must describe — while the per-row
+  // pending set comes from the whole mutation cache.
+  const retryMutation = useRetrySource();
+  const retryingSourceIds = useRetryingSourceIds();
+  // Snapshot of the name of the LAST retry requested, taken when it is
+  // requested: after the invalidation the row may be gone from `union.rows`
+  // (e.g. with the "Fallido" filter), and the alert must still name it.
+  const [lastRetryName, setLastRetryName] = useState<string | null>(null);
 
   // RISK-001 + READABILITY-005: SNAPSHOT {id, name} when the dialog opens
   // instead of re-deriving the name from live query data on every render.
@@ -163,6 +210,21 @@ export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
     deleteMutation.reset();
     setPendingDelete({ id: sourceId, name: source.name, collectionId: source.collection_id });
   }
+
+  function handleRequestRetry(sourceId: string) {
+    const source = union.rows.find((s) => s.id === sourceId);
+    // A retry request always comes from a rendered row, so it is in the union;
+    // without its collection there is no route to call.
+    if (!source) return;
+    setLastRetryName(source.name);
+    // No per-call callbacks on purpose: the refresh is the hook-level
+    // `onSettled` invalidation, which survives unmount and the next `mutate`.
+    retryMutation.mutate({ collection_id: source.collection_id, source_id: sourceId });
+  }
+
+  const retryErrorStatus = retryMutation.isError
+    ? (retryMutation.error as { status?: number } | null)?.status ?? null
+    : null;
 
   function handleDialogOpenChange(open: boolean) {
     if (!open) {
@@ -270,11 +332,21 @@ export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
 
   // R-DP-01 — render source list
   const onRequestDelete = canDelete ? handleRequestDelete : undefined;
+  const onRequestRetry = canDelete ? handleRequestRetry : undefined;
   return (
     <div data-testid="sources-list-container" className="flex flex-col gap-4">
       {notices}
+      {retryMutation.isError && lastRetryName !== null && (
+        <p
+          role="alert"
+          data-testid="sources-retry-error"
+          className="rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger"
+        >
+          {retryErrorMessageFor(lastRetryName, retryErrorStatus)}
+        </p>
+      )}
       {renderList ? (
-        renderList({ sources: union.rows, onRequestDelete })
+        renderList({ sources: union.rows, onRequestDelete, onRequestRetry, retryingSourceIds })
       ) : (
         <SourceList sources={union.rows} onRequestDelete={onRequestDelete} />
       )}
