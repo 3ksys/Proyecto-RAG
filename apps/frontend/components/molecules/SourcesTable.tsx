@@ -44,8 +44,10 @@
  * would offer a per-document opt-out nothing asks for.
  *
  * ANTI-REGRESSION "Acciones" column: see `SourceTableRow.tsx`'s module
- * docstring. Rendered ONLY when `onRequestDelete` is supplied — absent
- * otherwise, so the common (no DELETE permission) case renders 7 columns.
+ * docstring. Rendered ONLY when `onRequestDelete` or `onRequestRetry`
+ * (reintentar-fuentes-fallidas) is supplied — absent otherwise, so the common
+ * (not the Admin subject) case renders 7 columns. Widened to fit the retry and
+ * delete icon buttons on one line.
  *
  * Empty-after-filter state: renders the table SHELL (headers and controls)
  * with a single full-width message row rather than an empty `<tbody>` — this
@@ -131,12 +133,12 @@ const COLUMNS: SourceColumnDef[] = [
   { label: "Sincronización", sortKey: null, filter: "none", className: `w-[150px] ${CENTERED}` },
 ];
 
-/** NOT sortable and NOT filterable: not data. Appended only when the role allows delete. */
+/** NOT sortable and NOT filterable: not data. Appended only when the role allows delete or retry. */
 const ACTIONS_COLUMN: SourceColumnDef = {
   label: "Acciones",
   sortKey: null,
   filter: "none",
-  className: `w-[72px] ${CENTERED}`,
+  className: `w-[104px] ${CENTERED}`,
 };
 
 // ---------------------------------------------------------------------------
@@ -190,7 +192,9 @@ interface ColumnFilterProps {
  *
  * Closed sets get a `<select>`; only "Documento" gets a text box. Every option
  * list is DERIVED (by `SourcesTableSection`) from the unfiltered rows, so no
- * option here can ever match zero rows.
+ * option here can ever match zero rows — except the status value currently in
+ * force, which stays listed after its last row changes status (e.g. a retried
+ * «Fallido» row comes back «En cola»); see `SourcesTableSection.tsx`.
  *
  * Every native control carries an unconditional `bg-background`: a form
  * control with no resting-state background falls back to the browser's
@@ -309,6 +313,14 @@ export interface SourcesTableProps {
    * "Acciones" column. Omit it to render the 7 base columns.
    */
   onRequestDelete?: (sourceId: string) => void;
+  /**
+   * Optional (reintentar-fuentes-fallidas). When supplied, every failed row with
+   * a retryable code gets a «Reintentar» button, and the header grows "Acciones"
+   * even without `onRequestDelete`.
+   */
+  onRequestRetry?: (sourceId: string) => void;
+  /** The ids whose retry is in flight; each such row shows its own pending state. */
+  retryingSourceIds?: ReadonlySet<string>;
 }
 
 export function SourcesTable({
@@ -317,8 +329,11 @@ export function SourcesTable({
   onViewChange,
   filterOptions,
   onRequestDelete,
+  onRequestRetry,
+  retryingSourceIds,
 }: SourcesTableProps) {
-  const columns = onRequestDelete ? [...COLUMNS, ACTIONS_COLUMN] : COLUMNS;
+  const columns =
+    onRequestDelete || onRequestRetry ? [...COLUMNS, ACTIONS_COLUMN] : COLUMNS;
 
   return (
     <div className="w-full overflow-hidden rounded-lg shadow-m3-1">
@@ -380,6 +395,8 @@ export function SourcesTable({
                 source={source}
                 collectionName={source.collection_name}
                 onRequestDelete={onRequestDelete}
+                onRequestRetry={onRequestRetry}
+                isRetrying={retryingSourceIds?.has(source.id) ?? false}
               />
             ))
           )}

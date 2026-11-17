@@ -29,7 +29,7 @@
  *   Tipo       (w-150)    ONE chip: the source type           SourceSummary.type
  *   Estado     (w-150)    ONE chip: the ingestion status      SourceSummary.status
  *   Sincronización(w-150) read-only sync state indicator     SourceSummary.sync_status
- *   Acciones   (w-72)     delete button, role-gated           — (optional prop, see below)
+ *   Acciones   (w-104)    retry + delete buttons, role-gated  — (optional props, see below)
  *
  * WHAT THIS REPLACED, and why the replacement is not cosmetic. The previous
  * mapping was Figma-exact and is recorded here so the change is auditable:
@@ -52,8 +52,9 @@
  * DEVIATION FROM THE FIGMA DESIGN — now LARGER and DELIBERATE. The Figma
  * frame for this page ("Gestion de fuentes - page", frame 932:22366,
  * openspec/metrics/figma-migration-ledger.json batch C) has EXACTLY 5
- * columns. This row renders 7 (8 with "Acciones"). Two independent, both
- * intentional, additions:
+ * columns. This row renders 7 (8 with "Acciones", which since
+ * reintentar-fuentes-fallidas holds the retry AND the delete control). Two
+ * independent, both intentional, additions:
  *
  *   1. "Formato" (product addition, requested during the dev smoke test) —
  *      the ingested file's format (docx/pdf/json/csv/...). A real product
@@ -114,11 +115,23 @@
  * 8th `<td>` renders a delete button — ABSENT (not disabled) when omitted,
  * mirroring `SourcesPanel`'s own "delete control is asymmetric with create,
  * absent for every role without the DELETE tier" decision.
+ *
+ * RETRY (reintentar-fuentes-fallidas, spec
+ * `fila-fallida-reintentable-ofrece-reintentar`): a SIBLING optional prop,
+ * `onRequestRetry`, plus `isRetrying`. The "Acciones" cell renders when EITHER
+ * callback is supplied (the header grows the column for the whole table), and
+ * the retry icon button renders inside it ONLY for a `failed` row whose
+ * `failure_code` is in `RETRYABLE_FAILURE_CODES` (`SourceList.tsx`, the one
+ * frontend copy of the backend allowlist). Its accessible name is
+ * `Reintentar {document}` — never a bare `Reintentar`, which already names the
+ * panel's collection-reload button. The mutation and the per-row pending state
+ * live in `SourcesPanel` (`useRetrySource`); this row only renders `isRetrying`,
+ * so it stays hook-free.
  */
 
-import { Trash2 } from "lucide-react";
+import { Loader2, RotateCcw, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { getStatusConfig } from "@/components/molecules/SourceList";
+import { getStatusConfig, isRetryableFailure } from "@/components/molecules/SourceList";
 import { FailureReasonDisclosure } from "@/components/molecules/FailureReasonDisclosure";
 import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
 import { NO_FORMAT_LABEL } from "@/lib/sourcesFilter";
@@ -195,6 +208,19 @@ export interface SourceTableRowProps {
    * prop is unaffected). See the module docstring's "ANTI-REGRESSION" note.
    */
   onRequestDelete?: (sourceId: string) => void;
+  /**
+   * Optional (reintentar-fuentes-fallidas). When supplied, a `failed` row with a
+   * retryable `failure_code` gets a «Reintentar» icon button in "Acciones" that
+   * calls this with the row's `source.id`. Supplying it alone is enough to
+   * render the "Acciones" cell (see the module docstring's RETRY note).
+   */
+  onRequestRetry?: (sourceId: string) => void;
+  /**
+   * Whether a retry of THIS row is in flight. Owned by the caller (derived from
+   * TanStack's mutation state in `SourcesPanel`), so the row stays hook-free.
+   * While true the retry button is disabled and shows a spinner.
+   */
+  isRetrying?: boolean;
 }
 
 /**
@@ -202,8 +228,16 @@ export interface SourceTableRowProps {
  * table. See module docstring for the normalized column mapping, and
  * `SyncIndicator` for why the sync cell shows state without offering control.
  */
-export function SourceTableRow({ source, collectionName, onRequestDelete }: SourceTableRowProps) {
+export function SourceTableRow({
+  source,
+  collectionName,
+  onRequestDelete,
+  onRequestRetry,
+  isRetrying = false,
+}: SourceTableRowProps) {
   const statusConfig = getStatusConfig(source.status);
+  const showActions = onRequestDelete !== undefined || onRequestRetry !== undefined;
+  const showRetry = onRequestRetry !== undefined && isRetryableFailure(source);
   const chunkDisplay = source.chunk_count > 0 ? String(source.chunk_count) : "—";
 
   return (
@@ -304,20 +338,44 @@ export function SourceTableRow({ source, collectionName, onRequestDelete }: Sour
       </td>
 
       {/* Acciones — NOT a Figma column (see module docstring's
-          ANTI-REGRESSION note). Renders ONLY when the caller supplies
-          onRequestDelete; absent otherwise, keeping the 7-cell base row
-          exactly as documented above. */}
-      {onRequestDelete && (
-        <td className="w-[72px] border-b border-muted px-4 py-[18px] align-middle">
-          <div className="flex items-center justify-center">
-            <button
-              type="button"
-              aria-label={`Eliminar ${source.name}`}
-              onClick={() => onRequestDelete(source.id)}
-              className="rounded-md p-1.5 text-muted-foreground hover:bg-danger/10 hover:text-danger focus:outline-none focus:ring-2 focus:ring-ring"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-            </button>
+          ANTI-REGRESSION and RETRY notes). Renders ONLY when the caller
+          supplies onRequestDelete or onRequestRetry; absent otherwise, keeping
+          the 7-cell base row exactly as documented above. Both controls share
+          one non-wrapping line, so the row never grows. */}
+      {showActions && (
+        <td className="w-[104px] border-b border-muted px-4 py-[18px] align-middle">
+          <div className="flex flex-nowrap items-center justify-center gap-1">
+            {showRetry && (
+              <button
+                type="button"
+                aria-label={`Reintentar ${source.name}`}
+                title="Reintentar"
+                aria-busy={isRetrying}
+                disabled={isRetrying}
+                onClick={() => onRequestRetry?.(source.id)}
+                className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isRetrying ? (
+                  <Loader2
+                    className="h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                    data-testid="retry-spinner"
+                  />
+                ) : (
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
+            {onRequestDelete && (
+              <button
+                type="button"
+                aria-label={`Eliminar ${source.name}`}
+                onClick={() => onRequestDelete(source.id)}
+                className="rounded-md p-1.5 text-muted-foreground hover:bg-danger/10 hover:text-danger focus:outline-none focus:ring-2 focus:ring-ring"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </td>
       )}

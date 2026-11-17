@@ -34,6 +34,18 @@
  *   test_sources_panel_all_failed_names_every_collection
  *   test_sources_panel_empty_message_for_several_collections
  *   test_sources_panel_deletes_with_the_rows_own_collection
+ *   test_retry_pending_state_is_per_row_and_derived_from_mutation_state
+ *   test_retry_error_shows_a_panel_alert_with_distinct_409_503_and_generic_copy
+ *   test_row_retry_button_name_does_not_collide_with_the_collection_reload_retry
+ *   test_a_retried_row_shows_the_server_status_after_invalidation_without_polling
+ *   test_no_row_retry_button_for_a_subject_that_is_not_the_admin
+ *
+ * reintentar-fuentes-fallidas: the panel now also owns `useRetrySource` (a REAL
+ * `useMutation` + `useMutationState`), so every render goes through a fresh
+ * `QueryClientProvider` (`render` below wraps RTL's), and the HTTP boundary
+ * (`apiClient`) is a hoisted spy. The retry tests run the real hook on purpose:
+ * a `vi.fn()` double of it could not show per-row pending derived from the
+ * mutation cache.
  *
  * selector-multiple-de-colecciones: the panel receives the SELECTED collections
  * (`collections`) and reads `useSourcesOfCollections`, one query per collection.
@@ -43,16 +55,29 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { useState } from "react";
+import type { ReactNode } from "react";
 import type { SourceSummary } from "@/types/api";
+import type { CollectionSourceSummary } from "@/lib/collectionSources";
 
 // ---------------------------------------------------------------------------
 // Mocks — SourcesPanel is an organism that uses these hooks internally
 // ---------------------------------------------------------------------------
 
 vi.mock("@/lib/api/useSources");
+// The spy is hoisted and handed to the factory, so the test never imports
+// `@/lib/api/client` — that import trips the `components/ -> lib/api/client`
+// lint boundary. Everything else in the module stays real.
+const { apiClient } = vi.hoisted(() => ({
+  apiClient: vi.fn<(path: string, init?: RequestInit) => Promise<unknown>>(),
+}));
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  apiClient,
+}));
 vi.mock("@/lib/api/useDeleteSource", () => ({
   useDeleteSource: vi.fn(),
 }));
@@ -74,6 +99,23 @@ import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 
 // Import will fail (RED) until SourcesPanel is implemented in T2-11
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
+import { SourcesTableSection } from "@/components/molecules/SourcesTableSection";
+import { DEFAULT_SOURCES_VIEW } from "@/lib/sourcesView";
+
+/** A fresh QueryClient per render: `SourcesPanel` reads the mutation cache. */
+function QueryWrapper({ children }: { children: ReactNode }) {
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      })
+  );
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+function render(ui: React.ReactElement) {
+  return rtlRender(ui, { wrapper: QueryWrapper });
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -669,5 +711,215 @@ describe("SourcesPanel — several collections", () => {
       { collection_id: string; source_id: string },
     ];
     expect(variables).toEqual({ collection_id: "c2", source_id: "src-2" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// reintentar-fuentes-fallidas (task 2.4): the panel owns the retry flow.
+// Spec: sources-management §reintento-desde-el-panel-refresca-por-invalidacion.
+// The list is rendered through `renderList` -> the REAL `SourcesTableSection`,
+// the same wiring `/sources` uses, so the props travel the whole chain.
+// ---------------------------------------------------------------------------
+
+describe("SourcesPanel — retry a failed source (reintentar-fuentes-fallidas)", () => {
+  const TIENDA = { id: "c1", name: "Tienda Nube" };
+  const OTRO = { id: "c2", name: "Otro Proyecto" };
+
+  function failedRow(id: string, name: string, failure_code = "orphaned"): SourceSummary {
+    return { id, name, type: "manual", status: "failed", chunk_count: 0, failure_code };
+  }
+
+  const DOC_A = failedRow("src-a", "Manual de ventas");
+  const DOC_B = failedRow("src-b", "Contrato Marco", "embedding_throttled");
+
+  function renderTable({
+    sources,
+    onRequestDelete,
+    onRequestRetry,
+    retryingSourceIds,
+  }: {
+    sources: CollectionSourceSummary[];
+    onRequestDelete?: (sourceId: string) => void;
+    onRequestRetry?: (sourceId: string) => void;
+    retryingSourceIds?: ReadonlySet<string>;
+  }) {
+    return (
+      <SourcesTableSection
+        sources={sources}
+        view={DEFAULT_SOURCES_VIEW}
+        onViewChange={() => undefined}
+        page={1}
+        pageSize={10}
+        onPageChange={() => undefined}
+        onPageSizeChange={() => undefined}
+        onRequestDelete={onRequestDelete}
+        onRequestRetry={onRequestRetry}
+        retryingSourceIds={retryingSourceIds}
+      />
+    );
+  }
+
+  function retryCalls(): string[] {
+    return apiClient.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([path]) => path);
+  }
+
+  function httpError(status?: number): Error {
+    return status === undefined
+      ? new Error("network down")
+      : Object.assign(new Error(`HTTP ${status}`), { status });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDeleteHook();
+    mockUseCan.mockReturnValue(false);
+    mockUseIsAdminSubject.mockReturnValue(true);
+  });
+
+  it("test_retry_pending_state_is_per_row_and_derived_from_mutation_state", async () => {
+    const user = userEvent.setup();
+    mockResults({ c1: { status: "success", data: [DOC_A, DOC_B] } });
+    // The retry never resolves: the row stays pending for the whole test.
+    apiClient.mockImplementation(() => new Promise(() => undefined));
+    render(<SourcesPanel collections={[TIENDA]} renderList={renderTable} />);
+
+    const buttonA = screen.getByRole("button", { name: "Reintentar Manual de ventas" });
+    const buttonB = screen.getByRole("button", { name: "Reintentar Contrato Marco" });
+    await user.click(buttonA);
+
+    await waitFor(() => expect(buttonA).toBeDisabled());
+    expect(within(buttonA).getByTestId("retry-spinner")).toBeInTheDocument();
+    expect(buttonB).toBeEnabled();
+    expect(within(buttonB).queryByTestId("retry-spinner")).toBeNull();
+    expect(retryCalls()).toEqual(["/collections/c1/sources/src-a/retry"]);
+
+    // A second row retried while the first is still in flight: each shows its
+    // OWN pending state — the observer's `isPending` alone would only know about
+    // the latest one.
+    await user.click(buttonB);
+    await waitFor(() => expect(buttonB).toBeDisabled());
+    expect(buttonA).toBeDisabled();
+    expect(retryCalls()).toEqual([
+      "/collections/c1/sources/src-a/retry",
+      "/collections/c1/sources/src-b/retry",
+    ]);
+  });
+
+  it("test_retry_error_shows_a_panel_alert_with_distinct_409_503_and_generic_copy", async () => {
+    const copies: string[] = [];
+    for (const status of [409, 503, undefined]) {
+      const user = userEvent.setup();
+      mockResults({ c1: { status: "success", data: [DOC_A] } });
+      apiClient.mockReset();
+      apiClient.mockRejectedValueOnce(httpError(status));
+      const { unmount } = render(
+        <SourcesPanel collections={[TIENDA]} renderList={renderTable} />
+      );
+      // No alert before anything failed.
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      await user.click(screen.getByRole("button", { name: "Reintentar Manual de ventas" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveAttribute("data-testid", "sources-retry-error");
+      // Names the document...
+      expect(alert).toHaveTextContent("Manual de ventas");
+      // ...offers no "Reintentar" button of its own...
+      expect(within(alert).queryByRole("button", { name: /reintentar/i })).toBeNull();
+      // ...and never leaks the raw error.
+      expect(alert).not.toHaveTextContent(/HTTP \d{3}|network down/);
+      copies.push(alert.textContent ?? "");
+      unmount();
+    }
+
+    const [conflict, unavailable, generic] = copies;
+    expect(conflict).toMatch(/cambió de estado|no admite reintento/i);
+    expect(unavailable).toMatch(/cola/i);
+    expect(unavailable).toMatch(/en un rato/i);
+    expect(generic).toMatch(/inesperado/i);
+    expect(new Set(copies).size).toBe(3);
+  });
+
+  it("test_retry_error_alert_names_the_last_requested_retry", async () => {
+    const user = userEvent.setup();
+    mockResults({ c1: { status: "success", data: [DOC_A, DOC_B] } });
+    apiClient
+      .mockRejectedValueOnce(httpError(409))
+      .mockRejectedValueOnce(httpError(503));
+    render(<SourcesPanel collections={[TIENDA]} renderList={renderTable} />);
+
+    await user.click(screen.getByRole("button", { name: "Reintentar Manual de ventas" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Manual de ventas");
+
+    await user.click(screen.getByRole("button", { name: "Reintentar Contrato Marco" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Contrato Marco"));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Manual de ventas");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("test_row_retry_button_name_does_not_collide_with_the_collection_reload_retry", () => {
+    mockResults({
+      c1: { status: "success", data: [DOC_A] },
+      c2: { status: "error" },
+    });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} renderList={renderTable} />);
+
+    // Exactly one button is named exactly "Reintentar": the collection reload.
+    const reload = screen.getAllByRole("button", { name: "Reintentar" });
+    expect(reload).toHaveLength(1);
+    expect(screen.getByTestId("sources-partial-error")).toContainElement(reload[0]);
+    // The row's button is found by its own, document-qualified name.
+    const rowButton = screen.getByRole("button", { name: "Reintentar Manual de ventas" });
+    expect(screen.getByTestId("sources-partial-error")).not.toContainElement(rowButton);
+  });
+
+  it("test_no_row_retry_button_for_a_subject_that_is_not_the_admin", () => {
+    mockUseIsAdminSubject.mockReturnValue(false);
+    mockResults({ c1: { status: "success", data: [DOC_A] } });
+    render(<SourcesPanel collections={[TIENDA]} renderList={renderTable} />);
+
+    // Positive control: the row is there.
+    expect(screen.getByText("Manual de ventas")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /^Reintentar/ })).toHaveLength(0);
+  });
+
+  it("test_a_retried_row_shows_the_server_status_after_invalidation_without_polling", async () => {
+    const user = userEvent.setup();
+    // The REAL fan-out hook: the refetch after the invalidation is what must
+    // bring the new status, so a doubled hook would prove nothing.
+    const actual = await vi.importActual<typeof import("@/lib/api/useSources")>(
+      "@/lib/api/useSources"
+    );
+    vi.mocked(useSourcesOfCollections).mockImplementation(actual.useSourcesOfCollections);
+
+    let retried = false;
+    apiClient.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        retried = true;
+        return { source_id: "src-a", job_id: "job-1", status: "queued" };
+      }
+      if (path === "/collections/c1/sources") {
+        return { sources: [retried ? { ...DOC_A, status: "queued", failure_code: null } : DOC_A] };
+      }
+      throw new Error(`unexpected path ${path}`);
+    });
+    render(<SourcesPanel collections={[TIENDA]} renderList={renderTable} />);
+
+    await user.click(await screen.findByRole("button", { name: "Reintentar Manual de ventas" }));
+
+    // The server's status, rendered after the invalidation refetch.
+    const row = await screen.findByTestId("source-table-row");
+    await waitFor(() =>
+      expect(within(screen.getByTestId("source-table-row")).getByTestId("estado-cell")).toHaveTextContent("En cola")
+    );
+    expect(row).toBeInTheDocument();
+    // The row is no longer failed, so it offers no retry anymore.
+    expect(screen.queryAllByRole("button", { name: /^Reintentar/ })).toHaveLength(0);
+    // No polling: nothing ever asked for a job.
+    const paths = apiClient.mock.calls.map(([path]) => path);
+    expect(paths.some((path) => path.includes("/jobs/"))).toBe(false);
+    expect(paths.filter((path) => path === "/collections/c1/sources")).toHaveLength(2);
   });
 });

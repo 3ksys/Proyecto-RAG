@@ -22,7 +22,7 @@
  * Spec requirement: tabla-de-fuentes-una-columna-un-hecho
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SourceTableRow } from "@/components/molecules/SourceTableRow";
@@ -550,4 +550,154 @@ describe("SourceTableRow — failed row reason popover", () => {
       );
     }
   );
+});
+
+// ---------------------------------------------------------------------------
+// reintentar-fuentes-fallidas (task 2.2): the row's «Reintentar» icon button.
+// Spec: sources-management §fila-fallida-reintentable-ofrece-reintentar,
+//       §tabla-de-fuentes-una-columna-un-hecho ("con solo el reintento...").
+// ---------------------------------------------------------------------------
+
+describe("SourceTableRow — retry button (reintentar-fuentes-fallidas)", () => {
+  const RETRYABLE_ID = "0f0e0d0c-0b0a-4908-8706-050403020100";
+
+  function retryableSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
+    return buildSource({
+      id: RETRYABLE_ID,
+      name: "Manual de ventas",
+      status: "failed",
+      chunk_count: 0,
+      failure_code: "orphaned",
+      ...overrides,
+    });
+  }
+
+  function renderWithActions(
+    source: SourceSummary,
+    props: {
+      onRequestRetry?: (sourceId: string) => void;
+      onRequestDelete?: (sourceId: string) => void;
+      isRetrying?: boolean;
+    }
+  ) {
+    return render(
+      <table>
+        <tbody>
+          <SourceTableRow source={source} collectionName="Tienda Nube" {...props} />
+        </tbody>
+      </table>
+    );
+  }
+
+  /** Any button whose accessible name STARTS with "Reintentar". */
+  function retryButtons() {
+    return screen.queryAllByRole("button", { name: /^Reintentar/ });
+  }
+
+  it("test_retryable_failed_row_shows_a_retry_button_named_after_the_document_and_passes_its_id", async () => {
+    const user = userEvent.setup();
+    const onRequestRetry = vi.fn();
+    renderWithActions(retryableSource(), { onRequestRetry });
+
+    // Named after the document, never a bare "Reintentar" (that name belongs to
+    // the panel's collection-reload button).
+    const button = screen.getByRole("button", { name: "Reintentar Manual de ventas" });
+    expect(screen.queryByRole("button", { name: "Reintentar" })).toBeNull();
+    // It lives in the Acciones cell (the 8th), not in Estado or Sincronización.
+    const cells = within(screen.getByTestId("source-table-row")).getAllByRole("cell");
+    expect(cells[7]).toContainElement(button);
+
+    await user.click(button);
+    expect(onRequestRetry).toHaveBeenCalledTimes(1);
+    expect(onRequestRetry).toHaveBeenCalledWith(RETRYABLE_ID);
+  });
+
+  const NO_BUTTON_CASES: Array<[string, SourceSummary, boolean]> = [
+    ["completed", retryableSource({ status: "completed", failure_code: null }), true],
+    ["queued", retryableSource({ status: "queued", failure_code: null }), true],
+    ["processing", retryableSource({ status: "processing", failure_code: null }), true],
+    // A non-failed row carrying a retryable code (stale field) must not offer it either.
+    ["queued with a retryable code", retryableSource({ status: "queued" }), true],
+    ["failed parse_failed", retryableSource({ failure_code: "parse_failed" }), true],
+    ["failed no_text_extracted", retryableSource({ failure_code: "no_text_extracted" }), true],
+    ["failed invalid_job_payload", retryableSource({ failure_code: "invalid_job_payload" }), true],
+    ["failed drive_fetch_failed", retryableSource({ failure_code: "drive_fetch_failed" }), true],
+    ["failed drive_too_large", retryableSource({ failure_code: "drive_too_large" }), true],
+    ["failed unknown", retryableSource({ failure_code: "unknown" }), true],
+    ["failed with a null code", retryableSource({ failure_code: null }), true],
+    ["failed retryable without onRequestRetry", retryableSource(), false],
+  ];
+
+  it.each(NO_BUTTON_CASES)(
+    "test_no_retry_button_for_non_failed_rows_non_retryable_codes_or_without_onRequestRetry (%s)",
+    (_label, source, withCallback) => {
+      renderWithActions(source, {
+        onRequestRetry: withCallback ? vi.fn() : undefined,
+        // Delete is supplied so the Acciones cell EXISTS in every case: the
+        // assertion is about the retry button, not about a missing column.
+        onRequestDelete: vi.fn(),
+      });
+      expect(retryButtons()).toHaveLength(0);
+      // Positive control: the cell the button would live in is rendered.
+      expect(screen.getByRole("button", { name: `Eliminar ${source.name}` })).toBeInTheDocument();
+    }
+  );
+
+  it("test_retry_button_is_disabled_with_a_spinner_while_the_row_is_retrying", async () => {
+    const user = userEvent.setup();
+    const onRequestRetry = vi.fn();
+    renderWithActions(retryableSource(), { onRequestRetry, isRetrying: true });
+
+    const button = screen.getByRole("button", { name: "Reintentar Manual de ventas" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(within(button).getByTestId("retry-spinner")).toBeInTheDocument();
+
+    await user.click(button);
+    expect(onRequestRetry).not.toHaveBeenCalled();
+  });
+
+  it("test_retry_button_is_enabled_without_a_spinner_when_not_retrying", () => {
+    renderWithActions(retryableSource(), { onRequestRetry: vi.fn(), isRetrying: false });
+
+    const button = screen.getByRole("button", { name: "Reintentar Manual de ventas" });
+    expect(button).toBeEnabled();
+    expect(within(button).queryByTestId("retry-spinner")).toBeNull();
+  });
+
+  it("test_source_table_row_renders_eight_cells_when_only_onRequestRetry_is_supplied", () => {
+    renderWithActions(retryableSource(), { onRequestRetry: vi.fn() });
+
+    const cells = within(screen.getByTestId("source-table-row")).getAllByRole("cell");
+    expect(cells).toHaveLength(8);
+    expect(within(cells[7]).getByRole("button", { name: "Reintentar Manual de ventas" })).toBeInTheDocument();
+    expect(within(cells[7]).queryByRole("button", { name: /eliminar/i })).toBeNull();
+  });
+
+  it("test_source_table_row_keeps_eight_cells_for_a_non_retryable_row_when_only_onRequestRetry_is_supplied", () => {
+    // The header grows "Acciones" for the whole table, so a row without a retry
+    // button must still render the (empty) 8th cell or the columns shift.
+    renderWithActions(retryableSource({ status: "completed", failure_code: null }), {
+      onRequestRetry: vi.fn(),
+    });
+
+    const cells = within(screen.getByTestId("source-table-row")).getAllByRole("cell");
+    expect(cells).toHaveLength(8);
+    expect(within(cells[7]).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("test_retry_and_delete_share_the_acciones_cell_on_one_line", () => {
+    renderWithActions(retryableSource(), { onRequestRetry: vi.fn(), onRequestDelete: vi.fn() });
+
+    const cells = within(screen.getByTestId("source-table-row")).getAllByRole("cell");
+    expect(cells).toHaveLength(8);
+    const buttons = within(cells[7]).getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Reintentar Manual de ventas",
+      "Eliminar Manual de ventas",
+    ]);
+    // One line: the two controls share a single non-wrapping flex row.
+    expect(buttons[0].parentElement).toBe(buttons[1].parentElement);
+    expect(buttons[0].parentElement).toHaveClass("flex-nowrap");
+  });
 });

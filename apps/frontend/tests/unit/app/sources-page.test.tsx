@@ -31,8 +31,21 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+
+// reintentar-fuentes-fallidas: the refresh/retry tests run the REAL
+// `useSourcesOfCollections` and `useRetrySource` against the page's own
+// QueryClient, with only the HTTP boundary doubled. Hoisted spy, partial mock:
+// every other export of the client module stays real.
+const { apiClient } = vi.hoisted(() => ({
+  apiClient: vi.fn<(path: string, init?: RequestInit) => Promise<unknown>>(),
+}));
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  apiClient,
+}));
 
 vi.mock("@/lib/auth/useAuth", () => ({ useAuth: vi.fn() }));
 vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
@@ -702,5 +715,174 @@ describe("sources - el selector conserva el conjunto resuelto completo", () => {
 
     expect(lastRequestedCollectionIds()).toEqual(["proj-2"]);
     expect(selectorTrigger()).toHaveTextContent("Sin Carpeta");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// reintentar-fuentes-fallidas (task 2.6): «Actualizar fuentes» and the retry,
+// through the REAL query layer. Spec: sources-management
+// §boton-actualizar-fuentes-en-la-barra,
+// §reintento-desde-el-panel-refresca-por-invalidacion.
+// ---------------------------------------------------------------------------
+
+describe("SourcesPage — Actualizar fuentes and retry through the real query layer", () => {
+  const THREE_COLLECTIONS: CollectionInfo[] = [
+    { id: "proj-1", name: "Tienda Nube", has_linked_drive_folder: true },
+    { id: "proj-2", name: "Otro Proyecto", has_linked_drive_folder: false },
+    { id: "proj-3", name: "Legales", has_linked_drive_folder: false },
+  ];
+
+  /** What the server answers per collection; tests mutate it to simulate the backend. */
+  let serverRows: Record<string, SourceSummary[]>;
+  /** The page's own QueryClient, captured from inside its provider. */
+  let pageClient: QueryClient | undefined;
+
+  function sourcesGets(): string[] {
+    return apiClient.mock.calls
+      .filter(([path, init]) => init?.method === undefined && /\/sources$/.test(path))
+      .map(([path]) => path);
+  }
+
+  async function wireRealQueryLayer(collections: CollectionInfo[] = COLLECTIONS) {
+    const actual = await vi.importActual<typeof import("@/lib/api/useSources")>(
+      "@/lib/api/useSources"
+    );
+    mockUseSourcesOfCollections.mockImplementation(actual.useSourcesOfCollections);
+    // Capture the page's QueryClient from inside its provider (the page builds
+    // its own; there is no other handle on it).
+    function useCollectionsCapturingTheClient() {
+      pageClient = useQueryClient();
+      return {
+        data: collections,
+        isLoading: false,
+        isSuccess: true,
+        isError: false,
+        error: null,
+      } as unknown as ReturnType<typeof useCollections>;
+    }
+    mockUseCollections.mockImplementation(useCollectionsCapturingTheClient);
+    apiClient.mockImplementation(async (path: string, init?: RequestInit) => {
+      const retry = /^\/collections\/([^/]+)\/sources\/([^/]+)\/retry$/.exec(path);
+      if (retry && init?.method === "POST") {
+        const [, collectionId, sourceId] = retry;
+        serverRows[collectionId] = serverRows[collectionId].map((row) =>
+          row.id === sourceId ? { ...row, status: "queued", failure_code: null } : row
+        );
+        return { source_id: sourceId, job_id: "job-1", status: "queued" };
+      }
+      const list = /^\/collections\/([^/]+)\/sources$/.exec(path);
+      if (list) return { sources: serverRows[list[1]] ?? [] };
+      throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
+    });
+  }
+
+  function refreshButton() {
+    return screen.getByRole("button", { name: "Actualizar fuentes" });
+  }
+
+  beforeEach(() => {
+    apiClient.mockReset();
+    pageClient = undefined;
+    serverRows = {};
+  });
+
+  it("test_refresh_invalidates_only_the_sources_queries", async () => {
+    const user = userEvent.setup();
+    serverRows = { "proj-1": [buildSource({ id: "a", name: "Doc A" })], "proj-2": [] };
+    await wireRealQueryLayer();
+    render(<SourcesPage />);
+    expect(await screen.findByText("Doc A")).toBeInTheDocument();
+    await waitFor(() => expect(refreshButton()).toBeEnabled());
+
+    // Seed the cache with the neighbours the refresh must NOT touch, plus an
+    // inactive sources query that only a PREFIX invalidation reaches.
+    const client = pageClient!;
+    client.setQueryData(["collections"], THREE_COLLECTIONS);
+    client.setQueryData(["supported-formats", "proj-1"], { formats: [], max_bytes: 1 });
+    client.setQueryData(["areas"], []);
+    client.setQueryData(["sources", "proj-unmounted"], { sources: [] });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const getsBefore = sourcesGets().length;
+
+    await user.click(refreshButton());
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["sources"] });
+    expect(client.getQueryState(["sources", "proj-unmounted"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(["collections"])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(["supported-formats", "proj-1"])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(["areas"])?.isInvalidated).toBe(false);
+    // The mounted sources queries actually re-read the server.
+    await waitFor(() => expect(sourcesGets().length).toBe(getsBefore + 2));
+  });
+
+  it("test_refresh_preserves_filters_page_and_selection", async () => {
+    const user = userEvent.setup();
+    // Two of three collections selected; 6 completed rows across them (+1 failed),
+    // so with the Estado filter on "completed" there is a page 2 of 2 rows.
+    serverRows = {
+      "proj-1": [
+        buildSource({ id: "1", name: "Doc 1" }),
+        buildSource({ id: "2", name: "Doc 2" }),
+        buildSource({ id: "3", name: "Doc 3" }),
+        buildSource({ id: "4", name: "Doc 4" }),
+        buildSource({ id: "f", name: "Doc Fallido", status: "failed", failure_code: "parse_failed" }),
+      ],
+      "proj-2": [buildSource({ id: "5", name: "Doc 5" }), buildSource({ id: "6", name: "Doc 6" })],
+      "proj-3": [buildSource({ id: "7", name: "Doc 7" })],
+    };
+    setupMocks({ collections: THREE_COLLECTIONS, selection: ["proj-1", "proj-2"] });
+    await wireRealQueryLayer(THREE_COLLECTIONS);
+    render(<SourcesPage />);
+    expect(await screen.findByText("Doc 1")).toBeInTheDocument();
+    await waitFor(() => expect(refreshButton()).toBeEnabled());
+
+    await user.selectOptions(screen.getByLabelText("Filtrar por Estado"), "completed");
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("5 - 6 de 6")).toBeInTheDocument();
+    const getsBefore = sourcesGets().length;
+
+    await user.click(refreshButton());
+    // The reload really happened (both selected collections, not the third)...
+    await waitFor(() => expect(sourcesGets().length).toBe(getsBefore + 2));
+    await waitFor(() => expect(refreshButton()).toBeEnabled());
+
+    // ...and filter, page and selection are the same.
+    expect(screen.getByLabelText("Filtrar por Estado")).toHaveValue("completed");
+    expect(screen.getByText("5 - 6 de 6")).toBeInTheDocument();
+    expect(sourcesSelectionStore.getState().selection).toEqual(["proj-1", "proj-2"]);
+    expect(sourcesGets().slice(getsBefore).sort()).toEqual([
+      "/collections/proj-1/sources",
+      "/collections/proj-2/sources",
+    ]);
+  });
+
+  it("test_with_the_failed_filter_a_retried_row_leaves_the_view_after_refetch", async () => {
+    const user = userEvent.setup();
+    serverRows = {
+      "proj-1": [
+        buildSource({ id: "r", name: "Manual de ventas", status: "failed", failure_code: "orphaned" }),
+        buildSource({ id: "c", name: "Doc Completado" }),
+      ],
+      "proj-2": [],
+    };
+    await wireRealQueryLayer();
+    render(<SourcesPage />);
+    expect(await screen.findByText("Manual de ventas")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Filtrar por Estado"), "failed");
+    expect(screen.queryByText("Doc Completado")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Reintentar Manual de ventas" }));
+
+    // The invalidation brings the row back `queued`, so the Fallido filter drops it...
+    await waitFor(() => expect(screen.queryByText("Manual de ventas")).not.toBeInTheDocument());
+    expect(screen.getByTestId("sources-table-empty-row")).toBeInTheDocument();
+    // ...and the filter is NOT changed to keep it: it still says Fallido.
+    const estado = screen.getByLabelText("Filtrar por Estado") as HTMLSelectElement;
+    expect(estado).toHaveValue("failed");
+    expect(estado.selectedOptions[0]?.textContent).toBe("Fallido");
+    // No polling of the job either.
+    expect(apiClient.mock.calls.some(([path]) => path.includes("/jobs/"))).toBe(false);
   });
 });
