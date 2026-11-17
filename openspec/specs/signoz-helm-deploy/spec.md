@@ -461,7 +461,7 @@ El `OTEL_SERVICE_NAME` del api MUST seguir siendo `mobeats-kb-api`; ningún perf
 - **GIVEN** el comentario que precede al bloque de observabilidad de `values-dev.yaml`
 - **WHEN** se lee
 - **THEN** menciona que se exportan trazas y logs
-- _Verificación pytest:_ `test_values_dev_observability_comment_names_traces_and_logs` — a crear (mismo archivo)
+- _Verificación pytest:_ `test_values_dev_observability_comment_names_traces_and_logs` (mismo archivo)
 
 ---
 
@@ -494,7 +494,7 @@ el template).
 > **Diferido (NO en esta capability):**
 >
 > - **Configuracion del pipeline del OTel Collector** (receivers/processors/exporters en el ConfigMap
->   del collector): los detalles del `config.yaml` del collector (que receiver OTLP habilitar,
+>   del collector), SALVO el pipeline `logs`, que exige `el-collector-tiene-pipeline-de-logs`: los detalles del `config.yaml` del collector (que receiver OTLP habilitar,
 >   a donde exportar — SigNoz in-cluster vs SigNoz Cloud) son parte de la implementacion de
 >   `templates/otel-collector.yaml`. Esta spec define el WHAT (el collector existe, tiene tag pineado,
 >   expone :4317, entra en minimal); el HOW (config.yaml del collector) se elabora en el design

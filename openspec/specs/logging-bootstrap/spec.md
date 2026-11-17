@@ -148,11 +148,11 @@ MUST salir por stdout aunque el export falle. Los loggers `arq` y `uvicorn*` MUS
 - **GIVEN** el logger raíz reseteado, `otel_enabled = True` y el exportador de logs en memoria
 - **WHEN** se llaman `configure_logging` y `configure_otel` en el orden del worker, cada una dos veces
 - **THEN** el logger raíz tiene exactamente un handler de stdout y exactamente un handler OTLP
-- _Verificación pytest:_ `test_stdout_and_otlp_log_handlers_coexist_without_duplicates` — a crear (`tests/unit/observability/test_logging_bootstrap.py`; asserta sobre `logging.getLogger()`, nunca `caplog`)
+- _Verificación pytest:_ `test_stdout_and_otlp_log_handlers_coexist_without_duplicates` (`tests/unit/observability/test_logging_bootstrap.py`; asserta sobre `logging.getLogger()`, nunca `caplog`)
 
 #### Scenario: stdout sigue recibiendo con el endpoint inalcanzable
 
 - **GIVEN** los dos handlers y el endpoint OTLP en un puerto cerrado
 - **WHEN** `mobeats_kb.infrastructure.workers.ingest` emite un `WARNING`
 - **THEN** la línea aparece en stdout
-- _Verificación pytest:_ `test_stdout_still_receives_logs_when_otlp_export_fails` — a crear
+- _Verificación pytest:_ `test_stdout_still_receives_logs_when_otlp_export_fails`

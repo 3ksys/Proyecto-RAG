@@ -965,15 +965,15 @@ manda a «Sobrescribir» — imposible para una fuente de Drive. La tabla real n
 - WHEN the backend classifies it and the row is rendered
 - THEN `_failure_code()` returns `"embedding_throttled"`, never `"persistence_failed"` nor `"unknown"`
 - AND the copy mentions the automatic retry, does not contain «Sobrescribir», "Leímos" nor "subilo", and is not the generic message
-- _Verificación pytest:_ `test_failure_code_classifies_embedding_throttling_as_its_own_sentinel` — a crear (`tests/unit/test_list_sources_endpoint.py`)
-- _Verificación vitest:_ `test_failure_reason_embedding_throttled_never_sends_to_overwrite_or_claims_the_file_was_read` — a crear (`SourceList.test.tsx`)
+- _Verificación pytest:_ `test_failure_code_classifies_embedding_throttling_as_its_own_sentinel` (`tests/unit/test_list_sources_endpoint.py`)
+- _Verificación vitest:_ `test_failure_reason_embedding_throttled_never_sends_to_overwrite_or_claims_the_file_was_read` (`SourceList.test.tsx`)
 
 #### Scenario: the published schema names every code
 
 - GIVEN the closed set above
 - WHEN `SourceSummary.model_json_schema()["description"]` is read
 - THEN every code of the set appears in it
-- _Verificación pytest:_ `test_source_summary_schema_description_names_every_failure_code` — a crear (`tests/unit/test_list_sources_endpoint.py`)
+- _Verificación pytest:_ `test_source_summary_schema_description_names_every_failure_code` (`tests/unit/test_list_sources_endpoint.py`)
 
 ---
 
@@ -2281,14 +2281,14 @@ pasar los guards transversales (token-ledger, text-field, contraste, no-light-mo
 - **GIVEN** una fila `failed` con `failure_code = "embedding_throttled"`
 - **WHEN** se enfoca el chip con Tab y se presiona Enter
 - **THEN** se ve la copia de `embedding_throttled` y `Código:` con los 8 primeros caracteres del `id`, el `id` completo está disponible, y el panel está fuera de la fila (portal)
-- _Verificación vitest:_ `test_failed_row_status_chip_opens_reason_and_correlation_id_from_keyboard` — a crear (`apps/frontend/tests/unit/components/SourceTableRow.test.tsx`)
+- _Verificación vitest:_ `test_failed_row_status_chip_opens_reason_and_correlation_id_from_keyboard` (`apps/frontend/tests/unit/components/SourceTableRow.test.tsx`)
 
 #### Scenario: el chip abre con clic y cierra con Escape
 
 - **GIVEN** la misma fila
 - **WHEN** se hace clic en el chip y luego se presiona Escape
 - **THEN** el panel se abre, se cierra y el foco vuelve al chip
-- _Verificación vitest:_ `test_failed_row_reason_panel_opens_on_click_and_closes_on_escape_returning_focus` — a crear
+- _Verificación vitest:_ `test_failed_row_reason_panel_opens_on_click_and_closes_on_escape_returning_focus`
 
 #### Scenario: el panel se cierra con un clic fuera y desaparece si la fila se desmonta
 
@@ -2302,18 +2302,18 @@ pasar los guards transversales (token-ledger, text-field, contraste, no-light-mo
 - **GIVEN** una fila `failed` con código desconocido
 - **WHEN** se abre el panel
 - **THEN** el disparador tiene nombre accesible, el panel muestra la copia genérica y el DOM no contiene texto crudo de excepción
-- _Verificación vitest:_ `test_failed_row_reason_trigger_has_accessible_name_and_never_shows_raw_text` — a crear
+- _Verificación vitest:_ `test_failed_row_reason_trigger_has_accessible_name_and_never_shows_raw_text`
 
 #### Scenario: una fila no fallida no tiene disparador
 
 - **GIVEN** una fila `completed`
 - **WHEN** se renderiza
 - **THEN** el chip no es un botón ni abre panel, y la fila sigue teniendo las mismas celdas
-- _Verificación vitest:_ `test_non_failed_row_status_chip_is_not_interactive` — a crear
+- _Verificación vitest:_ `test_non_failed_row_status_chip_is_not_interactive`
 
 #### Scenario: la tabla y la lista legada usan la misma copia
 
 - **GIVEN** cada código del conjunto cerrado
 - **WHEN** se renderiza el panel de la tabla
 - **THEN** su texto es igual a `failureReasonFor(code)`
-- _Verificación vitest:_ `test_table_reason_panel_uses_the_shared_failure_reason_copy` — a crear (`it.each` sobre el conjunto)
+- _Verificación vitest:_ `test_table_reason_panel_uses_the_shared_failure_reason_copy` (`it.each` sobre el conjunto)

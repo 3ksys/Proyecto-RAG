@@ -470,35 +470,35 @@ handler de logs (uno solo por proceso).
 - **GIVEN** `otel_enabled = True`, `service_name = "mobeats-kb-worker"` y el exportador de logs mockeado
 - **WHEN** `configure_otel(app=None, service_name="mobeats-kb-worker")`
 - **THEN** existe un `LoggerProvider` cuyo `Resource` es igual al del `TracerProvider`, y el exportador recibió el endpoint de Settings y `timeout=10`
-- _Verificación pytest:_ `test_configure_otel_registers_logger_provider_with_the_same_resource` — a crear (`tests/unit/observability/test_configure_otel_logs.py`)
+- _Verificación pytest:_ `test_configure_otel_registers_logger_provider_with_the_same_resource` (`tests/unit/observability/test_configure_otel_logs.py`)
 
 #### Scenario: un log dentro de un span se exporta con su correlación
 
 - **GIVEN** `configure_otel` real con exportadores en memoria de spans y de logs
 - **WHEN** `logging.getLogger("mobeats_kb.x").warning("hola")` se emite dentro de un span
 - **THEN** el registro exportado tiene el `trace_id` y `span_id` de ese span y `service.name` en su Resource
-- _Verificación pytest:_ `test_log_record_emitted_inside_a_span_carries_trace_correlation` — a crear
+- _Verificación pytest:_ `test_log_record_emitted_inside_a_span_carries_trace_correlation`
 
 #### Scenario: los loggers del exportador no se exportan
 
 - **GIVEN** el mismo pipeline en memoria
 - **WHEN** se loguea un `WARNING` en `opentelemetry.exporter.otlp` y en `grpc`
 - **THEN** ninguno de los dos llega al exportador de logs
-- _Verificación pytest:_ `test_exporter_own_loggers_are_not_exported` — a crear
+- _Verificación pytest:_ `test_exporter_own_loggers_are_not_exported`
 
 #### Scenario: el nivel sigue a LOG_LEVEL
 
 - **GIVEN** `LOG_LEVEL=WARNING` y el pipeline en memoria
 - **WHEN** se emiten un `INFO` y un `WARNING` en `mobeats_kb.x`
 - **THEN** solo se exporta el `WARNING`
-- _Verificación pytest:_ `test_exported_log_level_follows_log_level_setting` — a crear
+- _Verificación pytest:_ `test_exported_log_level_follows_log_level_setting`
 
 #### Scenario: idempotencia y apagado
 
 - **GIVEN** `otel_enabled = True`
 - **WHEN** `configure_otel()` se llama dos veces, y en otra corrida con `otel_enabled = False`
 - **THEN** con OTel encendido hay un solo handler OTLP de logs en el logger raíz; apagado, ninguno y ningún `LoggerProvider`
-- _Verificación pytest:_ `test_configure_otel_attaches_a_single_log_handler_and_none_when_disabled` — a crear
+- _Verificación pytest:_ `test_configure_otel_attaches_a_single_log_handler_and_none_when_disabled`
 
 ---
 
@@ -517,14 +517,14 @@ de Kubernetes; los logs y spans pendientes MAY perderse, que es la pérdida acep
 - **GIVEN** el pipeline real de logs hacia un puerto cerrado y, parametrizado, hacia un blackhole local
 - **WHEN** se emiten 500 logs `WARNING`
 - **THEN** tardan en total menos de 1 s y ninguno lanza
-- _Verificación pytest:_ `test_log_emission_does_not_block_with_unreachable_otlp_endpoint` — a crear (`tests/unit/observability/test_otlp_export_resilience.py`)
+- _Verificación pytest:_ `test_log_emission_does_not_block_with_unreachable_otlp_endpoint` (`tests/unit/observability/test_otlp_export_resilience.py`)
 
 #### Scenario: el apagado de los dos providers está acotado
 
 - **GIVEN** un lote pendiente de spans y uno de logs hacia el blackhole local
 - **WHEN** se apagan ambos providers
 - **THEN** retorna en menos de 24 s
-- _Verificación pytest:_ `test_log_and_trace_provider_shutdown_is_bounded_with_unreachable_endpoint` — a crear
+- _Verificación pytest:_ `test_log_and_trace_provider_shutdown_is_bounded_with_unreachable_endpoint`
 
 #### Scenario: POST /query responde igual con logs encendidos y endpoint inalcanzable
 

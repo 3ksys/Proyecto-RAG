@@ -109,7 +109,7 @@ cada retry" — afirmado para cualquier fallo, sin que ningún job de producció
 - **GIVEN** el job de ingesta real y una excepción genérica (no saturación de embeddings) en el pipeline
 - **WHEN** el worker lo procesa
 - **THEN** el handler se ejecuta exactamente una vez y la fuente queda `failed`
-- _Verificación pytest:_ `test_non_throttling_ingest_failure_runs_exactly_once` — a crear (`tests/unit/test_run_ingest_source_throttling_retry.py`)
+- _Verificación pytest:_ `test_non_throttling_ingest_failure_runs_exactly_once` (`tests/unit/test_run_ingest_source_throttling_retry.py`)
 
 #### Scenario: la frontera de arq sigue cerrada
 
@@ -241,11 +241,11 @@ test.
 - **GIVEN** `WorkerSettings`
 - **WHEN** se lee `max_jobs`
 - **THEN** vale `1`
-- _Verificación pytest:_ `test_worker_processes_one_job_at_a_time` — a crear (`tests/unit/test_worker_concurrency_invariant.py`)
+- _Verificación pytest:_ `test_worker_processes_one_job_at_a_time` (`tests/unit/test_worker_concurrency_invariant.py`)
 
 #### Scenario: el perfil AWS despliega una sola réplica del worker
 
 - **GIVEN** `charts/mobeats-kb/values-aws.yaml`
 - **WHEN** se lee `worker.replicaCount`
 - **THEN** vale `1`
-- _Verificación pytest:_ `test_values_aws_runs_a_single_worker_replica` — a crear (mismo archivo)
+- _Verificación pytest:_ `test_values_aws_runs_a_single_worker_replica` (mismo archivo)

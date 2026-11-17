@@ -228,14 +228,14 @@ colgada propagando la excepción nativa de botocore.
 - **GIVEN** un cliente cuyo `invoke_model` lanza siempre `ClientError` `ThrottlingException`, y una política de 2 reintentos con esperas nulas
 - **WHEN** `await adapter.embed_batch(["a"])`
 - **THEN** lanza `EmbeddingThrottledError`, `isinstance(exc, EmbeddingAdapterError)` es `True` y no hay `ClientError` crudo
-- _Verificación pytest:_ `test_exhausted_throttling_raises_embedding_throttled_error` — a crear (`tests/unit/test_bedrock_embedding_adapter.py`, parametrizado sobre `ThrottlingException`/`TooManyRequestsException`)
+- _Verificación pytest:_ `test_exhausted_throttling_raises_embedding_throttled_error` (`tests/unit/test_bedrock_embedding_adapter.py`, parametrizado sobre `ThrottlingException`/`TooManyRequestsException`)
 
 #### Scenario: un ClientError que no es throttling no se reintenta
 
 - **GIVEN** un cliente que lanza `ClientError` `ValidationException`
 - **WHEN** `await adapter.embed_batch(["a"])`
 - **THEN** `invoke_model` se llamó exactamente 1 vez y lanza `EmbeddingAdapterError` que NO es `EmbeddingThrottledError`
-- _Verificación pytest:_ `test_non_throttling_client_error_is_not_retried` — a crear
+- _Verificación pytest:_ `test_non_throttling_client_error_is_not_retried`
 
 ---
 
@@ -260,28 +260,28 @@ Los dos composition roots MUST inyectar políticas distintas:
 - **GIVEN** un cliente que lanza `ThrottlingException` dos veces y luego responde bien, con esperas parcheadas a cero
 - **WHEN** `await adapter.embed_batch(["a", "b"])`
 - **THEN** devuelve 2 `Embedding` en orden y `invoke_model` se llamó 3 veces
-- _Verificación pytest:_ `test_transient_throttling_recovers_within_policy` — a crear
+- _Verificación pytest:_ `test_transient_throttling_recovers_within_policy`
 
 #### Scenario: cada reintento deja un WARNING sin el contenido
 
 - **GIVEN** el mismo cliente, y el logger raíz real (no `caplog`)
 - **WHEN** el adaptador reintenta
 - **THEN** hay un registro `WARNING` por reintento con intento, espera y modelo, y ninguno contiene los textos
-- _Verificación pytest:_ `test_each_throttling_retry_logs_a_warning_without_texts` — a crear
+- _Verificación pytest:_ `test_each_throttling_retry_logs_a_warning_without_texts`
 
 #### Scenario: la espera es cancelable
 
 - **GIVEN** una política con espera de 60 s y un cliente que siempre hace throttling
 - **WHEN** se cancela la tarea durante la primera espera
 - **THEN** `CancelledError` se propaga en menos de 1 s
-- _Verificación pytest:_ `test_throttling_backoff_wait_is_cancellable` — a crear
+- _Verificación pytest:_ `test_throttling_backoff_wait_is_cancellable`
 
 #### Scenario: los dos sitios reciben políticas distintas y acotadas
 
 - **GIVEN** los composition roots del worker y de la API
 - **WHEN** se construye el adaptador Bedrock en cada uno
 - **THEN** la política del worker tiene 5 reintentos con suma ≤ 150 s y la de la API 2 reintentos con suma ≤ 2 s
-- _Verificación pytest:_ `test_worker_and_api_inject_distinct_bounded_retry_policies` — a crear (`tests/unit/test_embedding_retry_policy_wiring.py`)
+- _Verificación pytest:_ `test_worker_and_api_inject_distinct_bounded_retry_policies` (`tests/unit/test_embedding_retry_policy_wiring.py`)
 
 ---
 
@@ -297,7 +297,7 @@ Construir el adaptador MUST seguir siendo I/O-free.
 - **GIVEN** `boto3.client` parcheado para capturar kwargs, y un adaptador sin cliente inyectado
 - **WHEN** ocurre la primera invocación
 - **THEN** `config.retries` es `{"mode": "standard", "max_attempts": 2}`
-- _Verificación pytest:_ `test_lazy_client_uses_standard_retries_with_two_attempts` — a crear
+- _Verificación pytest:_ `test_lazy_client_uses_standard_retries_with_two_attempts`
 
 ---
 
@@ -312,5 +312,5 @@ Construir el adaptador MUST seguir siendo I/O-free.
 > Ollama** viven en sus propias capabilities (`embedding-provider-switch`,
 > `ollama-node-group-removed`). El mapeo botocore→`EmbeddingTimeoutError` y →`EmbeddingConnectionError`
 > (vía `BotoCoreError`) está implementado y especificado, pero NO tiene un test pytest dedicado en el
-> archivo (solo `ClientError` y `EndpointConnectionError` están cubiertos por test) — los demás ramos
-> del mapeo se verifican por inspección del código (`_invoke`, líneas 113–127).
+> archivo (están cubiertos por test `ClientError` —con y sin throttling— y `EndpointConnectionError`) —
+> los demás ramos del mapeo se verifican por inspección del código (`_invoke`).

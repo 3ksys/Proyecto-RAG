@@ -379,7 +379,7 @@ el span en `ERROR`.)
 - **WHEN** el wrapper ejecuta el job
 - **THEN** el span no está en `ERROR`, no tiene evento `exception`, tiene `arq.job.retry_deferred == True` y `arq.job.retry_defer_seconds == 120`
 - **AND** la señal se re-lanza y no se escribe dead-letter
-- _Verificacion pytest:_ `test_arq_span_marks_a_deferred_retry_without_error_status` — a crear (`tests/unit/observability/test_arq_job_span.py`)
+- _Verificacion pytest:_ `test_arq_span_marks_a_deferred_retry_without_error_status` (`tests/unit/observability/test_arq_job_span.py`)
 
 ---
 
