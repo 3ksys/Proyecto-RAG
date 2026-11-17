@@ -67,12 +67,12 @@ ABORTED_SOURCE_DELETED_STATUS = "aborted_source_deleted"
 
 # sources-debt-paydown (D7, task 3.6): prefix written onto `config->>'error'`
 # when a parser raises (ParseError/UnsupportedFormatError). This is what lets
-# `api/routers/sources.py::_failure_code` classify a corrupt/unreadable file as
+# `application/services/failure_codes.py::failure_code` classify a corrupt file as
 # `parse_failed` from the CLOSED sentinel set — without it, the single
 # highest-value failure class is unclassifiable, because the raw `str(exc)`
-# stored below is otherwise an arbitrary, unbounded string. `_failure_code` is
-# imported directly from here (api -> application, the allowed import-linter
-# direction) so the sentinel can never silently drift between the two sides.
+# stored below is otherwise an arbitrary, unbounded string. `failure_code` imports
+# it directly from here (both live in the application layer) so the sentinel can
+# never silently drift between the two sides.
 PARSE_FAILURE_PREFIX = "parse_failed: "
 
 # ingest-nul-sanitization-and-worker-logging (design D5/D6): prefix written
@@ -87,8 +87,8 @@ PARSE_FAILURE_PREFIX = "parse_failed: "
 # the transaction aborted, so an inner status write would raise
 # InFailedSQLTransaction. ingest.py:270-288 already opens an independent,
 # clean transaction to mark the source failed — that is the only correct
-# production site for this prefix. The constant lives here so `_failure_code`
-# (api -> application, the allowed import-linter direction) and ingest.py
+# production site for this prefix. The constant lives here so `failure_code`
+# (application/services/failure_codes.py) and ingest.py
 # import the SAME literal and can never silently drift apart, mirroring
 # PARSE_FAILURE_PREFIX above.
 PERSISTENCE_FAILURE_PREFIX = "persistence_failed: "

@@ -239,7 +239,7 @@ class SourceSummary(BaseModel):
             `drive_fetch_failed`, `drive_too_large`, `no_text_extracted`,
             `enqueue_failed`, `invalid_job_payload`, `embedding_throttled`,
             or the fallback `unknown` — or `None`. Computed by
-            `api/routers/sources.py::_failure_code` from
+            `application/services/failure_codes.py::failure_code` from
             `s.config->>'error'` — appended LAST to `_LIST_SOURCES_SQL`,
             selecting ONLY that JSONB key so a credential stored alongside it
             in `config` (e.g. `api_key` for `openproject` sources, PRD §11.3)

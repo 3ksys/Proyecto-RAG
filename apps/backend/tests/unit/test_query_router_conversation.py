@@ -654,8 +654,8 @@ async def test_a_database_error_is_not_swallowed_and_no_turn_is_attempted() -> N
 
     After a failed statement asyncpg leaves the transaction ABORTED, so a
     subsequent INSERT raises ``InFailedSQLTransaction`` (25P02). This repo
-    documents that exact mechanic in ``api/routers/sources.py`` (the
-    ``_failure_code`` comment). Catching it here would turn a guaranteed 25P02
+    documents that exact mechanic in ``application/services/failure_codes.py``
+    (the ``failure_code`` comment). Catching it here would turn a guaranteed 25P02
     into a 500 with a confusing traceback while pretending to cover a case it
     cannot cover. On a database error the turn is LOST — declared, not hidden.
     """

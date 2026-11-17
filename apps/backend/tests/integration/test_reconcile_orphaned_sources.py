@@ -23,7 +23,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from mobeats_kb.api.routers.sources import _failure_code
+from mobeats_kb.application.services.failure_codes import failure_code
 from mobeats_kb.infrastructure.workers.reconcile_orphaned_sources import (
     reconcile_orphaned_sources,
 )
@@ -201,7 +201,7 @@ async def test_diagnostic_classifies_as_the_orphaned_code(
     await reconcile_orphaned_sources({})
 
     _, err = await _read(pg, sid)
-    assert _failure_code("failed", err) == "orphaned", f"unclassifiable diagnostic: {err!r}"
+    assert failure_code("failed", err) == "orphaned", f"unclassifiable diagnostic: {err!r}"
     # The operator needs to know HOW stuck it was, not just that it was.
     assert "processing" in (err or ""), "the diagnostic must name the state it was stuck in"
 

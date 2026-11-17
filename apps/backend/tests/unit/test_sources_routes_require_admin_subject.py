@@ -21,7 +21,7 @@ futura de la bitacora con otro prefijo.
 ANTI-VACUIDAD
 -------------
 Un filtro de ruta que no matchea nada pasa siempre. Por eso el guard exige
-encontrar las seis rutas del requirement, y un app de fixture con una ruta mal
+encontrar las siete rutas del requirement, y un app de fixture con una ruta mal
 gateada prueba que el detector de infractores de verdad reporta.
 
 Unit y no integracion: no necesita base, asi que corre en cada commit.
@@ -37,13 +37,14 @@ from fastapi.routing import APIRoute
 _SOURCES_PREFIX = "/collections/{collection_id}/sources"
 _DRIVE_SYNC_SEGMENT = "drive-sync-events"
 
-#: Las seis rutas de la tabla del requirement. El guard MUST encontrarlas todas.
+#: Las siete rutas de la tabla del requirement. El guard MUST encontrarlas todas.
 _EXPECTED = {
     ("GET", "/collections/{collection_id}/sources"),
     ("POST", "/collections/{collection_id}/sources"),
     ("POST", "/collections/{collection_id}/sources/upload"),
     ("GET", "/collections/{collection_id}/sources/formats"),
     ("DELETE", "/collections/{collection_id}/sources/{source_id}"),
+    ("POST", "/collections/{collection_id}/sources/{source_id}/retry"),
     ("GET", "/drive-sync-events"),
 }
 
@@ -99,7 +100,7 @@ def test_every_sources_and_drive_sync_route_requires_the_admin_subject() -> None
 
     routes = surface_routes(app)
     found = {(method, path) for method, path, _f in routes}
-    assert len(routes) >= 6, f"anti-vacuity: expected at least the six routes, found {routes!r}"
+    assert len(routes) >= 7, f"anti-vacuity: expected at least the seven routes, found {routes!r}"
     assert _EXPECTED <= found, f"routes of the requirement not found: {sorted(_EXPECTED - found)}"
 
     offenders = find_offenders(app)

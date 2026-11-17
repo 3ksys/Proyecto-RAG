@@ -267,9 +267,9 @@ async def test_last_try_of_embedding_throttling_marks_failed_with_its_own_prefix
     assert raw.startswith(EMBEDDING_THROTTLED_PREFIX), raw
     assert not raw.startswith(PERSISTENCE_FAILURE_PREFIX), raw
     assert "ThrottlingException" in raw, "the provider diagnostic must reach operators"
-    from mobeats_kb.api.routers.sources import _failure_code
+    from mobeats_kb.application.services.failure_codes import failure_code
 
-    assert _failure_code("failed", raw) == "embedding_throttled"
+    assert failure_code("failed", raw) == "embedding_throttled"
     assert _status_writes("queued") == []
     # Re-raised on the terminal try, so the existing dead-letter records it.
     worker_ctx["redis"].rpush.assert_awaited_once()

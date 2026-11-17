@@ -89,6 +89,42 @@ class ActiveSourceRef:
     status: str
 
 
+@dataclass(frozen=True)
+class RetryCandidate:
+    """What ``find_retry_candidate()`` reads before a retry writes anything.
+
+    Enough to tell a 404 (no row: absent, soft-deleted, another collection or — under
+    RLS — another org) from a 409 (the row exists but is not ``failed``, or its code is
+    not retryable) WITHOUT a write. ``diagnostic`` is the raw ``config->>'error'``,
+    read only to be classified; it never reaches a response. ``id`` is the canonical
+    ``id::text`` of the row, never the caller-supplied string.
+    """
+
+    id: str
+    status: str
+    diagnostic: str | None
+
+
+@dataclass(frozen=True)
+class RequeuedSource:
+    """What a successful ``requeue_failed()`` flip returns.
+
+    ``previous_diagnostic`` is the ``config->>'error'`` the row carried BEFORE the flip
+    (the flip removes it), so a failed enqueue can put it back verbatim. The other
+    fields are what the ingest job payload is rebuilt from — the same payload upload
+    and the Drive sync enqueue. ``config`` is the row's config AFTER the flip, i.e.
+    without the diagnostic.
+    """
+
+    id: str
+    org_id: str
+    collection_id: str
+    source_type: str
+    config: dict[str, object]
+    storage_key: str | None
+    previous_diagnostic: str | None
+
+
 class SourceLockTimeoutError(Exception):
     """Raised by ``soft_delete()`` when the row lock is not acquired in time (CF-2).
 
@@ -305,4 +341,39 @@ class SourceRepositoryPort(abc.ABC):
             repointed, or ``None`` when the WHERE clause matched zero rows
             (the row died in between: soft-deleted, moved collection, or its
             ``source_type`` changed).
+        """
+
+    @abc.abstractmethod
+    async def find_retry_candidate(
+        self, source_id: str, collection_id: str
+    ) -> RetryCandidate | None:
+        """Read a live source of ``collection_id`` for a retry, writing nothing.
+
+        ``None`` when no live (``deleted_at IS NULL``) row with that id exists in that
+        collection — the caller's 404, the same for absent, soft-deleted, another
+        collection or another org (RLS), so there is no existence oracle.
+        """
+
+    @abc.abstractmethod
+    async def requeue_failed(self, source_id: str, collection_id: str) -> RequeuedSource | None:
+        """Flip a ``failed`` source to ``queued`` CONDITIONALLY and drop its diagnostic.
+
+        The write happens only if, at write time, the row is still ``failed``, live
+        (``deleted_at IS NULL``) and in ``collection_id``; otherwise nothing changes
+        and ``None`` is returned. The returned ``previous_diagnostic`` is the one the
+        row carried BEFORE this write — read in the same statement, not from the
+        post-update row, which no longer has it.
+
+        Spec: ``ingestion-pipeline`` §reintento-de-fuente-fallida-con-lista-cerrada-de-codigos.
+        """
+
+    @abc.abstractmethod
+    async def restore_failed(self, source_id: str, previous_diagnostic: str | None) -> bool:
+        """Put a re-queued source back to ``failed`` with its previous diagnostic.
+
+        Undoes ``requeue_failed()`` when the enqueue that followed it failed (or when
+        the re-classification of the previous diagnostic refuses the retry).
+        Conditional on the row still being ``queued`` and live: a source a worker
+        already picked up, or one deleted in between, is left alone. ``None`` keeps
+        the config without an ``error`` key, as it was. Returns whether a row changed.
         """
