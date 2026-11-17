@@ -192,6 +192,14 @@ Backup con `cp` re-tomado justo antes de cada mutante, hash antes de mutar y des
   (comando de operación: solo códigos reintentables; copia de los seis códigos).
 - [x] 4.3 `python scripts/check-spec-citations.py` y `task ci:validate`.
 - [x] 4.4 Estáticos backend y frontend otra vez (1.9, 2.8).
-- [ ] 4.5 **Suite completa, una vez** **[Docker]**: backend `uv run pytest --no-cov -m "not memory"`
+- [x] 4.5 **Suite completa, una vez** **[Docker]**: backend `uv run pytest --no-cov -m "not memory"`
   partido por lista ordenada de archivos, y `uv run pytest -v -o addopts="" -m memory` aparte (verbatim
   de `.gitlab/ci/test.yml`); frontend `npm run test`, **sin** correr en paralelo con el backend.
+  **Corrida en CI, no local** (reconciliado al archivar, 2026-11-17, con autorización del
+  orquestador): la corrida local se cortó tras el chunk c00 por timeouts del health-check de
+  OpenSearch, ajenos al cambio. Evidencia: pipeline 12804 (push de la rama, `9f584d5d`) —
+  `test:backend` (job 62090) «4283 passed, 2 skipped, 26 deselected in 1090.55s»,
+  `test:backend:memory` (62091, 1593 s), `test:frontend` (62092, 576 s), `test:e2e` (62093),
+  `lint:backend`, `lint:frontend` y `lint:spec-citations` en verde—; y pipeline 12806 (merge a
+  `dev`, `e70f26f3`) — los mismos jobs de test en verde otra vez (62105-62108), luego build y
+  `deploy:dev` (62117) en verde. Ver `apply-progress.md` §Fase 4.

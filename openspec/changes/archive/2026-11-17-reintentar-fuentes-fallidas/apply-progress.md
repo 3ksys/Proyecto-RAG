@@ -251,3 +251,20 @@ RLS, no para el GUC. Para el GUC el guardián son los tests positivos.
   el texto sería impreciso pero la acción (no encolar) es correcta.
 - Los predicados del flip están repetidos en la CTE y en el `UPDATE`; mutar uno solo de los dos
   sitios es un mutante equivalente sin concurrencia (la CTE ya filtra), por eso M2-M4 quitan ambos.
+
+## Fase 4 — suite completa (tarea 4.5): COMPLETA, en CI
+
+Agregado al archivar (2026-11-17), con autorización del orquestador, que verificó los pipelines en
+GitLab. La suite completa **no** corrió en local: la corrida se cortó después del chunk c00, que
+falló por timeouts del health-check de OpenSearch (infraestructura de testcontainers, ajena al
+cambio). Corrió en CI, con los comandos verbatim de `.gitlab/ci/test.yml`:
+
+| Pipeline | Commit | Job | Resultado |
+|---|---|---|---|
+| 12804 (push de `feat/reintentar-fuentes-fallidas`) | `9f584d5d` | `test:backend` (62090) | success — 4283 passed, 2 skipped, 26 deselected in 1090.55s |
+| 12804 | `9f584d5d` | `test:backend:memory` (62091) | success — 1593 s, incluye `test_xlsx_memory_ceiling` |
+| 12804 | `9f584d5d` | `test:frontend` (62092) | success — 576 s |
+| 12804 | `9f584d5d` | `test:e2e` (62093) | success |
+| 12804 | `9f584d5d` | `lint:backend`, `lint:frontend`, `lint:spec-citations` | success |
+| 12806 (merge a `dev`) | `e70f26f3` | mismos jobs de test (62105-62108) | success |
+| 12806 | `e70f26f3` | build y `deploy:dev` (62117) | success |
