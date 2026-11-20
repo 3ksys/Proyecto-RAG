@@ -122,7 +122,7 @@ vez recibe automáticamente:
   `infra/secrets/README.md` §7).
 
 La compuerta de seguridad es el claim `hd`: `GOOGLE_WORKSPACE_HD` es una lista separada por
-comas de dominios de Workspace aceptados (hoy `"tekiio.com.ar,tekiio.com"`), y
+comas de dominios de Workspace aceptados (hoy `"tekiio.com.ar,tekiio.com,tekiio.com.uy"`), y
 `Settings.google_workspace_hds` exige membership exacto (nunca por sufijo) contra cada
 entrada. El api loguea el set efectivo al arrancar (`"effective Google Workspace domain set
 for the hd check: %r"`). Vaciar `SELF_SERVICE_ORG_ID` es el rollback de esta pieza — sin

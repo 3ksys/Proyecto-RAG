@@ -163,7 +163,12 @@ auth:
   # primera por el login, la segunda por el `git mv` al archivo.)
   # Formato completo, los dos modos de falla silenciosos, y el log de arranque que los
   # detecta: `charts/mobeats-kb/templates/configmaps.yaml` (GOOGLE_WORKSPACE_HD).
-  googleWorkspaceHd: "tekiio.com.ar,tekiio.com"
+  # tekiio.com.uy (2026-11-20): alias de país del mismo Workspace de Tekiio; una invitación a
+  # un email .com.uy era rechazada con 422. Regla: tekiio.com es la base y cada país se agrega
+  # CON NOMBRE PROPIO — nunca por comodín ni sufijo (prohibido por spec oidc-jwks-validation:
+  # tekiio.com.pe podría ser de un tercero con su propio Workspace). PENDIENTE de verificar con
+  # un login real que el `hd` de esa cuenta sea efectivamente "tekiio.com.uy".
+  googleWorkspaceHd: "tekiio.com.ar,tekiio.com,tekiio.com.uy"
   # Endpoint de intercambio de código. Configuración y NO un valor hardcodeado (design D10):
   # hardcodear Google dejaría el dev local con Keycloak sin camino por este flujo y forzaría
   # un SEGUNDO validador de tokens vivo en local, que es lo que D6 prohíbe.

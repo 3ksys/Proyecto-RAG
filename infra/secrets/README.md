@@ -568,7 +568,7 @@ Hasta este cambio, entrar requería que un admin creara la fila y el grant de ca
 grant `scope_type='org'` `role='viewer'` `granted_via='self_service'`.
 
 `googleWorkspaceHd` es una **lista separada por comas** desde
-`multi-domain-workspace-access`, y hoy en dev vale **`"tekiio.com.ar,tekiio.com"`**
+`multi-domain-workspace-access`, y hoy en dev vale **`"tekiio.com.ar,tekiio.com,tekiio.com.uy"`**
 (`charts/mobeats-kb/values-dev.yaml`), con self-service **encendido**
 (`selfServiceOrgId` seteado en el mismo archivo). O sea que la población elegible son **dos
 dominios de Workspace, no uno**. Esta sección es la que declara el radio de impacto del
