@@ -5,7 +5,7 @@
 # Docker o la maquina). Al prender Docker, los pods vuelven solos, PERO:
 #   - mueren los port-forwards del browser  -> hay que re-levantarlos.
 #   - si se hizo demo:down, los app-pods quedaron en replicas=0 -> hay que escalarlos a 1.
-#   - re-aseguramos la password de mobeats_app (idempotente, por las dudas).
+#   - re-aseguramos la password de mobeats_app = la del Secret del chart (mobeats_app_local).
 #
 # Este script NO re-ingesta: los documentos ya estan en los PVCs. Solo re-conecta el acceso.
 #
@@ -18,7 +18,7 @@ Write-Host "[1/4] Esperando a que Postgres este Ready (los data-services vuelven
 kubectl wait --for=condition=ready pod mobeats-kb-postgres-1 -n $ns --timeout=300s
 
 Write-Host "[2/4] Re-sync password de mobeats_app (idempotente)..." -ForegroundColor Cyan
-kubectl exec -n $ns mobeats-kb-postgres-1 -c postgres -- psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'n_dev';"
+kubectl exec -n $ns mobeats-kb-postgres-1 -c postgres -- psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'mobeats_app_local';"
 
 Write-Host "[3/4] Escalando app-pods a 1 y esperando Ready..." -ForegroundColor Cyan
 kubectl scale deployment mobeats-kb-api mobeats-kb-worker mobeats-kb-frontend --replicas=1 -n $ns | Out-Null

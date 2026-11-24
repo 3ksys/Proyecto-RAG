@@ -265,15 +265,16 @@ y reintentá con el `--set`.
 como "CORS blocked" — un 500 no lleva los headers CORS, por eso despista).
 
 **Causa:** la migración (`task backend:migrate`, corrida desde el host con `apps/backend/.env`) crea el rol
-`mobeats_app` con la password de ESE `.env`, que difiere de `n_dev` (la que el `api` usa desde el
-`app-secret` del cluster, `APP_DATABASE_URL`).
+`mobeats_app` con `mobeats_app_local` (literal de la migración B2), que es también la que el `api` usa desde el
+`app-secret` del cluster (`APP_DATABASE_URL`). El 500 aparece cuando una base vieja quedó con otra
+password (versiones anteriores de los scripts de demo forzaban `n_dev`).
 
 **Fix:** sincronizar la password del rol con la del `app-secret`:
 ```bash
 kubectl exec -n mobeats-kb-local mobeats-kb-postgres-1 -c postgres -- \
-  psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'n_dev';"
+  psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'mobeats_app_local';"
 ```
-> `task demo:bootstrap` ya lo hace automáticamente (paso 4b), así que en el flujo repetible no aparece.
+> `task demo:bootstrap` ya lo hace automáticamente (paso 5), así que en el flujo repetible no aparece.
 
 ---
 
