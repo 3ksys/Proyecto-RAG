@@ -97,7 +97,17 @@ tasks:
     cmds:
       - uv run --env-file .env python scripts/seed_tenant.py {{.CLI_ARGS}}
 
+  seed:matrix:
+    desc: "Sembrar Áreas, Niveles, carpetas (colecciones clasificadas) y la matriz de accesos — idempotente. Necesita .env + task pf:postgres y haber corrido seed:tenant"
+    cmds:
+      - uv run --env-file .env python scripts/seed_access_matrix.py {{.CLI_ARGS}}
+
+  admin:bootstrap:
+    desc: "Dar de alta analyst-local@mobeats.test como Admin (idempotente). Necesita .env + task pf:postgres. Otro email: task backend:admin:bootstrap -- --email otra@persona"
+    cmds:
+      - uv run --env-file .env python scripts/bootstrap_admin.py {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}--email analyst-local@mobeats.test{{end}}
+
   seed:source:
-    desc: "Ingestar archivos al RAG (alta + upload a MinIO). WORKER APAGADO. Necesita .env + pf:keycloak/minio + la API corriendo. Ej: task backend:seed:source -- ./guia.txt"
+    desc: "Ingestar archivos vía la API de upload (POST /collections/{id}/sources/upload). Necesita la API en :8000 y Keycloak en :8080. Rutas relativas a apps/backend. Ej: task backend:seed:source -- demo-docs/guia-de-bienvenida.md"
     cmds:
       - uv run --env-file .env python scripts/seed_source.py {{.CLI_ARGS}}
