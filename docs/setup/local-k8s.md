@@ -67,7 +67,7 @@ The Mobeats platform uses two namespaces in local development:
 | Namespace | Contents |
 |-----------|----------|
 | `mobeats-kb-local` | App workloads + in-cluster data services (CloudNativePG, OpenSearch, Redis, MinIO) |
-| `mobeats-kb-infra` | Platform operators (CloudNativePG operator, ingress-nginx) |
+| `mobeats-kb-infra` | Optional platform add-ons (ingress-nginx). **Not** the CNPG operator: the umbrella chart installs CloudNativePG as a subchart in the release namespace `mobeats-kb-local` |
 
 ### Option A — Apply the manifest (recommended, idempotent)
 
@@ -181,7 +181,7 @@ After running `task up` (or `task up:minimal`), use these commands to reach each
 | Valkey (Redis protocol) | `kubectl port-forward svc/mobeats-kb-valkey 6379:6379 -n mobeats-kb-local` | `redis-cli -p 6379 -a <pass> PING` |
 | OpenSearch | `kubectl port-forward svc/opensearch-cluster-master 9200:9200 -n mobeats-kb-local` | `curl http://localhost:9200/_cluster/health` |
 | MinIO S3 API | `kubectl port-forward svc/mobeats-kb-minio 9000:9000 -n mobeats-kb-local` | S3-compatible endpoint `http://localhost:9000` |
-| MinIO Console (UI) | `kubectl port-forward svc/mobeats-kb-minio 9001:9001 -n mobeats-kb-local` | Browser: `http://localhost:9001` |
+| MinIO Console (UI) | `kubectl port-forward svc/mobeats-kb-minio-console 9001:9001 -n mobeats-kb-local` (separate Service; `svc/mobeats-kb-minio` exposes 9000 only) | Browser: `http://localhost:9001` |
 | Keycloak (OIDC, local IdP) | `kubectl port-forward svc/mobeats-kb-keycloak 8080:8080 -n mobeats-kb-local` | `http://localhost:8080` (admin console + realm `mobeats`) |
 | Ollama (embeddings) | `kubectl port-forward svc/mobeats-kb-ollama 11434:11434 -n mobeats-kb-local` | `http://localhost:11434` |
 
@@ -193,7 +193,7 @@ The `Taskfile.yml` provides convenience tasks for the most-used port-forwards:
 task pf:postgres      # forwards Postgres rw → localhost:5432
 task pf:valkey        # forwards Valkey → localhost:6379
 task pf:opensearch    # forwards OpenSearch → localhost:9200
-task pf:minio         # forwards MinIO API + Console → localhost:9000 + :9001
+task pf:minio         # forwards MinIO S3 API → localhost:9000 (API only; console: see table above)
 task pf:keycloak      # forwards Keycloak → localhost:8080
 task pf:ollama        # forwards Ollama → localhost:11434
 ```
@@ -249,7 +249,7 @@ kubectl get secret mobeats-kb-opensearch-secret -n mobeats-kb-local \
 
 3. **View PersistentVolumeClaims:** Navigate to **Storage → Persistent Volume Claims** in the `mobeats-kb-local` namespace to see the `hostpath` PVCs created by each service. Remember: these PVCs are stored in the Docker Desktop VM — they do NOT survive **Reset Kubernetes Cluster**.
 
-4. **CloudNativePG Cluster CRD:** The Postgres instance managed by CNPG is a custom resource. In Lens, navigate to **Custom Resources → clusters.postgresql.cnpg.io** to see the `mobeats-kb-postgres` Cluster resource and its status (should show `Cluster in healthy state`). The CNPG operator itself lives in the `mobeats-kb-infra` namespace.
+4. **CloudNativePG Cluster CRD:** The Postgres instance managed by CNPG is a custom resource. In Lens, navigate to **Custom Resources → clusters.postgresql.cnpg.io** to see the `mobeats-kb-postgres` Cluster resource and its status (should show `Cluster in healthy state`). The CNPG operator itself runs in the release namespace `mobeats-kb-local` (subchart of the umbrella chart).
 
 5. **Real-time logs:** Click any pod → **Logs** tab for live log streaming. Particularly useful for monitoring the OpenSearch JVM startup (takes ~30-60 seconds) or debugging the CloudNativePG operator events.
 
@@ -306,8 +306,9 @@ task up
 # Deploy the app (RAM-restricted, Windows daily dev)
 task up:minimal
 
-# View logs
-task logs -- api
+# View logs (task logs takes no arguments: it tails every mobeats-kb pod)
+task logs
+kubectl logs deployment/mobeats-kb-api -n mobeats-kb-local --tail=100
 
 # Teardown
 task down

@@ -14,7 +14,7 @@ información ingestada no se pierde** entre apagados.
 
 | Momento | Comando |
 |---|---|
-| **Primera vez** (Docker limpio/reseteado) | `task demo:bootstrap` → luego `task demo:ingest -- ./apps/backend/sample-docs/*` |
+| **Primera vez** (Docker limpio/reseteado) | `task demo:bootstrap` → luego `task demo:ingest` (sube `apps/backend/demo-docs`) |
 | **Prendés la PC / arrancás Docker** | `task demo:resume` |
 | **Cargar más documentos** | `task demo:ingest -- ./ruta/al/doc.pdf` |
 | **Terminás de trabajar (liberar RAM)** | `task demo:down` |
@@ -27,9 +27,13 @@ Acceso: **http://localhost:3000** — login `analyst-local` / `analyst-local-dev
 ## 2. Levantar
 
 ### `task demo:bootstrap` — instalación FRESCA (una sola vez)
-Docker limpio o tras un "Reset Kubernetes Cluster". Hace todo de un saque: build del frontend
-(localhost) → deploy two-phase (webhook race de CNPG) → migraciones + seed → sync password de
-`mobeats_app` → escala app-pods → port-forwards. **Deja la web andando, pero SIN documentos.**
+Docker limpio, tras un "Reset Kubernetes Cluster" o sobre una instalación existente (es
+re-ejecutable). Hace todo de un saque: build de `api:local` y `frontend:local` → repos de Helm →
+deploy two-phase (webhook race de CNPG; la fase 1 se saltea si Postgres ya existe) → migraciones →
+siembra del tenant, de la matriz de accesos (Áreas, Niveles y carpetas clasificadas) y del Admin
+`analyst-local@mobeats.test` → password de `mobeats_app` alineada con el chart → app-pods →
+port-forwards. **Deja la web andando, pero SIN documentos.** Necesita `apps/backend/.env` (si falta,
+lo copia de `.env.example`).
 
 ### `task demo:resume` — re-levantar tras prender Docker
 Al prender Docker Desktop, los pods vuelven solos y los datos persisten, **pero mueren los
@@ -45,26 +49,25 @@ el código del frontend. Repetible sin romper la DB.
 ## 3. Ingestar documentos — `task demo:ingest`
 
 ```bash
-task demo:ingest -- ./apps/backend/sample-docs/*.docx ./apps/backend/sample-docs/*.pdf
+task demo:ingest                                   # sube apps/backend/demo-docs/* (documentos ficticios)
+task demo:ingest -- ./ruta/manual.pdf ./ruta/*.docx
+task demo:ingest -- -CollectionId <uuid> ./doc.md  # colección explícita
 ```
 
-Tipos soportados: `.txt .md .pdf .docx`. El script ejecuta el flujo de 2 fases que el RAG exige:
+Formatos: los que devuelve `GET /collections/{id}/sources/formats` (hoy `.pdf .docx .txt .md .json
+.csv .xlsx .xls .xlt .pptx`, tope global 25 MiB). El script (`seed_source.py`) usa la misma API que la
+subida de la UI, `POST /collections/{id}/sources/upload`: la API guarda el archivo en MinIO, crea la
+fuente y encola el job, así que **el worker queda prendido** y no hace falta port-forward a MinIO.
+Sin `-CollectionId` usa la primera colección visible ordenada por nombre y la imprime. Re-subir un
+documento con el mismo nombre no falla: se informa y se omite.
 
-1. **worker OFF** (`replicas=0`) — *chicken-and-egg*: el `source_id` se conoce recién tras el `POST
-   /sources`, pero el job se encola al instante; si el worker corre, agarra el job antes de que el
-   archivo esté en MinIO → `StorageError` → fuente `failed`.
-2. **alta + upload** (`seed_source.py`) — crea la fuente (`status=queued`, encola en Valkey) y sube
-   el raw a MinIO. Las credenciales de MinIO se leen del secret del cluster (no del `.env`).
-3. **worker ON** (`replicas=1`) — procesa la cola: parse → chunk → embed (bge-m3) → index
-   (OpenSearch + pgvector). **Crea el índice `mobeats-kb-chunks`** si no existe.
-4. **sync password** de `mobeats_app` (idempotente).
+> **Tiempos (embedding en CPU, un documento a la vez):** segundos los `.txt`/`.md`; varios minutos
+> un `.pdf`/`.docx` grande. Progreso:
+> `kubectl logs deployment/mobeats-kb-worker -n mobeats-kb-local -f`.
 
-> **Tiempos (embedding en CPU, secuencial `max_jobs=1`):** ~5-9 min por `.docx`/`.pdf` grande;
-> <15s los `.txt`/`.md`. Seguí el progreso:
-> `kubectl logs deployment/mobeats-kb-worker -n mobeats-kb-local -f` (un `← ... ingest_source` por doc).
-
-> **Importante:** un proyecto **sin documentos** hace que `/query` devuelva 500 (el índice de
-> OpenSearch no existe hasta el primer doc). Siempre ingestá al menos uno antes de demostrar.
+> **Para responder preguntas** el api necesita el LLM: en el cluster local es Vertex Gemini y requiere
+> el Secret `mobeats-kb-gcp-secret` (ver el `README.md` raíz). Sin él la ingesta y la búsqueda
+> funcionan, pero la generación de la respuesta falla.
 
 ---
 
@@ -86,7 +89,7 @@ Los documentos ingestados viven en **3 PVCs** (todos `hostpath`, todos anotados 
 
 | PVC | Qué guarda |
 |---|---|
-| `mobeats-kb-postgres-1` | chunks + embeddings (pgvector) + metadatos (sources, orgs, projects) |
+| `mobeats-kb-postgres-1` | chunks + embeddings (pgvector) + metadatos (sources, orgs, collections, users) |
 | `opensearch-cluster-master-...-0` | índice léxico `mobeats-kb-chunks` (BM25) |
 | `mobeats-kb-minio` | objetos raw (los archivos originales subidos) |
 | `mobeats-kb-ollama-models` | modelos descargados (bge-m3 ~1.2 GB) — evita re-descargar |
@@ -119,8 +122,9 @@ kubectl delete pvc --all -n mobeats-kb-local                       # borra TODOS
 
 ## 7. Troubleshooting rápido
 
-- **`/query` da 500 / "Error de conexión"** → ¿hay documentos ingestados? ¿`mobeats_app` con la
-  password correcta? Corré `task demo:resume` (re-sincroniza la password) o revisá
+- **`/query` da 500 / "Error de conexión"** → ¿`mobeats_app` con la password del chart
+  (`mobeats_app_local`)? ¿existe el Secret `mobeats-kb-gcp-secret`? Corré `task demo:resume`
+  (re-alinea la password) o revisá
   `kubectl logs deployment/mobeats-kb-api -n mobeats-kb-local`.
 - **Login entra pero queda cargando** → port-forwards caídos: `task pathb:pf`.
 - **Tras prender Docker, nada responde** → `task demo:resume`.
