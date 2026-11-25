@@ -233,6 +233,18 @@ verificó que siguiera abierto.
   (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
   toca ese archivo. **Chico**: darle margen al timeout o no depender del reloj. Gates de
   `ingesta-xls`, 2026-10-28.
+- [ ] **T-09** El login no funciona en el cluster local: Keycloak acepta al usuario pero
+  `POST /auth/session` responde `401 unauthorized_client`. El chart local no tiene un client de
+  intercambio coherente con `mobeats-frontend` (el code se emite para el front y `mobeats-backend` no
+  tiene redirectUris en el realm), ni cablea `OIDC_CLIENT_SECRET` ni las claves `SESSION_TOKEN_*`.
+  Bloquea la instalación local sin asistencia. **Grande** (auth). Prueba de instalación limpia de
+  `instalacion-local-reproducible`, 2026-11-25.
+- [ ] **T-10** Sin credenciales de Vertex no hay generación de respuestas en local: el chart permite
+  `appConfig.llmProvider: ollama`, pero no expone `OLLAMA_CHAT_MODEL`, solo descarga `bge-m3` y con el
+  límite de 2 CPU de Ollama una respuesta supera el tope de 120 s. Incluye la fricción del mismo flujo:
+  `demo-bootstrap.ps1` imprime "DEMO LISTA" sin esperar a Keycloak ni a Ollama, y re-correr
+  `demo:ingest` omite las fuentes `failed` diciendo "quedaron en cola". **Chico**. Prueba de
+  instalación limpia de `instalacion-local-reproducible`, 2026-11-25.
 
 ## Proceso
 
