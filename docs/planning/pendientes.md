@@ -45,6 +45,21 @@ verificó que siguiera abierto.
   viejo y queda vacía. Es el mismo defecto que `reintentar-fuentes-fallidas` corrigió para
   **Estado** con `withActiveStatusOption` en `SourcesTableSection.tsx`; preexistente. **Chico**.
   Encontrado en el apply de `reintentar-fuentes-fallidas`, 2026-11-17.
+- [ ] **P-13** Vigencia de las fuentes: las citas no muestran la fecha del documento y no existe
+  vigencia ni deprecación de documentos viejos, así que una respuesta puede apoyarse en una política
+  reemplazada sin que nada lo indique. Crítico para RRHH y compliance. Mostrar la fecha puede ser
+  **Chico** si `sources` ya la guarda **(sin verificar)**; la vigencia o deprecación lleva migración
+  (**Grande**, agrupar con P-01 + P-02). Relevamiento contra lineamientos de RAG corporativo,
+  2026-11-26.
+- [ ] **P-14** Las citas no enlazan al documento original: el chip `[n]` abre el fragmento, pero
+  `source_url` es un nombre de archivo y no una URL (`MessageBubble.tsx:8-13`), así que no se puede
+  verificar la respuesta en Drive. **Chico/Medio** según si `sources` guarda el id de Drive **(sin
+  verificar)**. Relevamiento contra lineamientos de RAG corporativo, 2026-11-26.
+- [ ] **P-15** Integración donde la gente trabaja: bot de Slack o Teams. Aparece en los relevamientos de
+  `docs/planning/use-cases/` pero nunca entró como requerimiento. Necesita identidad del usuario fuera
+  de la app y autenticación máquina a máquina (comparte bloqueo con SP-4 de
+  `integracion-sales-pipeline-rag.md`). **Grande** (auth). Relevamiento contra lineamientos de RAG
+  corporativo, 2026-11-26.
 
 ## Calidad de respuestas
 
@@ -60,6 +75,22 @@ verificó que siguiera abierto.
   Archives de `ingest-csv-source-type` y `tabular-aggregation-guard`, 2026-08-18.
 - [ ] **Q-05** Validar la calidad de Haiku en español (modelo rápido del generador en dev). Se hace
   con Q-01. CHANGELOG, 2026-07.
+- [ ] **Q-06** Detección de preguntas sin respuesta: reportar las consultas que terminaron en "no hay
+  información" para saber qué documentación falta. Hoy la señal existe por turno pero solo se mide
+  offline (`declined()` de `evaluate_answers`). Un reporte agregado lee conversaciones ajenas y choca
+  con la RLS por dueño, igual que P-02. **Grande**, agrupar con P-02. Relevamiento contra lineamientos
+  de RAG corporativo, 2026-11-26.
+- [ ] **Q-07** Correcciones de usuarios expertos: que alguien con autoridad sobre un Área pueda
+  corregir una respuesta y que esa corrección alimente el retrieval o el dataset golden. Hoy el
+  feedback es solo 👍/👎 con comentario. **Grande** (permisos sobre respuestas ajenas). Relevamiento
+  contra lineamientos de RAG corporativo, 2026-11-26.
+- [ ] **Q-08** Evaluación en CI: correr `evaluate_answers` cuando cambian prompts, nodos de
+  `rag/nodes/`, chunking o config de modelos, más una corrida periódica contra dev, con banda de
+  tolerancia (el LLM no es determinista). Bloqueos: el dataset es PII y no puede vivir en el repo, la
+  corrida necesita corpus indexado y Bedrock (hoy corre por `kubectl exec` en el pod de dev, y el
+  runner no está en la VPC, ver S-05), y cada turno cuesta una consulta más hasta tres llamadas al
+  juez. Depende de Q-01 para tener línea base. **Medio**. Relevamiento contra lineamientos de RAG
+  corporativo, 2026-11-26.
 
 ## Rendimiento
 
@@ -71,6 +102,11 @@ verificó que siguiera abierto.
 - [ ] **R-03** Prueba manual 8.2 del streaming (render incremental a través del ALB, voto que
   sobrevive la recarga, turno fallido) sin tildar en el `tasks.md` archivado **(sin verificar si se
   hizo)**. Archive de `streaming-e-hilo-de-conversacion`.
+- [ ] **R-04** Caché semántico de preguntas frecuentes. Hoy solo existe el prompt caching del proveedor
+  sobre el system prompt (`claude_adapter.py:71`, `bedrock_adapter.py:94`). La clave del caché MUST
+  incluir el conjunto de colecciones visibles del usuario: si no, una respuesta armada con fuentes
+  Restringidas o Confidenciales se sirve a quien no puede verlas. **Medio**. Relevamiento contra
+  lineamientos de RAG corporativo, 2026-11-26.
 
 ## Ingesta
 
@@ -139,6 +175,13 @@ verificó que siguiera abierto.
   después de una ingesta grande—: la fila debe pasar a «En cola» tras el refetch y terminar
   procesada. El botón «Actualizar fuentes» sí se vio renderizado en dev. **Chico** (solo
   validación). `reintentar-fuentes-fallidas`, 2026-11-17.
+- [ ] **I-13** Chunking por secciones o encabezados: hoy es de tamaño fijo (512 tokens, 10% de solape,
+  alineado a oraciones, `application/services/chunking.py`). Cambiarlo obliga a reingestar el corpus
+  y se decide midiendo con Q-01 antes y después. **Medio**. Relevamiento contra lineamientos de RAG
+  corporativo, 2026-11-26.
+- [ ] **I-14** Las tablas de los PDF no se extraen con estructura: `pypdf` devuelve el texto lineal y
+  las celdas quedan mezcladas. Mismo problema que I-08 para DOCX. **Medio**. Relevamiento contra
+  lineamientos de RAG corporativo, 2026-11-26.
 
 ## Seguridad y permisos
 
@@ -209,6 +252,11 @@ verificó que siguiera abierto.
   LABELRANGES ~290 MiB y las listas de BOUNDSHEET ~100-180 MiB. Todas quedan bajo los 768 MiB
   que permite el spec y los 1536 MiB del pod, así que no bloquea. **Chico**, no bloqueante.
   RISK-003 del review de `ingesta-xls`, 2026-10-28.
+- [ ] **S-11** Auditoría de consultas para compliance: hoy la pregunta y sus fuentes solo quedan en
+  `conversation_messages`, que es historial del usuario, borrable por él (hard delete) y visible solo
+  para su dueño por RLS. No hay un registro inmutable de quién preguntó qué ni qué fuentes recibió.
+  Hay que decidir retención y tratamiento de PII. **Grande** (migración). Relevamiento contra
+  lineamientos de RAG corporativo, 2026-11-26.
 
 ## Deuda técnica y tooling
 
@@ -265,6 +313,26 @@ verificó que siguiera abierto.
 - [ ] **X-03** Registrar los nuevos requerimientos de UAT. Engram #3293, 2026-10-22.
 - Estructural, sin arreglo de nuestro lado: no hay receipts nativos de review (los lineages nunca
   pasan de la génesis). No se fabrican.
+
+## Futuro (no planificado)
+
+Capacidades de un RAG corporativo que hoy no corresponden. Se anotan con la condición que las
+volvería necesarias. Relevamiento contra lineamientos de RAG corporativo, 2026-11-26.
+
+- [ ] **F-01** Grafo de conocimiento (entidades y relaciones: cliente, proyecto, módulo, consultor)
+  para preguntas que no están escritas en ningún párrafo ("¿qué clientes tienen el módulo X?",
+  "¿quién implementó Y?"). Requisito previo: que las fuentes tengan autor, que hoy no existe
+  (BB32 de `use-cases/06-desarrollo-it.md`). Se reconsidera con un corpus mayor o con una fuente
+  estructurada conectada (CRM, OpenProject).
+- [ ] **F-02** Text-to-SQL sobre datos estructurados. Hoy la guarda de agregación **rechaza** esas
+  preguntas a propósito. Exige SQL de solo lectura que respete la RLS y la matriz Área × Nivel. Se
+  reconsidera si aparece un caso concreto con un data warehouse o métricas de OpenProject/CRM.
+- [ ] **F-03** Indexado de código por AST (tree-sitter). Los usuarios actuales no preguntan sobre
+  código; aplicaría solo si se indexaran scripts de SuiteScript, caso no relevado.
+- [ ] **F-04** Herencia de ACLs de Drive. Hoy el permiso sale de la carpeta P/R/C de cada Área y de
+  la matriz Área × Nivel, no de lo compartido en Drive. Se vuelve **necesaria** apenas se indexe una
+  fuente con permisos por persona (Drive personal, canales privados de Slack, proyectos de OpenProject
+  con miembros): sin ella, el RAG mostraría lo que en el origen no se puede ver. **Grande** (permisos).
 
 ## Cerrados
 
