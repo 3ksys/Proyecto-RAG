@@ -274,7 +274,13 @@ async def test_query_analyzer_shows_the_cited_sources_of_prior_turns():
         user_text.index("<conversation_history>") : user_text.index("</conversation_history>")
     ]
     assert "manual-altas.pdf" in block
-    assert "cited_sources" in kwargs["system"]
+    # The instruction that IS the fix, pinned verbatim: the bare word
+    # ``cited_sources`` also appears in the descriptive sentence, so asserting on
+    # it alone stays green with the instruction deleted.
+    assert (
+        "'standalone_question' MUST name the relevant document(s) from that turn's "
+        "'cited_sources'" in kwargs["system"]
+    ), "The rewrite instruction to name the cited document(s) was removed (#55742)."
     assert "manual-altas.pdf" not in kwargs["system"]
 
 

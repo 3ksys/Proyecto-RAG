@@ -296,5 +296,5 @@ no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 
 - **GIVEN** historial cuyo primer turno tiene `cited_sources = ("manual-altas.pdf",)`
 - **WHEN** el analyzer llama a `generate_tool`
-- **THEN** `manual-altas.pdf` aparece dentro del bloque `<conversation_history>` del mensaje de usuario y no en `system`, y `system` menciona `cited_sources`
-- _Verificacion pytest (unit, mutación: vaciar `cited_sources` en `history_block`):_ `test_query_analyzer_shows_the_cited_sources_of_prior_turns`
+- **THEN** `manual-altas.pdf` aparece dentro del bloque `<conversation_history>` del mensaje de usuario y no en `system`, y `system` contiene textual la instrucción de que `standalone_question` MUST nombrar los documentos de `cited_sources` del turno referido (mencionar la palabra `cited_sources` no alcanza: también figura en la frase descriptiva)
+- _Verificacion pytest (unit, mutaciones: vaciar `cited_sources` en `history_block`; borrar la frase MUST del prompt):_ `test_query_analyzer_shows_the_cited_sources_of_prior_turns`
