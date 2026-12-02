@@ -167,6 +167,23 @@ El sidebar adopta una segunda variante bajo `/chat` que renderiza la lista de co
 
 ### Added
 
+**Usuarios — editar el nombre de un usuario** (`edit-user-display-name`, OpenProject #55744)
+
+- **Sección «Nombre» en el modal de Usuarios**, con su propio botón «Guardar nombre», separado de
+  «Guardar cambios» del Área y el Nivel. Disponible para todo estado, para un administrador y para
+  uno mismo. Al guardar, el modal sigue abierto y muestra «Nombre actualizado.»; si el renombrado es
+  quien está usando la aplicación, el topbar y el saludo toman el nombre nuevo de la respuesta, sin
+  volver a iniciar sesión ni otra petición.
+- **`PUT /users/{user_id}/display-name`** con `{"display_name": …}`: misma clave que crear,
+  desactivar y borrar (`crear_editar_desactivar_usuarios`, sin clave nueva). Recorta antes de medir,
+  exige 1..200 caracteres y escribe **solo** `display_name`; el mismo valor es un no-op. 404 sin
+  `code` para un id inexistente o de otra organización. Un renombre efectivo deja una línea
+  `user_lifecycle_changed` con `action=renamed`, solo con ids (nunca nombres).
+- **`POST /users`**: el nombre derivado (nombre + apellido) pasa a tener el mismo tope de 200
+  caracteres (422 sin `code`).
+- El login ya no puede pisar un nombre editado: queda fijado por tests (el único escritor en el
+  camino de identidad sigue siendo el alta self-service).
+
 **Fuentes — reintentar una fuente fallida desde la tabla** (`reintentar-fuentes-fallidas`)
 
 - **Botón «Reintentar» por fila** en «Gestión de fuentes», para el sujeto Admin, en las fuentes

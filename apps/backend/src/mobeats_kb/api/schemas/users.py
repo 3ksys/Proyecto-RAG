@@ -58,9 +58,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from mobeats_kb.api.schemas.problem import ProblemDetail
+
+#: The ONE length limit of ``users.display_name`` (edit-user-display-name).
+#:
+#: Shared by the two writers that take a name from a client: the derived name of
+#: ``POST /users`` and the body of ``PUT /users/{user_id}/display-name``. One
+#: constant, so the two limits cannot drift apart. The column has no length
+#: CHECK; existing rows are not touched by it. The frontend mirrors it in
+#: ``types/api.ts`` (``DISPLAY_NAME_MAX_LENGTH``).
+DISPLAY_NAME_MAX_LENGTH = 200
 
 
 class UserSubjectOut(BaseModel):
@@ -242,6 +251,31 @@ class CreateUserRequest(SubjectAssignmentMixin):
             raise ValueError("must not be blank")
         return v
 
+    def derived_display_name(self) -> str:
+        """The ``display_name`` the row gets: first name, one space, last name, both stripped.
+
+        The handler writes THIS value and ``_derived_display_name_fits`` measures
+        THIS value, so what is checked and what is stored cannot diverge.
+        """
+        return f"{self.first_name.strip()} {self.last_name.strip()}"
+
+    @model_validator(mode="after")
+    def _derived_display_name_fits(self) -> CreateUserRequest:
+        """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin.
+
+        The DERIVED value is what is capped, not each field: a 150-character
+        first name with a short last name is fine, two 150-character halves are
+        not. A shape rejection like the admin-with-Area one: 422, no ``code``,
+        before any database work. The message names both fields because neither
+        alone is "the" culprit.
+        """
+        if len(self.derived_display_name()) > DISPLAY_NAME_MAX_LENGTH:
+            raise ValueError(
+                "first_name and last_name together (stripped, joined by one space) "
+                f"must be at most {DISPLAY_NAME_MAX_LENGTH} characters"
+            )
+        return self
+
     @model_validator(mode="after")
     def _subject_shape(self) -> CreateUserRequest:
         """La disyuncion Admin / Miembro, en un solo lugar.
@@ -357,6 +391,32 @@ class DeactivationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     deactivated: StrictBool
+
+
+class RenameUserRequest(BaseModel):
+    """Body for ``PUT /users/{user_id}/display-name`` (edit-user-display-name).
+
+    spec api-endpoints §put-users-display-name-edita-el-nombre-de-un-usuario.
+
+    - ``extra="forbid"``: an ``email`` (or anything else) sent along is a 422,
+      never a field silently dropped while the client believes it changed it.
+    - The value is STRIPPED BEFORE its length is measured (``mode="before"``):
+      ``"  Ana  "`` is the 3-character ``"Ana"``, and 200 characters surrounded
+      by spaces fit. Inner spaces are kept.
+    - A non-string is rejected, not coerced: ``5`` MUST NOT become ``"5"``.
+    - After the strip: 1..``DISPLAY_NAME_MAX_LENGTH``, so a blank value is a 422.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str = Field(min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH)
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def _strip_before_measuring(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("display_name must be a string")
+        return value.strip()
 
 
 class UserManagementProblem(ProblemDetail):

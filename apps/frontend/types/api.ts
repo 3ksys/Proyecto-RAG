@@ -1125,6 +1125,23 @@ export interface DeactivationRequest {
 }
 
 /**
+ * Body for `PUT /users/{user_id}/display-name` (edit-user-display-name). Mirrors
+ * `RenameUserRequest`: obligatorio, string, `extra="forbid"`. El servidor recorta
+ * los extremos ANTES de medir y exige 1..`DISPLAY_NAME_MAX_LENGTH`. La respuesta
+ * 200 es una `UserManagementRow`.
+ */
+export interface RenameUserRequest {
+  display_name: string;
+}
+
+/**
+ * Tope de `users.display_name`: espejo de `DISPLAY_NAME_MAX_LENGTH` de
+ * `apps/backend/src/mobeats_kb/api/schemas/users.py`, el mismo para el nombre
+ * derivado de `POST /users` y para `PUT /users/{user_id}/display-name`.
+ */
+export const DISPLAY_NAME_MAX_LENGTH = 200;
+
+/**
  * Body for `PATCH /users/{user_id}`. Mirrors `AssignUserSubjectRequest` /
  * `SubjectAssignmentMixin` (`api/schemas/users.py`) — SIN `is_admin`, y no es
  * un olvido: el endpoint declara `extra="forbid"`, así que el CHECK

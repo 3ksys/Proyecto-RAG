@@ -3628,3 +3628,84 @@ async def test_login_after_deleting_a_pending_user_without_self_service_returns_
     with pytest.raises(IdentityResolutionError):
         await adapter.resolve(email=email, sub="sub-after-delete-401", iat=_FRESH_IAT)
     assert await _rows_with_email(owner_conn, email) == [], "no row MUST be created"
+
+
+# ---------------------------------------------------------------------------
+# edit-user-display-name: an edited name survives the login
+# (identity-provisioning §un-nombre-editado-sobrevive-al-login)
+# ---------------------------------------------------------------------------
+
+
+def _rename_via_api(client: Any, user_id: str, display_name: str) -> None:
+    resp = client.put(
+        f"/users/{user_id}/display-name",
+        json={"display_name": display_name},
+        headers=_LIFECYCLE_BEARER,
+    )
+    assert resp.status_code == 200, f"rename: {resp.status_code}: {resp.text}"
+
+
+async def _display_name_of(owner_conn: AsyncConnection, user_id: str) -> tuple[str, str]:
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT status, display_name FROM users WHERE id = :id"), {"id": user_id}
+        )
+    ).one()
+    await owner_conn.commit()
+    return str(row.status), str(row.display_name)
+
+
+async def test_first_login_of_a_renamed_pending_user_keeps_the_edited_name(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §Scenario: un pending renombrado conserva el nombre
+    al activarse.
+
+    The activation ``UPDATE`` runs with a ``name`` claim that differs from the
+    edited name: the row MUST end ``active`` with the EDITED name, and the
+    resolved identity carries it too.
+    """
+    email = "renamed-pending@example.com"
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email=email, status="pending", display_name="Ana Pérez"
+    )
+    with _lifecycle_client(app_engine_url, org) as client:
+        _rename_via_api(client, user_id, "Ana María Pérez")
+
+    identity = await adapter.resolve(
+        email=email, sub="sub-renamed-pending", iat=_FRESH_IAT, raw={"name": "Ana P."}
+    )
+
+    assert identity.user_id == user_id
+    assert identity.display_name == "Ana María Pérez"
+    assert await _display_name_of(owner_conn, user_id) == ("active", "Ana María Pérez")
+
+
+async def test_login_after_a_rename_keeps_the_edited_name(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §Scenario: un active renombrado conserva el nombre
+    en el login siguiente."""
+    email = "renamed-active@example.com"
+    sub = "sub-renamed-active"
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org,
+        email=email,
+        status="active",
+        idp_subject=sub,
+        display_name="Juan Viejo",
+    )
+    with _lifecycle_client(app_engine_url, org) as client:
+        _rename_via_api(client, user_id, "Juan Gómez")
+
+    identity = await adapter.resolve(email=email, sub=sub, iat=_FRESH_IAT, raw={"name": "J. G."})
+
+    assert identity.display_name == "Juan Gómez"
+    assert await _display_name_of(owner_conn, user_id) == ("active", "Juan Gómez")
