@@ -1493,3 +1493,143 @@ def test_delete_users_openapi_summary_does_not_promise_deactivation() -> None:
 
     assert "deactivat" not in summary.lower(), summary
     assert "pending" in summary and "user_not_pending" in summary, summary
+
+
+# ---------------------------------------------------------------------------
+# PUT /users/{user_id}/display-name — the body (edit-user-display-name)
+# POST /users — the derived display_name is capped at the same limit
+# ---------------------------------------------------------------------------
+
+
+def test_display_name_request_strips_before_validating_the_length() -> None:
+    """spec api-endpoints §put-users-display-name-edita-el-nombre-de-un-usuario,
+    Scenario: el valor se recorta antes de medir su longitud.
+
+    The 200 characters surrounded by spaces is the case that tells the two orders
+    apart: measured BEFORE the strip it is 204 characters and a 422; measured
+    after, it is exactly the limit. Inner spaces are kept.
+    """
+    from pydantic import ValidationError
+
+    from mobeats_kb.api.schemas.users import DISPLAY_NAME_MAX_LENGTH, RenameUserRequest
+
+    assert DISPLAY_NAME_MAX_LENGTH == 200
+
+    assert RenameUserRequest(display_name="  Ana  Pérez  ").display_name == "Ana  Pérez"
+
+    at_the_limit = RenameUserRequest(display_name="  " + "a" * 200 + "  ").display_name
+    assert at_the_limit == "a" * 200
+
+    with pytest.raises(ValidationError):
+        RenameUserRequest(display_name="a" * 201)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param({"display_name": "   "}, id="blank"),
+        pytest.param({"display_name": 5}, id="int-not-string"),
+        pytest.param({"display_name": None}, id="null"),
+        pytest.param({"display_name": "Ana", "email": "x@tekiio.com"}, id="extra-field"),
+    ],
+)
+def test_display_name_request_rejects_missing_blank_non_string_and_extra_fields(
+    body: dict[str, Any],
+) -> None:
+    """spec api-endpoints §put-users-display-name-edita-el-nombre-de-un-usuario,
+    Scenario: el cuerpo es estricto.
+
+    ``extra="forbid"``: an ``email`` sent along is a 422, never a field silently
+    dropped while the client believes it changed it. A non-string is rejected, not
+    coerced (``5`` MUST NOT become ``"5"``). The sessionmaker fails if opened, so
+    "no write" is checked, not assumed.
+
+    Control first: a VALID body on the same route reaches the database, so the 422
+    below cannot come from a route that does not exist.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+        client = TestClient(app, raise_server_exceptions=False)
+
+        control = client.put(
+            f"/users/{_USER_A_ID}/display-name", json={"display_name": "Ana"}, headers=_BEARER
+        )
+        assert control.status_code == 500, (
+            f"control: a valid body MUST reach the (failing) session, got "
+            f"{control.status_code}: {control.text}"
+        )
+        must_not_open.reset_mock()
+
+        resp = client.put(f"/users/{_USER_A_ID}/display-name", json=body, headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert "code" not in resp.json(), "a shape rejection carries no `code`"
+        must_not_open.assert_not_called()
+    finally:
+        _cleanup()
+
+
+def test_post_users_caps_the_derived_display_name_at_200_characters() -> None:
+    """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin,
+    Scenario: el nombre derivado del alta tiene tope de 200 caracteres.
+
+    The DERIVED value is what is measured — ``first.strip() + " " + last.strip()``
+    — not each field: 100 + 1 + 99 is exactly the limit, and the surrounding
+    spaces of each field do not count. One more character is a 422 that names
+    both fields, carries no ``code`` and never opens the database.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[], []])  # pre-check de email vacio + INSERT
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+        client = TestClient(app, raise_server_exceptions=False)
+
+        first, last = "a" * 100, "b" * 99
+        resp = client.post(
+            "/users",
+            json=_member_body(
+                first_name=f"  {first}  ",
+                last_name=f"  {last}  ",
+                is_admin=True,
+                area_id=None,
+                subarea_id=None,
+                level_id=None,
+            ),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+        assert resp.json()["display_name"] == f"{first} {last}"
+        assert len(resp.json()["display_name"]) == 200
+
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+        too_long = client.post(
+            "/users",
+            json=_member_body(
+                first_name=first + "a",
+                last_name=last,
+                email="other.person@example.com",
+                is_admin=True,
+                area_id=None,
+                subarea_id=None,
+                level_id=None,
+            ),
+            headers=_BEARER,
+        )
+        assert too_long.status_code == 422, (
+            f"Expected 422, got {too_long.status_code}: {too_long.text}"
+        )
+        assert _PROBLEM_CT in too_long.headers.get("content-type", "")
+        problem = too_long.json()
+        assert "code" not in problem, "a shape rejection carries no `code`"
+        assert "first_name" in problem["detail"] and "last_name" in problem["detail"], problem
+        must_not_open.assert_not_called()
+    finally:
+        _cleanup()

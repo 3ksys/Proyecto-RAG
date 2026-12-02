@@ -2,7 +2,8 @@
 
 Spec api-endpoints §las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids.
 Same mould as ``admin_role_audit.py``: one implementation is the only way that
-"the same line for the three actions" survives an edit, and ``application``
+"the same line for every action" (delete, deactivate, reactivate and, since
+edit-user-display-name, rename) survives an edit, and ``application``
 imports no FastAPI.
 
 Stdlib only.
@@ -13,8 +14,11 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-#: The three effective lifecycle actions.
-UserLifecycleAction = Literal["deleted", "deactivated", "reactivated"]
+#: The effective lifecycle actions. ``renamed`` (edit-user-display-name) changes
+#: no status, so its line carries ``before_status == after_status`` — the row's
+#: current status — and, like every other line, never a name: neither the old
+#: nor the new ``display_name`` reaches the log.
+UserLifecycleAction = Literal["deleted", "deactivated", "reactivated", "renamed"]
 
 #: The same logger as the admin-role line: ``mobeats_kb.audit`` can be filtered
 #: or routed apart without touching the rest of the ``mobeats_kb`` tree.
@@ -38,7 +42,10 @@ def log_user_lifecycle_change(
     calls this once the transaction has committed a change.
 
     Ids and statuses only, never an email or a name: the log must not become a
-    PII store. ``after_status`` is ``absent`` after a delete. Format
+    PII store — for a rename that means neither the old nor the new name.
+    ``after_status`` is ``absent`` after a delete; a rename repeats the current
+    status on both sides. A rename to the identical value is a no-op and is not
+    logged. Format
     ``key=value`` on one line, at ``INFO`` (the default root level of
     ``configure_logging``).
     """

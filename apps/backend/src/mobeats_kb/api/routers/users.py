@@ -94,6 +94,7 @@ from mobeats_kb.api.schemas.users import (
     InvitationState,
     ListUsersDirectoryResponse,
     ListUsersResponse,
+    RenameUserRequest,
     ResendInvitationResponse,
     SetAdminRoleRequest,
     UserDirectoryItem,
@@ -831,7 +832,8 @@ async def create_user(
             allowed_domains=sorted_domains(settings.google_workspace_hds),
         )
 
-    display_name = f"{body.first_name.strip()} {body.last_name.strip()}"
+    # The SAME value `CreateUserRequest` capped at `DISPLAY_NAME_MAX_LENGTH`.
+    display_name = body.derived_display_name()
     user_id = str(uuid.uuid4())
     subject = UserSubjectOut(is_admin=True)
     claimed_at = invitation_now() if mailer.enabled else None
@@ -1269,6 +1271,83 @@ async def set_user_deactivation(
             after_status=outcome.after_status,
         )
     return outcome.row
+
+
+# La escritura del renombre nombra EXACTAMENTE una columna (edit-user-display-name).
+#
+# NO nombra `status`, el sujeto, `tokens_valid_from`, `idp_subject` ni las
+# columnas de invitacion, y esa ausencia es la garantia: renombrar no cambia
+# acceso ni sesion. En particular el piso de revocacion NO se mueve -- un
+# renombre no es motivo para cortarle la sesion a nadie, ni siquiera a uno mismo.
+_RENAME_USER_SQL = text("UPDATE users SET display_name = :display_name WHERE id = :id")
+
+
+@router.put(
+    "/users/{user_id}/display-name",
+    response_model=UserManagementItem,
+    summary="Rename a user (display_name only)",
+    tags=["users"],
+    responses={
+        **_LIFECYCLE_RESPONSES,
+        422: {
+            "model": ProblemDetail,
+            "description": "An invalid body (missing, blank after stripping, longer than "
+            "200 characters, not a string, or an extra field) or a user_id that is not a UUID",
+        },
+    },
+)
+async def rename_user(
+    user_id: uuid.UUID,
+    body: RenameUserRequest,
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> UserManagementItem:
+    """spec api-endpoints §put-users-display-name-edita-el-nombre-de-un-usuario.
+
+    Una ruta PROPIA y no ``PATCH /users/{id}``: ese ``PATCH`` limpia el sujeto
+    ante un cuerpo vacio o parcial, rechaza objetivos Admin y lo gatea otra
+    clave. Este lo gatea la misma clave que crea, desactiva y borra.
+
+    Se permite sobre cualquier estado, sobre un Admin y sobre uno mismo:
+    renombrar no cambia acceso ni sesion, asi que no hay guarda de "uno mismo"
+    ni de "ultimo Admin".
+
+    Orden: GUC -> la fila con ``FOR UPDATE`` (ausente o invisible por RLS -> el
+    mismo 404 sin ``code`` que las demas rutas de usuarios) -> no-op si el valor
+    ya recortado es IDENTICO (comparacion exacta, con mayusculas: 200 sin
+    escritura y sin auditoria) -> ``UPDATE`` de una sola columna. La auditoria
+    sale despues del commit y solo si hubo escritura.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        target = (await conn.execute(_SELECT_USER_FOR_UPDATE_SQL, {"id": str(user_id)})).first()
+        if target is None:
+            raise HTTPException(404, detail="No such user.")
+        status = str(target.status)
+        row = UserManagementItem(
+            id=str(target.id),
+            email=str(target.email),
+            display_name=body.display_name,
+            status=status,
+            subject=_subject_of(target),
+            invitation=_invitation_state_of(target, status=status, now=invitation_now()),
+        )
+        changed = str(target.display_name) != body.display_name
+        if changed:
+            await conn.execute(_RENAME_USER_SQL, {"id": row.id, "display_name": body.display_name})
+    if changed:
+        # Ya fuera de `session.begin()`: la transaccion confirmo. Un no-op no se audita.
+        # Ids y estados solamente: ni el nombre anterior ni el nuevo (sin PII).
+        log_user_lifecycle_change(
+            org_id=claims.org_id,
+            actor_id=claims.sub,
+            target_id=row.id,
+            action="renamed",
+            before_status=status,
+            after_status=status,
+        )
+    return row
 
 
 @router.post(
