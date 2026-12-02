@@ -565,6 +565,7 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
                 "question": "historia-q-centinela",
                 "answer": "historia-a-centinela",
                 "source_collection_ids": (),
+                "cited_sources": (),
             }
         ]
         state.update(retrieval_question=question, history=history)

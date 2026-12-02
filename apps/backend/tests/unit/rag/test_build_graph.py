@@ -888,6 +888,7 @@ _FOLLOWUP_STATE = {
             "question": "¿Cómo es el alta?",
             "answer": "Tiene tres pasos.",
             "source_collection_ids": (),
+            "cited_sources": (),
         }
     ],
     "collection_ids": ("p",),

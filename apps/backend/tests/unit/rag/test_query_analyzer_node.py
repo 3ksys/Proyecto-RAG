@@ -240,10 +240,42 @@ def _followup_state(answer: str = "El alta tiene tres pasos.") -> RAGState:
         question="¿y el segundo?",
         retrieval_question="¿y el segundo?",
         history=[
-            {"question": "¿Cómo es el alta de usuario?", "answer": answer},
-            {"question": "¿Y el primero?", "answer": "Crear la cuenta."},
+            {
+                "question": "¿Cómo es el alta de usuario?",
+                "answer": answer,
+                "source_collection_ids": (),
+                "cited_sources": ("manual-altas.pdf",),
+            },
+            {
+                "question": "¿Y el primero?",
+                "answer": "Crear la cuenta.",
+                "source_collection_ids": (),
+                "cited_sources": (),
+            },
         ],
     )
+
+
+@pytest.mark.asyncio
+async def test_query_analyzer_shows_the_cited_sources_of_prior_turns():
+    """OpenProject #55742: the rewriter must learn WHICH document a prior answer
+    cited, so the follow-up's ``standalone_question`` can name it. The name travels
+    inside the quoted history block, and ``system`` tells the model to use it."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm(return_value={"intent": "query"})
+    node = make_query_analyzer(llm)
+
+    await node(_followup_state())
+
+    kwargs = llm.generate_tool.call_args.kwargs
+    user_text = kwargs["messages"][0]["content"]
+    block = user_text[
+        user_text.index("<conversation_history>") : user_text.index("</conversation_history>")
+    ]
+    assert "manual-altas.pdf" in block
+    assert "cited_sources" in kwargs["system"]
+    assert "manual-altas.pdf" not in kwargs["system"]
 
 
 def _schema_properties(llm: AsyncMock) -> dict:

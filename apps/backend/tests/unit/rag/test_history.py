@@ -50,7 +50,12 @@ def test_history_strips_every_marker_form_the_frontend_parses() -> None:
     history = build_history([_turn(0, "q", answer)], answer_max_chars=2000)
 
     assert history == [
-        {"question": "q", "answer": "Uno. Dos. Tres. Cuatro. Cinco.", "source_collection_ids": ()}
+        {
+            "question": "q",
+            "answer": "Uno. Dos. Tres. Cuatro. Cinco.",
+            "source_collection_ids": (),
+            "cited_sources": ("a.pdf", "b.md", "c.xlsx", "informe (1).pdf"),
+        }
     ]
 
 
@@ -63,7 +68,14 @@ def test_history_strips_markers_before_truncating() -> None:
 
     history = build_history([_turn(0, "q", answer)], answer_max_chars=12)
 
-    assert history == [{"question": "q", "answer": "abcde fin", "source_collection_ids": ()}]
+    assert history == [
+        {
+            "question": "q",
+            "answer": "abcde fin",
+            "source_collection_ids": (),
+            "cited_sources": ("a-very-long-file-name.pdf",),
+        }
+    ]
 
 
 def test_history_truncation_limit_is_the_given_one_and_short_answers_are_untouched() -> None:
@@ -86,9 +98,9 @@ def test_history_keeps_the_ascending_order_of_the_turns() -> None:
     history = build_history(turns, answer_max_chars=2000)
 
     assert history == [
-        {"question": "q2", "answer": "a2", "source_collection_ids": ()},
-        {"question": "q3", "answer": "a3", "source_collection_ids": ()},
-        {"question": "q5", "answer": "a5", "source_collection_ids": ()},
+        {"question": "q2", "answer": "a2", "source_collection_ids": (), "cited_sources": ()},
+        {"question": "q3", "answer": "a3", "source_collection_ids": (), "cited_sources": ()},
+        {"question": "q5", "answer": "a5", "source_collection_ids": (), "cited_sources": ()},
     ]
 
 
@@ -169,7 +181,14 @@ def test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations() 
 
     history = build_history(turns, answer_max_chars=2000)
 
-    assert history == [{"question": "q2", "answer": "Tres pasos", "source_collection_ids": (_Y,)}]
+    assert history == [
+        {
+            "question": "q2",
+            "answer": "Tres pasos",
+            "source_collection_ids": (_Y,),
+            "cited_sources": ("c.pdf",),
+        }
+    ]
 
 
 def test_no_prompt_builder_carries_the_history_provenance() -> None:
@@ -184,3 +203,113 @@ def test_no_prompt_builder_carries_the_history_provenance() -> None:
     assert _X not in rendered
     assert _Y not in rendered
     assert "source_collection_ids" not in rendered
+
+
+# ---------------------------------------------------------------------------
+# cited_sources (OpenProject #55742): the analyzer must learn WHICH documents a
+# prior answer cited, or a follow-up is rewritten without naming them and
+# retrieval over every collection returns unrelated chunks.
+# ---------------------------------------------------------------------------
+
+
+def test_history_extracts_cited_sources_from_every_marker_form() -> None:
+    """Bracket, ``source_url`` and legacy parenthesized forms, including a name with
+    one level of balanced parentheses, all yield their name -- and the stripped
+    answer is exactly what it was before names were extracted."""
+    from mobeats_kb.rag.history import build_history
+
+    answer = (
+        "Uno [source: a.pdf]. Dos [SOURCE_URL : b.md]. Tres (source: c.xlsx). "
+        "Cuatro (fuente: informe (1).pdf). Cinco."
+    )
+
+    history = build_history([_turn(0, "q", answer)], answer_max_chars=2000)
+
+    assert history[0]["cited_sources"] == ("a.pdf", "b.md", "c.xlsx", "informe (1).pdf")
+    assert history[0]["answer"] == "Uno. Dos. Tres. Cuatro. Cinco."
+
+
+def test_history_cited_sources_are_deduplicated_in_first_appearance_order() -> None:
+    """A document cited several times (any form, any surrounding whitespace) appears
+    once, where it first appeared; an empty marker contributes no name."""
+    from mobeats_kb.rag.history import build_history
+
+    answer = (
+        "x [source: b.pdf] y [source: a.pdf] z [source:   b.pdf  ] "
+        "w (fuente: a.pdf) v [source: ] fin"
+    )
+
+    history = build_history([_turn(0, "q", answer)], answer_max_chars=2000)
+
+    assert history[0]["cited_sources"] == ("b.pdf", "a.pdf")
+
+
+def test_history_cited_sources_are_capped_in_count_and_length() -> None:
+    """At most ``CITED_SOURCES_MAX_PER_TURN`` names per turn (the first ones), each at
+    most ``CITED_SOURCE_MAX_CHARS`` characters: a prior answer cannot inflate the
+    analyzer prompt without bound."""
+    from mobeats_kb.rag.history import (
+        CITED_SOURCE_MAX_CHARS,
+        CITED_SOURCES_MAX_PER_TURN,
+        build_history,
+    )
+
+    assert CITED_SOURCES_MAX_PER_TURN == 10
+    assert CITED_SOURCE_MAX_CHARS == 200
+    long_name = "n" * 300
+    names = [f"doc{i}.pdf" for i in range(12)]
+    answer = f"Largo [source: {long_name}]. " + " ".join(f"[source: {n}]" for n in names)
+
+    history = build_history([_turn(0, "q", answer + " fin")], answer_max_chars=2000)
+
+    cited = history[0]["cited_sources"]
+    assert len(cited) == 10
+    assert cited[0] == "n" * 200
+    assert cited[1:] == tuple(names[:9])
+
+
+def test_history_cited_sources_come_from_the_untruncated_answer() -> None:
+    """The names are read from the persisted answer BEFORE truncation: a citation
+    past ``answer_max_chars`` still tells the analyzer which document was used."""
+    from mobeats_kb.rag.history import build_history
+
+    answer = "abc " + "x" * 50 + " [source: tardio.pdf]"
+
+    history = build_history([_turn(0, "q", answer)], answer_max_chars=10)
+
+    assert history[0]["answer"] == "abc " + "x" * 6
+    assert history[0]["cited_sources"] == ("tardio.pdf",)
+
+
+def test_history_block_carries_cited_sources_but_history_messages_never_do() -> None:
+    """The analyzer's quoted block names the cited documents of each turn; the
+    generator's messages never do -- the generator must not see a citation that is
+    absent from the current turn's sources."""
+    import json
+
+    from mobeats_kb.rag.history import (
+        HISTORY_CLOSE_TAG,
+        HISTORY_OPEN_TAG,
+        build_history,
+        history_block,
+        history_messages,
+    )
+
+    history = build_history(
+        [
+            _turn(0, "¿límite de crédito?", "Es 5000 [source: lopez-hermanos.pdf]."),
+            _turn(1, "¿y el plazo?", "30 días (fuente: condiciones (2).pdf)."),
+        ],
+        answer_max_chars=2000,
+    )
+
+    block = history_block(history)
+    payload = json.loads(block.removeprefix(HISTORY_OPEN_TAG).removesuffix(HISTORY_CLOSE_TAG))
+    assert [t["cited_sources"] for t in payload] == [
+        ["lopez-hermanos.pdf"],
+        ["condiciones (2).pdf"],
+    ]
+    for message in history_messages(history):
+        assert "lopez-hermanos" not in message["content"]
+        assert "condiciones (2)" not in message["content"]
+        assert "cited_sources" not in message["content"]
