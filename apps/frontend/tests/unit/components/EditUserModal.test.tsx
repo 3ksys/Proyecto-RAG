@@ -130,11 +130,12 @@ describe("EditUserModal — identidad, en lectura", () => {
     expect(screen.getByText("sofia.ramirez@tekiio.com")).toBeInTheDocument();
   });
 
-  it("test_edit_user_modal_no_longer_renders_editable_identity_controls", () => {
-    // Los tres controles anteriores. Ninguno tiene endpoint: mantenerlos sería
-    // ofrecer ediciones que se descartan en silencio.
+  it("test_edit_user_modal_no_longer_renders_the_role_and_active_controls", () => {
+    // Dos de los tres controles anteriores. Ninguno tiene endpoint: mantenerlos
+    // sería ofrecer ediciones que se descartan en silencio. "Nombre" volvió en
+    // edit-user-display-name, con su PROPIO guardado (`PUT /users/{id}/display-name`):
+    // ver el bloque "sección Nombre" al final de este archivo.
     renderModal();
-    expect(screen.queryByLabelText("Nombre")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Rol" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Activo" })).not.toBeInTheDocument();
   });
@@ -977,6 +978,196 @@ describe("EditUserModal — un resultado tardío no toca el modal reabierto", ()
       expect(screen.queryByRole("alert"), settle).not.toBeInTheDocument();
       expect(screen.getByText("martin.gomez@tekiio.com"), settle).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /cancelar/i }), settle).toBeEnabled();
+      unmount();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// edit-user-display-name — la sección "Nombre", con su propio guardado
+// (frontend-app-shell §el-modal-de-usuario-edita-el-nombre-con-su-propio-guardado)
+// ---------------------------------------------------------------------------
+
+describe("EditUserModal — sección Nombre (edit-user-display-name)", () => {
+  function nameSection() {
+    return screen.getByTestId("edit-user-modal-name-section");
+  }
+  function nameInput() {
+    return within(nameSection()).getByLabelText("Nombre") as HTMLInputElement;
+  }
+  function saveNameButton() {
+    return within(nameSection()).getByRole("button", { name: "Guardar nombre" });
+  }
+
+  it("test_edit_user_modal_name_section_starts_with_the_current_name_and_save_disabled", () => {
+    const targets = [
+      target({ id: "u-p", display_name: "Pía Pendiente", status: "pending", subject: EMPTY_SUBJECT }),
+      target({ id: "u-a", display_name: "Andrés Activo", status: "active" }),
+      target({ id: "u-i", display_name: "Inés Inactiva", status: "inactive" }),
+      target({
+        id: "u-adm",
+        display_name: "Adela Admin",
+        status: "active",
+        subject: { ...EMPTY_SUBJECT, is_admin: true },
+      }),
+    ];
+    for (const user of targets) {
+      const { unmount } = renderModal({ user });
+      expect(nameInput(), user.id).toHaveValue(user.display_name);
+      expect(nameInput(), user.id).toHaveAttribute("maxLength", "200");
+      expect(saveNameButton(), user.id).toBeDisabled();
+      unmount();
+    }
+  });
+
+  it("test_edit_user_modal_save_name_is_disabled_for_a_blank_or_unchanged_trimmed_value", async () => {
+    const user = userEvent.setup();
+    renderModal({ user: target({ display_name: "Ana" }) });
+
+    await user.clear(nameInput());
+    await user.type(nameInput(), "   ");
+    expect(saveNameButton()).toBeDisabled();
+
+    await user.clear(nameInput());
+    await user.type(nameInput(), "  Ana  ");
+    expect(saveNameButton()).toBeDisabled();
+
+    // Control: un nombre distinto SÍ habilita, así que lo de arriba no es un botón muerto.
+    await user.clear(nameInput());
+    await user.type(nameInput(), "Ana María");
+    expect(saveNameButton()).toBeEnabled();
+  });
+
+  it("test_edit_user_modal_save_name_calls_rename_once_with_the_trimmed_value", async () => {
+    const user = userEvent.setup();
+    const onRenameUser = vi.fn().mockResolvedValue(undefined);
+    const onAssignSubject = vi.fn().mockResolvedValue(undefined);
+    renderModal({ user: target({ display_name: "Ana" }), onRenameUser, onAssignSubject });
+
+    await user.clear(nameInput());
+    await user.type(nameInput(), "  Ana María  ");
+    await user.click(saveNameButton());
+
+    await waitFor(() => expect(onRenameUser).toHaveBeenCalledTimes(1));
+    expect(onRenameUser).toHaveBeenCalledWith("user-1", "Ana María");
+    expect(onAssignSubject).not.toHaveBeenCalled();
+  });
+
+  it("test_edit_user_modal_name_edits_do_not_count_as_unsaved_subject_changes", async () => {
+    const user = userEvent.setup();
+    renderModal({ user: target({ display_name: "Ana" }) });
+    expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeDisabled();
+
+    await user.clear(nameInput());
+    await user.type(nameInput(), "Ana María");
+
+    const submit = screen.getByTestId("edit-user-modal-submit-btn");
+    expect(submit).toBeDisabled();
+    expect(submit.className).toContain("bg-muted");
+    expect(submit.className).not.toContain("bg-success");
+  });
+
+  it("test_edit_user_modal_rename_success_keeps_the_modal_open_with_the_new_name", async () => {
+    const user = userEvent.setup();
+    const onRenameUser = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+    renderModal({ user: target({ display_name: "Ana" }), onRenameUser, onOpenChange });
+
+    // Un cambio de Nivel SIN guardar, que el guardado del nombre no puede tocar.
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeEnabled();
+
+    await user.clear(nameInput());
+    await user.type(nameInput(), "Ana María");
+    await user.click(saveNameButton());
+
+    expect(await within(nameSection()).findByRole("status")).toHaveTextContent(
+      "Nombre actualizado."
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    // El encabezado muestra el nombre nuevo, y es el vigente: el botón se deshabilita.
+    expect(screen.getByText("Ana María")).toBeInTheDocument();
+    expect(screen.queryByText("Ana")).not.toBeInTheDocument();
+    expect(nameInput()).toHaveValue("Ana María");
+    expect(saveNameButton()).toBeDisabled();
+    // El formulario del sujeto sigue como estaba: el cambio de Nivel, sin guardar.
+    expect(screen.getByLabelText("Nivel")).toHaveValue("l-tech-1");
+    expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeEnabled();
+  });
+
+  it("test_edit_user_modal_rename_error_stays_inside_the_modal", async () => {
+    const failures = [
+      new Error("Este usuario ya no existe. Actualizá la lista."),
+      new Error("El nombre no es válido. Revisalo e intentá de nuevo."),
+    ];
+    for (const failure of failures) {
+      const user = userEvent.setup();
+      const onRenameUser = vi.fn().mockRejectedValue(failure);
+      const onOpenChange = vi.fn();
+      const { unmount } = renderModal({
+        user: target({ display_name: "Ana" }),
+        onRenameUser,
+        onOpenChange,
+      });
+
+      await user.clear(nameInput());
+      await user.type(nameInput(), "Ana María");
+      await user.click(saveNameButton());
+
+      expect(await within(nameSection()).findByRole("alert"), failure.message).toHaveTextContent(
+        failure.message
+      );
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(nameInput()).toHaveValue("Ana María");
+      expect(within(nameSection()).queryByRole("status")).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("test_edit_user_modal_late_rename_after_close_does_not_touch_the_reopened_modal", async () => {
+    const first = target({ display_name: "Ana" });
+    const other = target({
+      id: "user-2",
+      display_name: "Martín Gómez",
+      email: "martin.gomez@tekiio.com",
+    });
+
+    for (const settle of ["resolve", "reject"] as const) {
+      const user = userEvent.setup();
+      const inFlight = deferred<void>();
+      const onRenameUser = vi.fn().mockReturnValue(inFlight.promise);
+      const onOpenChange = vi.fn();
+      const props = { areas: AREAS, onOpenChange, onRenameUser };
+      const { rerender, unmount } = render(<EditUserModal open user={first} {...props} />);
+
+      await user.clear(nameInput());
+      await user.type(nameInput(), "Ana María");
+      await user.click(saveNameButton());
+      expect(onRenameUser, settle).toHaveBeenCalledTimes(1);
+
+      // Se cierra, se reabre sobre OTRO usuario, y recién entonces llega la respuesta.
+      rerender(<EditUserModal open={false} user={first} {...props} />);
+      rerender(<EditUserModal open user={other} {...props} />);
+      if (settle === "resolve") {
+        inFlight.resolve();
+      } else {
+        inFlight.reject(new Error("Este usuario ya no existe. Actualizá la lista."));
+      }
+      await inFlight.promise.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(onOpenChange, settle).not.toHaveBeenCalled();
+      expect(screen.queryByText("Nombre actualizado."), settle).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert"), settle).not.toBeInTheDocument();
+      expect(screen.queryByText("Ana María"), settle).not.toBeInTheDocument();
+      expect(screen.queryByText("Ana"), settle).not.toBeInTheDocument();
+      // El modal reabierto es el del otro usuario, con SU nombre, y usable.
+      expect(screen.getByText("Martín Gómez"), settle).toBeInTheDocument();
+      expect(nameInput(), settle).toHaveValue("Martín Gómez");
+      expect(nameInput(), settle).toBeEnabled();
+      expect(saveNameButton(), settle).toBeDisabled();
       unmount();
     }
   });

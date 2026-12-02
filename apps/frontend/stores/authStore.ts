@@ -118,6 +118,17 @@ export interface AuthStore {
   setSession: (token: string) => Promise<SetSessionResult>;
   /** Clears token from memory and sessionStorage. Status -> 'anon'. */
   clear: () => void;
+  /**
+   * Replaces ONLY `claims.name` of an `authed` session (edit-user-display-name).
+   *
+   * The caller renamed themselves: `useRenameUser` passes the `display_name` of
+   * the `PUT` response, so the topbar and the greeting show the new name without
+   * a second request (re-reading `GET /me` would add a failure mode for a
+   * cosmetic value). It never touches `status`, the token or the rest of
+   * `claims` — unlike `setSession`, it does not go through `resolving`, which
+   * would unmount the shell. Without an `authed` session it does nothing.
+   */
+  setSessionName: (name: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +402,12 @@ export function createAuthStore() {
     clear() {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
       set({ accessToken: null, claims: null, status: "anon" });
+    },
+
+    setSessionName(name) {
+      const { status, claims } = get();
+      if (status !== "authed" || claims === null) return;
+      set({ claims: { ...claims, name } });
     },
   }));
 }

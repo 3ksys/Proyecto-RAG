@@ -28,7 +28,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 
 vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn(), useInvitationsEnabled: vi.fn() }));
 vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
@@ -38,6 +38,7 @@ vi.mock("@/lib/api/useSetAdminRole", () => ({ useSetAdminRole: vi.fn() }));
 vi.mock("@/lib/api/useDeleteUser", () => ({ useDeleteUser: vi.fn() }));
 vi.mock("@/lib/api/useSetUserDeactivation", () => ({ useSetUserDeactivation: vi.fn() }));
 vi.mock("@/lib/api/useResendInvitation", () => ({ useResendInvitation: vi.fn() }));
+vi.mock("@/lib/api/useRenameUser", () => ({ useRenameUser: vi.fn() }));
 // Sólo `apiClient`: el test de eliminación corre el hook REAL contra él.
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/client")>()),
@@ -53,6 +54,7 @@ import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
 import { useDeleteUser } from "@/lib/api/useDeleteUser";
 import { useSetUserDeactivation } from "@/lib/api/useSetUserDeactivation";
 import { useResendInvitation } from "@/lib/api/useResendInvitation";
+import { useRenameUser } from "@/lib/api/useRenameUser";
 import { apiClient } from "@/lib/api/client";
 import { authStore } from "@/stores/authStore";
 import type { Area, Claims, UserSubject } from "@/types/api";
@@ -90,6 +92,7 @@ const mockUseInvitationsEnabled = vi.mocked(useInvitationsEnabled);
 const mockUseDeleteUser = vi.mocked(useDeleteUser);
 const mockUseSetUserDeactivation = vi.mocked(useSetUserDeactivation);
 const mockUseResendInvitation = vi.mocked(useResendInvitation);
+const mockUseRenameUser = vi.mocked(useRenameUser);
 
 /** El catalogo REAL de `GET /areas` — nunca derivado de la lista de usuarios. */
 const AREAS: Area[] = [
@@ -158,6 +161,7 @@ function setupMocks(overrides?: {
   deleteUserMutate?: ReturnType<typeof vi.fn>;
   deactivationMutate?: ReturnType<typeof vi.fn>;
   resendMutate?: ReturnType<typeof vi.fn>;
+  renameMutate?: ReturnType<typeof vi.fn>;
 }) {
   mockUseUsers.mockReturnValue({
     data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
@@ -205,6 +209,11 @@ function setupMocks(overrides?: {
     mutateAsync: overrides?.resendMutate ?? vi.fn().mockResolvedValue({ status: "sent", error: null }),
     isPending: false,
   } as unknown as ReturnType<typeof useResendInvitation>);
+
+  mockUseRenameUser.mockReturnValue({
+    mutateAsync: overrides?.renameMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useRenameUser>);
 }
 
 const BASE_CLAIMS: Claims = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
@@ -1016,5 +1025,74 @@ describe("UsersPage — buscador general y orden por columna (P-10)", () => {
       screen.getByRole("combobox", ESTADO).querySelectorAll("option")
     ).map((o) => o.textContent);
     expect(options).toEqual(["Todos los estados", "Activo", "Pendiente", "Inactivo"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// edit-user-display-name — el renombre real, de punta a punta en la pantalla
+// ---------------------------------------------------------------------------
+
+describe("UsersPage — Guardar nombre wired to PUT /users/{id}/display-name", () => {
+  it("test_users_page_rename_updates_the_row_after_invalidation", async () => {
+    // El hook REAL contra `apiClient`, y `useUsers` respaldado por una query REAL
+    // de `["users"]`: lo que se verifica es que la invalidación del hook refresca
+    // la fila, no que un mock devuelva lo que se le dijo.
+    const actual = await vi.importActual<typeof import("@/lib/api/useRenameUser")>(
+      "@/lib/api/useRenameUser"
+    );
+    mockUseRenameUser.mockImplementation(actual.useRenameUser);
+    let rows = buildUsers();
+    mockUseUsers.mockImplementation(
+      () =>
+        useQuery({ queryKey: ["users"], queryFn: async () => rows }) as unknown as ReturnType<
+          typeof useUsers
+        >
+    );
+    vi.mocked(apiClient).mockImplementation(async (path: string) => {
+      rows = rows.map((row) =>
+        row.id === "user-2" ? { ...row, display_name: "Martín Ezequiel Gómez" } : row
+      );
+      expect(path).toBe("/users/user-2/display-name");
+      return rows.find((row) => row.id === "user-2");
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <UsersPage />
+      </QueryClientProvider>
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    const dialog = screen.getByRole("dialog");
+    const nameInput = within(dialog).getByLabelText("Nombre");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Martín Ezequiel Gómez");
+    await user.click(within(dialog).getByRole("button", { name: "Guardar nombre" }));
+
+    expect(await within(dialog).findByText("Nombre actualizado.")).toBeInTheDocument();
+    expect(apiClient).toHaveBeenCalledTimes(1);
+    expect(apiClient).toHaveBeenCalledWith("/users/user-2/display-name", {
+      method: "PUT",
+      body: JSON.stringify({ display_name: "Martín Ezequiel Gómez" }),
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["users"] });
+    // Tras la invalidación, la FILA de la tabla (detrás del modal) muestra el nombre nuevo.
+    expect(
+      await screen.findByRole("button", {
+        name: "Asignar acceso a Martín Ezequiel Gómez",
+        // El modal abierto marca el resto de la página `aria-hidden`.
+        hidden: true,
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Asignar acceso a Martín Gómez", hidden: true })
+    ).not.toBeInTheDocument();
+    // Renombrar a OTRO no toca el nombre de la sesión de quien está usando la app.
+    expect(authStore.getState().claims?.sub).toBe("u-1");
+    expect(authStore.getState().claims?.name).toBeUndefined();
   });
 });

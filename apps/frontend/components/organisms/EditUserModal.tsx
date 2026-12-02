@@ -8,8 +8,9 @@
  * que asigna el sujeto de una fila existente— acepta **sólo** Área, Sub-área y
  * Nivel (el tipo de sujeto lo cambia `PUT /users/{id}/admin`, más abajo):
  *
- * - `display_name` no viaja en el cuerpo: se muestra en LECTURA, igual que el
- *   email.
+ * - `display_name` no viaja en ese cuerpo. Se retiró el campo porque "Guardar
+ *   cambios" lo descartaba en silencio; volvió en edit-user-display-name con su
+ *   PROPIO guardado (sección "Nombre", abajo), nunca como parte del sujeto.
  * - `role` no existe: el enum se retiró.
  * - `status` tampoco: activar es del primer login, y el `UPDATE` nombra
  *   exactamente las dos columnas del sujeto de Miembro, así que el tipo de
@@ -94,13 +95,33 @@
  * el backend lo rechazaría con 409 `invitations_disabled`. Llama sin
  * confirmación y muestra el resultado dentro del modal, que sigue abierto.
  *
+ * "NOMBRE": SU PROPIO GUARDADO (edit-user-display-name, OpenProject #55744)
+ * -------------------------------------------------------------------------
+ * `frontend-app-shell §el-modal-de-usuario-edita-el-nombre-con-su-propio-guardado`.
+ * Un `TextField` con el `display_name` vigente (tope `DISPLAY_NAME_MAX_LENGTH`) y
+ * un botón "Guardar nombre" que llama `onRenameUser(user.id, valorRecortado)`
+ * (`PUT /users/{id}/display-name`). Para todo estado, para un administrador y
+ * para uno mismo.
+ *
+ * Es INDEPENDIENTE del formulario del sujeto: su estado (`nameDraft`,
+ * `savedName`, `nameStatus`) vive fuera de `original`/`current`, así que editar
+ * el nombre nunca habilita "Guardar cambios" ni cuenta para `hasUnsavedChanges`,
+ * y "Guardar cambios" nunca lo envía. "Guardar nombre" está deshabilitado con el
+ * valor recortado vacío o idéntico al vigente.
+ *
+ * El éxito NO cierra el modal (no es una acción de ciclo de vida): muestra
+ * "Nombre actualizado.", pasa el nombre al encabezado y lo toma como vigente.
+ * El error queda dentro de la sección, conservando lo escrito. El nombre de la
+ * sesión (si es uno mismo) NO se toca acá: lo escribe el `onSuccess` de
+ * `useRenameUser`, que sobrevive al desmontaje.
+ *
  * UN RESULTADO VIEJO NO TOCA UN MODAL QUE YA NO ES EL SUYO (`attemptRef`)
  * -----------------------------------------------------------------------
  * Antes había un `mountedRef`, que sólo cubría el desmontaje. No alcanzaba: el
  * modal se puede cerrar y reabrir sobre OTRO usuario sin desmontarse, y un
  * "Eliminar" lento que resolviera recién entonces cerraba el modal reabierto.
  * Ahora cada acción —asignar, cambiar el tipo, eliminar, desactivar, reactivar,
- * reenviar— toma el número de intento vigente; abrir, cerrar, cambiar de usuario
+ * reenviar, renombrar— toma el número de intento vigente; abrir, cerrar, cambiar de usuario
  * o desmontar lo avanza, y el resultado (o el error) de un intento viejo se
  * descarta. Mismo idioma que `NewUserModal` (RELIABILITY-001).
  */
@@ -112,6 +133,7 @@ import type { FormEvent } from "react";
 import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { MemberSubjectFields } from "@/components/molecules/MemberSubjectFields";
+import { TextField } from "@/components/ui/text-field";
 import { cn } from "@/lib/utils";
 import { hasUnsavedChanges } from "@/lib/users/userEditDirtyCheck";
 import { adminRoleChangeText } from "@/lib/users/adminRoleChange";
@@ -122,6 +144,7 @@ import {
   toSubjectPayload,
 } from "@/lib/users/memberSubjectDraft";
 import type { MemberSubjectDraft, SubjectPayload } from "@/lib/users/memberSubjectDraft";
+import { DISPLAY_NAME_MAX_LENGTH } from "@/types/api";
 import type { Area } from "@/types/api";
 import type { AssignSubjectTarget } from "@/types/users";
 
@@ -142,6 +165,9 @@ async function defaultSetAdminRole(): Promise<void> {}
 // (`DELETE /users/{id}`) y `useSetUserDeactivation` (`PUT /users/{id}/deactivation`).
 async function defaultDeleteUser(): Promise<void> {}
 async function defaultSetDeactivation(): Promise<void> {}
+// Mismo idioma: `UsersPage` inyecta uno respaldado por `useRenameUser`
+// (`PUT /users/{id}/display-name`).
+async function defaultRenameUser(): Promise<void> {}
 // Un mock que no envía nada no puede afirmar que envió: el default es `failed`.
 // `UsersPage` inyecta el real, respaldado por `useResendInvitation`.
 async function defaultResendInvitation(): Promise<ResendOutcome> {
@@ -231,6 +257,11 @@ export interface EditUserModalProps {
   onResendInvitation?: (userId: string) => Promise<ResendOutcome>;
   /** El flag efectivo de envío (`GET /users` → `invitations_enabled`). */
   invitationsEnabled?: boolean;
+  /**
+   * Renombra (`PUT /users/{id}/display-name`) con el valor YA recortado.
+   * Injectable; mock por defecto.
+   */
+  onRenameUser?: (userId: string, displayName: string) => Promise<void>;
 }
 
 export function EditUserModal({
@@ -246,6 +277,7 @@ export function EditUserModal({
   onSetDeactivation = defaultSetDeactivation,
   onResendInvitation = defaultResendInvitation,
   invitationsEnabled = false,
+  onRenameUser = defaultRenameUser,
 }: EditUserModalProps) {
   const original = draftFromSubject(user.subject);
   const [current, setCurrent] = useState<MemberSubjectDraft>(original);
@@ -253,6 +285,11 @@ export function EditUserModal({
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<ModalView>("form");
   const [resendOutcome, setResendOutcome] = useState<ResendOutcome | null>(null);
+  // La sección "Nombre": estado PROPIO, fuera del formulario del sujeto.
+  const [savedName, setSavedName] = useState(user.display_name);
+  const [nameDraft, setNameDraft] = useState(user.display_name);
+  const [nameStatus, setNameStatus] = useState<"idle" | "pending" | "saved" | "error">("idle");
+  const [nameError, setNameError] = useState<string | null>(null);
 
   // Número de intento vigente — ver "UN RESULTADO VIEJO" en el docstring.
   const attemptRef = useRef(0);
@@ -278,6 +315,10 @@ export function EditUserModal({
       setError(null);
       setView("form");
       setResendOutcome(null);
+      setSavedName(user.display_name);
+      setNameDraft(user.display_name);
+      setNameStatus("idle");
+      setNameError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, user.id]);
@@ -293,6 +334,9 @@ export function EditUserModal({
   // `users_subject_shape`, el segundo no tiene de dónde salir un id válido.
   // Quitarle el rol a un administrador es otra acción, con su propio botón.
   const canSubmit = !isAdmin && !catalogUnavailable && dirty && complete;
+  const trimmedName = nameDraft.trim();
+  const isRenaming = nameStatus === "pending";
+  const canSaveName = trimmedName !== "" && trimmedName !== savedName && !isRenaming;
   const confirmText = adminRoleChangeText({
     makeAdmin: !isAdmin,
     isSelf,
@@ -379,6 +423,27 @@ export function EditUserModal({
     }
   }
 
+  async function handleRename() {
+    if (!canSaveName) return;
+    const attempt = attemptRef.current;
+    const name = trimmedName;
+    setNameStatus("pending");
+    setNameError(null);
+    try {
+      await onRenameUser(user.id, name);
+      if (attempt !== attemptRef.current) return;
+      setSavedName(name);
+      setNameDraft(name);
+      setNameStatus("saved");
+    } catch (err) {
+      if (attempt !== attemptRef.current) return;
+      setNameStatus("error");
+      setNameError(
+        err instanceof Error ? err.message : "No se pudo guardar el nombre. Intentá de nuevo."
+      );
+    }
+  }
+
   function openConfirm(confirm: "role" | LifecycleAction) {
     setStatus("idle");
     setError(null);
@@ -410,7 +475,7 @@ export function EditUserModal({
             {isRole ? confirmText.title : LIFECYCLE_TITLE[action]}
           </span>
           <span className="text-sm text-muted-foreground">
-            {user.display_name} · {user.email}
+            {savedName} · {user.email}
           </span>
           {isRole ? (
             <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-foreground">
@@ -473,9 +538,55 @@ export function EditUserModal({
         <div className="flex flex-col gap-5">
           <div className="flex flex-col gap-1">
             <span className="text-base font-medium leading-6 text-foreground">
-              {user.display_name}
+              {savedName}
             </span>
             <span className="text-sm text-muted-foreground">{user.email}</span>
+          </div>
+
+          {/* Su propio guardado: no es parte del formulario del sujeto. */}
+          <div
+            className="flex flex-col gap-2 border-t border-border pt-4"
+            data-testid="edit-user-modal-name-section"
+          >
+            <TextField
+              label="Nombre"
+              value={nameDraft}
+              maxLength={DISPLAY_NAME_MAX_LENGTH}
+              onChange={(e) => {
+                setNameDraft(e.target.value);
+                if (nameStatus === "saved") setNameStatus("idle");
+              }}
+              onKeyDown={(e) => {
+                // El campo vive dentro del <form> del sujeto: Enter guarda el NOMBRE,
+                // nunca envía la asignación.
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleRename();
+                }
+              }}
+              disabled={isRenaming}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              onClick={handleRename}
+              disabled={!canSaveName}
+              aria-busy={isRenaming}
+              data-testid="edit-user-modal-save-name-btn"
+              className={SECONDARY_ACTION_CLASS}
+            >
+              {isRenaming ? "Guardando..." : "Guardar nombre"}
+            </button>
+            {nameStatus === "saved" && (
+              <p className="text-xs text-muted-foreground" role="status">
+                Nombre actualizado.
+              </p>
+            )}
+            {nameStatus === "error" && (
+              <p className="text-xs text-destructive" role="alert">
+                {nameError}
+              </p>
+            )}
           </div>
 
           {isAdmin ? (
