@@ -36,7 +36,7 @@ Chain strategy: size-exception
 
 ## Fase 1 — Backend
 
-- [ ] 1.1 **Cuerpo y tope compartido** (`api-endpoints` §put-users-display-name, §post-users-crea-usuario).
+- [x] 1.1 **Cuerpo y tope compartido** (`api-endpoints` §put-users-display-name, §post-users-crea-usuario).
   RED en `apps/backend/tests/unit/test_users_router.py`:
   `test_display_name_request_strips_before_validating_the_length`,
   `test_display_name_request_rejects_missing_blank_non_string_and_extra_fields`,
@@ -46,11 +46,11 @@ Chain strategy: size-exception
   es `str`), y después `min_length=1, max_length=DISPLAY_NAME_MAX_LENGTH`; en `CreateUserRequest`, un
   validador que mide `f"{first_name.strip()} {last_name.strip()}"` contra la misma constante y nombra
   `first_name` y `last_name` en el error. Ningún `code` nuevo.
-- [ ] 1.2 **Acción de auditoría** (`api-endpoints` §las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids).
+- [x] 1.2 **Acción de auditoría** (`api-endpoints` §las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids).
   En `apps/backend/src/mobeats_kb/application/services/user_lifecycle_audit.py`, agregar `"renamed"` a
   `UserLifecycleAction` y actualizar el docstring (renombre: `before_status == after_status`; nunca
   nombres). Sin función nueva. La verificación es de 1.3.
-- [ ] 1.3 **[Docker] Ruta `PUT /users/{user_id}/display-name`**. RED en
+- [x] 1.3 **[Docker] Ruta `PUT /users/{user_id}/display-name`**. RED en
   `apps/backend/tests/integration/test_users_rename.py` (nuevo):
   `test_put_display_name_renames_and_returns_the_listing_shape`,
   `test_put_display_name_writes_only_the_display_name_column`,
@@ -69,28 +69,28 @@ Chain strategy: size-exception
   WHERE id = :id` (**solo** esa columna); responde `UserManagementItem` con la misma forma que
   `GET /users`; `log_user_lifecycle_change(action="renamed", before_status=s, after_status=s)` **fuera**
   de `session.begin()`, solo si escribió. Declarar `responses` (404, 422) como las rutas vecinas.
-- [ ] 1.4 **[Docker] El login no pisa el nombre** (`identity-provisioning` §un-nombre-editado-sobrevive-al-login).
+- [x] 1.4 **[Docker] El login no pisa el nombre** (`identity-provisioning` §un-nombre-editado-sobrevive-al-login).
   RED/GREEN en `apps/backend/tests/integration/test_identity_provisioning.py`:
   `test_first_login_of_a_renamed_pending_user_keeps_the_edited_name`,
   `test_login_after_a_rename_keeps_the_edited_name`. El código ya cumple (el único escritor es el
   `INSERT` de `identity_adapter.py`): se espera GREEN inmediato, así que el RED se observa con el
   mutante de 4.3, no omitiéndolo.
-- [ ] 1.5 **[Docker] Invitación posterior al renombre**. En
+- [x] 1.5 **[Docker] Invitación posterior al renombre**. En
   `apps/backend/tests/integration/test_users_invitation.py`:
   `test_resend_invitation_after_a_rename_greets_with_the_new_name` (adapter de correo de prueba; el
   destinatario se lee de la fila). Mismo criterio que 1.4: GREEN esperado tras 1.3.
 
 ## Fase 2 — Frontend
 
-- [ ] 2.1 **Tipos**. En `apps/frontend/types/api.ts`: `RenameUserRequest { display_name: string }` y la
+- [x] 2.1 **Tipos**. En `apps/frontend/types/api.ts`: `RenameUserRequest { display_name: string }` y la
   constante `DISPLAY_NAME_MAX_LENGTH = 200` (espejo del backend, con comentario que lo cite).
-- [ ] 2.2 **Nombre de la sesión en el store**. RED en `apps/frontend/tests/unit/stores/authStore.test.ts`:
+- [x] 2.2 **Nombre de la sesión en el store**. RED en `apps/frontend/tests/unit/stores/authStore.test.ts`:
   `test_set_session_name_changes_only_the_name_and_never_the_auth_status`. GREEN en
   `apps/frontend/stores/authStore.ts`: una acción `setSessionName(name)` que, con sesión `authed`,
   reemplaza **solo** `claims.name` (sin red, sin tocar `status`, token ni el resto de `claims`) y sin
   sesión no hace nada. **No** reutilizar `setSession` (pasa por `resolving` y es fail-closed). Decisión
   del usuario posterior al spec: el nombre sale de la respuesta del `PUT`, no de releer `GET /me`.
-- [ ] 2.3 **Hook `useRenameUser`**. RED en `apps/frontend/tests/unit/lib/api/useRenameUser.test.ts` (nuevo):
+- [x] 2.3 **Hook `useRenameUser`**. RED en `apps/frontend/tests/unit/lib/api/useRenameUser.test.ts` (nuevo):
   `test_use_rename_user_puts_the_display_name_route_and_invalidates_users`,
   `test_use_rename_user_sets_the_session_name_from_the_response_only_for_the_caller`,
   `test_use_rename_user_failure_leaves_the_session_untouched`. GREEN en
@@ -98,7 +98,7 @@ Chain strategy: size-exception
   hook: invalidar `["users"]` y, si `userId === authStore.getState().claims?.sub` (leído al resolver),
   llamar a `setSessionName(row.display_name)` con la fila de la respuesta — el mismo patrón que
   `useSetAdminRole.ts`. Se aplica aunque el modal se haya desmontado (el efecto es de la sesión).
-- [ ] 2.4 **Sección "Nombre" del modal**. RED en `apps/frontend/tests/unit/components/EditUserModal.test.tsx`:
+- [x] 2.4 **Sección "Nombre" del modal**. RED en `apps/frontend/tests/unit/components/EditUserModal.test.tsx`:
   `test_edit_user_modal_name_section_starts_with_the_current_name_and_save_disabled`,
   `test_edit_user_modal_save_name_is_disabled_for_a_blank_or_unchanged_trimmed_value`,
   `test_edit_user_modal_save_name_calls_rename_once_with_the_trimmed_value`,
@@ -111,24 +111,24 @@ Chain strategy: size-exception
   nombre, **fuera** de `original`/`current` de `hasUnsavedChanges`; resultado atado a `attemptRef`;
   encabezado con el nombre guardado. Actualizar el docstring del archivo que explica por qué se había
   retirado "Nombre". Check normativo: grepear `openspec/specs/**` por la copia y los nombres tocados.
-- [ ] 2.5 **Cableado de la pantalla**. RED en `apps/frontend/tests/unit/app/users-page.test.tsx`:
+- [x] 2.5 **Cableado de la pantalla**. RED en `apps/frontend/tests/unit/app/users-page.test.tsx`:
   `test_users_page_rename_updates_the_row_after_invalidation`. GREEN en
   `apps/frontend/app/(app)/users/page.tsx`: `useRenameUser()` → `onRenameUser`; actualizar el
   docstring de cableado real.
 
 ## Fase 3 — Documentación
 
-- [ ] 3.1 Agregar la ruta a los listados de `docs/setup/auth-access.md` y
+- [x] 3.1 Agregar la ruta a los listados de `docs/setup/auth-access.md` y
   `docs/architecture/estado-actual.md` (hoy enumeran las rutas de `/users/{user_id}/…`), una entrada en
   `CHANGELOG.md`, y cerrar el ítem en `docs/planning/pendientes.md` si figura.
 
 ## Fase 4 — Gates (una sola vez, contra el código que se embarca)
 
-- [ ] 4.1 **Estáticos backend** (desde `apps/backend`): `uv run ruff check .`,
+- [x] 4.1 **Estáticos backend** (desde `apps/backend`): `uv run ruff check .`,
   `uv run ruff format --check .`, `uv run mypy`, `uv run lint-imports`. Si `ruff format` envuelve una
   línea con `# type: ignore`, verificar que el comentario siguió a su error.
-- [ ] 4.2 **Estáticos frontend** (desde `apps/frontend`): `npm run lint`, `npm run typecheck`.
-- [ ] 4.3 **Mutación obligatoria** (backup con `cp` inmediatamente antes de cada mutante, verificación
+- [x] 4.2 **Estáticos frontend** (desde `apps/frontend`): `npm run lint`, `npm run typecheck`.
+- [x] 4.3 **Mutación obligatoria** (backup con `cp` inmediatamente antes de cada mutante, verificación
   por hash antes y después; confirmar que el mutante se **aplicó** y que el rojo es una aserción, no un
   error de colección):
   - gate: `require_org("crear_editar_desactivar_usuarios")` → otra clave de administración ⇒ rojo
@@ -144,7 +144,7 @@ Chain strategy: size-exception
   - frontend: comparar sin recortar, incluir el nombre en `hasUnsavedChanges`, quitar el chequeo de
     `attemptRef` del renombre, aplicar el nombre a la sesión sin comparar con `claims.sub` ⇒ rojo en su
     test citado.
-- [ ] 4.4 **Tests dirigidos**: backend `tests/unit/test_users_router.py`,
+- [x] 4.4 **Tests dirigidos**: backend `tests/unit/test_users_router.py`,
   `tests/integration/test_users_rename.py`, `test_users_lifecycle.py`, `test_users_invitation.py`,
   `test_identity_provisioning.py`, `tests/unit/test_require_dependency.py` (guard de decisión de
   autorización), con `--no-cov`. Frontend: `EditUserModal.test.tsx`, `useRenameUser.test.ts`,
@@ -152,7 +152,7 @@ Chain strategy: size-exception
   `userEditDirtyCheck` (si tiene test) **más los guards transversales**: `token-ledger.test.ts`,
   `components/text-field.test.tsx`, `token-contrast.test.ts`, `no-light-mode-tokens.test.ts`,
   `no-viewport-height-in-app-shell-pages.test.ts`. Contar archivos que reportaron, no solo el exit code.
-- [ ] 4.5 `task ci:validate`. La suite completa **no** corre en apply: la corre el pipeline de CI de
+- [x] 4.5 `task ci:validate`. La suite completa **no** corre en apply: la corre el pipeline de CI de
   este cambio (decisión del usuario).
-- [ ] 4.6 **Citas de specs**: `uv run --directory apps/backend python ../../scripts/check-spec-citations.py`;
+- [x] 4.6 **Citas de specs**: `uv run --directory apps/backend python ../../scripts/check-spec-citations.py`;
   todo test citado por los deltas de este cambio MUST resolver contra el código.

@@ -593,6 +593,7 @@ se corre como Job. Hoy el código está pero el manifiesto para lanzarlo no. Ver
 | `/users/{user_id}` | PATCH | 200 | `asignar_area_subarea_nivel` | ✅ asigna el sujeto (Área, Subárea, Nivel) |
 | `/users/{user_id}` | DELETE | 204 | `crear_editar_desactivar_usuarios` | ✅ solo usuarios **pendientes**; si no, 409 `user_not_pending` |
 | `/users/{user_id}/deactivation` | PUT | 200 | `crear_editar_desactivar_usuarios` | ✅ desactivar / reactivar; desactivar corta las sesiones |
+| `/users/{user_id}/display-name` | PUT | 200 | `crear_editar_desactivar_usuarios` | ✅ renombra (solo `display_name`, 1..200 tras recortar); mismo valor = no-op sin auditoría; no toca sesión ni acceso |
 | `/users/{user_id}/invitation` | POST | 200 | `crear_editar_desactivar_usuarios` | ✅ reenvío de invitación a un pendiente |
 | `/users/{user_id}/admin` | PUT | 200 | Admin (chequeo inline, 403 antes de abrir sesión) | ✅ promover / degradar; auditoría `admin_role_changed`; protege al último Admin |
 | `/users/directory` | GET | 200 | autenticado | ✅ directorio acotado para la UI |
