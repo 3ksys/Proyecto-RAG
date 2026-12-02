@@ -53,12 +53,15 @@ def test_ragstate_has_all_required_fields() -> None:
 
 
 def test_ragstate_history_is_a_list_of_question_answer_turns() -> None:
-    """``history`` holds ``{"question", "answer", "source_collection_ids"}`` turns.
+    """``history`` holds ``{"question", "answer", "source_collection_ids",
+    "cited_sources"}`` turns.
 
     The provenance rides along because the generator adds it to the follow-up's
-    own (RISK-001: a prior answer in the prompt can be restated). It is the ONLY
-    extra key, all three are required, and no prompt builder emits it
-    (``test_no_prompt_builder_carries_the_history_provenance``).
+    own (RISK-001: a prior answer in the prompt can be restated), and no prompt
+    builder emits it (``test_no_prompt_builder_carries_the_history_provenance``).
+    ``cited_sources`` reaches only the analyzer's block
+    (``test_history_block_carries_cited_sources_but_history_messages_never_do``).
+    Those are the ONLY extra keys, and all four are required.
     """
     from mobeats_kb.rag.state import HistoryTurn
 
@@ -66,7 +69,7 @@ def test_ragstate_history_is_a_list_of_question_answer_turns() -> None:
 
     assert hints["history"] == list[HistoryTurn]
     assert hints["retrieval_question"] is str
-    keys = {"question", "answer", "source_collection_ids"}
+    keys = {"question", "answer", "source_collection_ids", "cited_sources"}
     assert set(HistoryTurn.__annotations__) == keys
     assert HistoryTurn.__required_keys__ == frozenset(keys)
 

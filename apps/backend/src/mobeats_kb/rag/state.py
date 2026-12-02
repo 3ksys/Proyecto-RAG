@@ -27,11 +27,17 @@ class HistoryTurn(TypedDict):
     adds it to the new turn's provenance: an answer placed in the prompt can be
     restated, so the new turn MUST stay hidden from whoever cannot read it. It
     never enters a prompt and never leaves the server.
+
+    ``cited_sources`` are the names that turn's answer cited, read from the
+    reader-visible persisted answer before its markers were stripped. Analyzer-only:
+    they enter the analyzer's quoted history block so a follow-up rewrite can name
+    the document, and never the generator's messages.
     """
 
     question: str
     answer: str
     source_collection_ids: tuple[str, ...]
+    cited_sources: tuple[str, ...]
 
 
 class RAGState(TypedDict, total=False):
