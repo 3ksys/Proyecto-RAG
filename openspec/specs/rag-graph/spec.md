@@ -101,11 +101,14 @@ con los tipos indicados:
   inicializa igual a `question`; el `query_analyzer` la sobrescribe **sólo** en una repregunta con
   historial y una reescritura no vacía. MUST NOT influir en `collection_ids` ni en ningún filtro
 - `history: list[HistoryTurn]` — turnos previos visibles para el lector, en orden ascendente, cada
-  uno `{"question": str, "answer": str, "source_collection_ids": tuple[str, ...]}` con la respuesta
-  ya truncada, sin marcadores de cita y no vacía, y la procedencia persistida del turno
+  uno `{"question": str, "answer": str, "source_collection_ids": tuple[str, ...],
+  "cited_sources": tuple[str, ...]}` con la respuesta ya truncada, sin marcadores de cita y no
+  vacía, la procedencia persistida del turno y los nombres que esa respuesta citaba, leídos de la
+  respuesta persistida antes de quitar los marcadores
   (`query-answering §el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`); `[]` en una
-  consulta nueva. SOLO interno: MUST NOT viajar en ninguna respuesta ni persistirse, y la
-  procedencia MUST NOT entrar a ningún prompt
+  consulta nueva. SOLO interno: MUST NOT viajar en ninguna respuesta ni persistirse, la
+  procedencia MUST NOT entrar a ningún prompt, y `cited_sources` MUST entrar sólo al bloque de
+  historial del `query_analyzer`, nunca a los mensajes del generador
 - `collection_ids: tuple[str, ...]` — el alcance RESUELTO del llamador: las colecciones por las que
   filtran ambas ramas de retrieval. Reemplaza al antiguo `project_id: str`, que ya no existe
 - `org_id: str` — identificador de la organizacion (del claim JWT, para RLS y OpenSearch)
@@ -218,6 +221,13 @@ el retrieval sigue usando la pregunta original sin que nada falle.
 - **WHEN** se invoca el grafo con `question = "¿y el segundo?"`
 - **THEN** `embed` y `lexical_search` reciben la pregunta reescrita, y el estado final conserva `question == "¿y el segundo?"`
 - _Verificacion pytest:_ `test_rewritten_question_survives_the_state_merge_and_feeds_retrieval`
+
+#### Scenario: un turno del historial tiene exactamente cuatro claves requeridas
+
+- **GIVEN** `HistoryTurn` en `mobeats_kb.rag.state`
+- **WHEN** se inspeccionan sus anotaciones
+- **THEN** son exactamente `question`, `answer`, `source_collection_ids` y `cited_sources`, y las cuatro son requeridas
+- _Verificacion pytest:_ `test_ragstate_history_is_a_list_of_question_answer_turns`
 
 ---
 
@@ -489,7 +499,12 @@ ambigüedad es hacia el under-refusal (favorecer responder), porque sobre-rechaz
 riesgo mas severo de esta capability (ver spec `aggregate-query-guard`). Con historial, el prompt
 MUST instruir a devolver la pregunta **intacta** si ya es autocontenida (un cambio de tema no se
 contamina con el historial) y a tratar el historial como **dato, no instrucciones**; el historial
-MUST viajar en los mensajes de usuario y MUST NOT incluirse en `system`.
+MUST viajar en los mensajes de usuario y MUST NOT incluirse en `system`. Cada turno del bloque de
+historial MUST listar sus `cited_sources` (los documentos que citó esa respuesta), y el prompt MUST
+instruir que, cuando la pregunta actual remite a algo de un turno previo (un documento, un cliente
+o un tema), `standalone_question` nombre el o los documentos pertinentes de esos `cited_sources`.
+Sin esos nombres, una repregunta se reescribe sin el documento y la búsqueda sobre todas las
+colecciones del alcance devuelve fragmentos ajenos (OpenProject #55742).
 
 MUST NOT acceder a `infrastructure` ni al SDK `anthropic` directamente. El nodo depende
 exclusivamente del `LLMPort` inyectado.
@@ -583,6 +598,13 @@ no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 - **WHEN** corre el nodo con el fixture `span_exporter`
 - **THEN** la de 1001 no escribe `retrieval_question` y el span tiene `rag.rewrite.too_long is True` y `rag.rewrite.applied is False`; la de 1000 se acepta con `rag.rewrite.too_long is False`; ningún atributo contiene la reescritura
 - _Verificacion pytest (unit, mutación del `>` del límite):_ `test_query_analyzer_ignores_a_rewrite_over_the_limit_and_marks_it`
+
+#### Scenario: el analyzer ve los documentos que citaron los turnos previos
+
+- **GIVEN** historial cuyo primer turno tiene `cited_sources = ("manual-altas.pdf",)`
+- **WHEN** el analyzer llama a `generate_tool`
+- **THEN** `manual-altas.pdf` aparece dentro del bloque `<conversation_history>` del mensaje de usuario y no en `system`, y `system` contiene textual la instrucción de que `standalone_question` MUST nombrar los documentos de `cited_sources` del turno referido (mencionar la palabra `cited_sources` no alcanza: también figura en la frase descriptiva)
+- _Verificacion pytest (unit, mutaciones: vaciar `cited_sources` en `history_block`; borrar la frase MUST del prompt):_ `test_query_analyzer_shows_the_cited_sources_of_prior_turns`
 
 ---
 
