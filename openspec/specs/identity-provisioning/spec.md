@@ -27,6 +27,10 @@
 > **Modificado por `usuarios-invitacion-y-borrado`** (carril Grande, UAT-54779 parte U-02b y P-11, archivado el 2026-10-23). **Agregó 1**: `borrar-un-pending-no-bloquea-su-login-con-self-service`. **Modificó 1**: `revocacion-por-estado-y-tokens-valid-from-reemplaza-blacklist` (la desactivación por API, un `inactive` no se re-aprovisiona, reactivar no rehabilita tokens viejos).
 > Delta de origen: `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/specs/identity-provisioning/spec.md`. Evidencia, review (4R, espejo `openspec/changes/archive/2026-10-23-usuarios-invitacion-y-borrado/reviews/ledger.md`, sin receipt nativo) y trabajo abierto en `sdd/usuarios-invitacion-y-borrado/archive-report` (Engram).
 > Bloques copiados enteros del delta; sin ajustes de archivado (las marcas "a crear" se conservan como en el delta: los tests existen y el verify los corrió).
+>
+> **Modificado por `edit-user-display-name`** (carril Medio, OpenProject #55744, archivado el 2026-12-02). **Agregó 1**: `un-nombre-editado-sobrevive-al-login` (después de `el-display-name-del-llamante-es-la-fuente-de-saludo`), que fija como contrato que el login no reescribe `display_name` sobre una fila existente.
+> Delta de origen: `openspec/changes/archive/2026-12-02-edit-user-display-name/specs/identity-provisioning/spec.md`. Evidencia en `sdd/edit-user-display-name/apply-progress` (Engram) y `sdd/edit-user-display-name/archive-report`.
+> Bloque copiado entero del delta; ajuste de archivado: las marcas "a crear" se quitaron (la ubicación del test ya estaba citada y el test existe).
 
 | Campo | Valor |
 |-------|-------|
@@ -814,6 +818,41 @@ solo lector, igual que `email` y `status`.
 - **WHEN** se lee su identidad resuelta
 - **THEN** `display_name` coincide con el valor de la fila, igual que en el login
 - _Verificación pytest:_ `test_resolve_by_user_id_includes_display_name`
+
+---
+
+### Requirement: un-nombre-editado-sobrevive-al-login
+
+El login MUST NOT escribir `users.display_name` sobre una fila **existente**. El claim `name` del
+perfil del IdP MUST usarse solo al **crear** la fila por aprovisionamiento self-service
+(`aprovisionamiento-self-service-en-el-primer-login`); la activación de un `pending` y cada login
+posterior de un `active` MUST conservar el `display_name` de la fila, aunque el claim traiga otro
+valor. Un nombre editado por un administrador es la fuente de verdad desde ese momento.
+
+`GET /me` y la resolución per-request MUST reflejar el nombre editado desde el request siguiente al
+renombre, sin depender de un nuevo login (la identidad se lee de la base en cada request, según
+`el-display-name-del-llamante-es-la-fuente-de-saludo`).
+
+#### Scenario: un pending renombrado conserva el nombre al activarse
+
+- **GIVEN** un `pending` creado como "Ana Pérez" y renombrado a "Ana María Pérez"
+- **WHEN** hace su primer login con un claim `name="Ana P."`
+- **THEN** la fila queda `active` y `display_name` sigue siendo "Ana María Pérez"
+- _Verificación pytest (integración, testcontainers):_ `test_first_login_of_a_renamed_pending_user_keeps_the_edited_name` (`tests/integration/test_identity_provisioning.py`) (mutante obligatorio: agregar `display_name = :name` al `UPDATE` de activación)
+
+#### Scenario: un active renombrado conserva el nombre en el login siguiente
+
+- **GIVEN** un `active` renombrado por un administrador a "Juan Gómez"
+- **WHEN** vuelve a iniciar sesión con un claim `name` distinto
+- **THEN** `display_name` sigue siendo "Juan Gómez", y `GET /me` lo devuelve
+- _Verificación pytest (integración, testcontainers):_ `test_login_after_a_rename_keeps_the_edited_name` (`tests/integration/test_identity_provisioning.py`)
+
+#### Scenario: GET /me refleja el renombre sin un login nuevo
+
+- **GIVEN** un `active` con una sesión vigente
+- **WHEN** un administrador lo renombra y él llama a `GET /me` con el mismo token
+- **THEN** el body lleva el `display_name` nuevo
+- _Verificación pytest (integración, testcontainers):_ `test_get_me_reflects_a_rename_without_a_new_login` (`tests/integration/test_users_rename.py`)
 
 ---
 

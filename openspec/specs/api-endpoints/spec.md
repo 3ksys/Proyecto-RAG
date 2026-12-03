@@ -44,6 +44,10 @@
 > **Modificado por `reintentar-fuentes-fallidas`** (carril Medio, archivado el 2026-11-17). **Agregó 1**: `post-retry-reencola-una-fuente-fallida-reintentable`. **Modificó 1**: `la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin` (la tabla y el guard suman `POST /collections/{collection_id}/sources/{source_id}/retry`: siete rutas).
 > Delta de origen: `openspec/changes/archive/2026-11-17-reintentar-fuentes-fallidas/specs/api-endpoints/spec.md`. Evidencia (suite completa en CI, pipelines 12804 y 12806) en `sdd/reintentar-fuentes-fallidas/archive-report` (Engram).
 > Bloques copiados enteros del delta; ajuste de archivado: las marcas "a crear" se reemplazaron por la ubicación del test, que existe.
+>
+> **Modificado por `edit-user-display-name`** (carril Medio, OpenProject #55744, archivado el 2026-12-02). **Agregó 1**: `put-users-display-name-edita-el-nombre-de-un-usuario` (entre `post-users-invitation-reenvia-la-invitacion-de-un-pending` y `las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids`). **Modificó 2**: `post-users-crea-usuario-pending-con-area-y-nivel-o-admin` (tope de 200 caracteres para el `display_name` derivado, +1 escenario) y `las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids` (acción `renamed`, +2 escenarios).
+> Delta de origen: `openspec/changes/archive/2026-12-02-edit-user-display-name/specs/api-endpoints/spec.md`. Evidencia en `sdd/edit-user-display-name/apply-progress` (Engram) y `sdd/edit-user-display-name/archive-report`.
+> Bloques copiados enteros del delta; ajuste de archivado: las marcas "a crear" de los escenarios nuevos se quitaron (la ubicación del test ya estaba citada y el test existe); las marcas "a crear" previas de `post-users-crea-usuario-pending-con-area-y-nivel-o-admin` se conservan como estaban.
 
 ---
 
@@ -981,6 +985,13 @@ MUST crear la fila con `status='pending'` más el vínculo a su sujeto cuando el
 email ya existente MUST responder 409, no 500. El cuerpo MUST NOT aceptar un campo `role` con un
 valor del enum retirado.
 
+**Tope del nombre.** El `display_name` de la fila se **deriva** como `first_name` recortado, un
+espacio y `last_name` recortado. Ese valor derivado —no cada campo por separado— MUST tener como
+máximo **200** caracteres, el mismo tope que `put-users-display-name-edita-el-nombre-de-un-usuario`.
+Excederlo MUST responder 422 en `application/problem+json` cuyo detalle nombra `first_name` y
+`last_name`, **sin** `code` (es un rechazo de forma, como el de administrador con Área), antes de
+tocar la base. El tope no aplica a filas existentes.
+
 **Dominio del email.** Antes de tocar la base, el dominio del email —lo que sigue al último `@`—
 MUST pertenecer a `google_workspace_hds`, el mismo setting que exige el login. La comparación MUST
 ignorar mayúsculas en los dos lados y MUST ser **exacta**: un subdominio de un dominio permitido MUST
@@ -1011,7 +1022,8 @@ alta de un Miembro, un 409 y un 422 MUST NOT emitirla.
 (Previously: el gate se nombraba solo como *"el permiso de administración de creación de usuarios"*,
 sin decir que ya exigía el sujeto Admin, y el alta de un administrador no dejaba ningún rastro. Luego:
 no validaba el dominio del email —se podían dar de alta personas que nunca iban a poder entrar— y la
-respuesta no informaba ninguna invitación.)
+respuesta no informaba ninguna invitación. Luego (`edit-user-display-name`): el `display_name`
+derivado no tenía tope de longitud.)
 
 > ### DIVERGENCIA DELIBERADA DEL DOCUMENTO DEL CLIENTE — A VALIDAR CON TEKIIO
 >
@@ -1201,6 +1213,13 @@ respuesta no informaba ninguna invitación.)
 - **WHEN** `POST /users` crea un usuario
 - **THEN** 201 y el cuerpo lleva `invitation.status="disabled"` además de los campos de siempre
 - _Verificación pytest (unit):_ `test_post_users_response_carries_the_invitation_status` — a crear
+
+#### Scenario: el nombre derivado del alta tiene tope de 200 caracteres
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` con nombre y apellido cuyo valor derivado (recortados y unidos por un espacio) mide 200 caracteres y, en otro pedido, 201
+- **THEN** el primero responde 201 con ese `display_name`; el segundo responde 422 sin `code`, con un detalle que nombra `first_name` y `last_name`, y no se escribe ninguna fila
+- _Verificación pytest (unit):_ `test_post_users_caps_the_derived_display_name_at_200_characters` (`tests/unit/test_users_router.py`) (mutante obligatorio: medir antes de recortar, o cambiar `>` por `>=`)
 
 ### Requirement: patch-users-asigna-el-sujeto-de-un-usuario-existente
 
@@ -3954,13 +3973,110 @@ está `pending` → 409 `user_not_pending`; fuera de dominio → 422 `email_doma
 - **THEN** 403; 404 indistinguible de un id inexistente — sin envío en ningún caso
 - _Verificación pytest (integración):_ `test_resend_invitation_without_permission_or_cross_org_sends_nothing` — a crear
 
+### Requirement: put-users-display-name-edita-el-nombre-de-un-usuario
+
+`PUT /users/{user_id}/display-name` MUST existir, autorizar con
+`require_org("crear_editar_desactivar_usuarios")` —la misma clave que crea, desactiva y borra; MUST
+NOT introducirse una clave nueva— y aceptar exactamente `{"display_name": <string>}`:
+
+- Un campo extra, un `display_name` ausente o que no sea string MUST responder 422.
+- El valor MUST recortarse de espacios en los extremos **antes** de validar su longitud; los espacios
+  internos se conservan. Tras el recorte MUST tener entre **1 y 200** caracteres. El tope de 200 es el
+  **mismo** que el del nombre derivado del alta (`post-users-crea-usuario-pending-con-area-y-nivel-o-admin`).
+- Responde **200** con el item del usuario en la forma de `GET /users` (`UserManagementItem`).
+
+Este endpoint es **dedicado** y no una extensión de `PATCH /users/{user_id}`: ese `PATCH` limpia el
+sujeto ante un cuerpo vacío o parcial y rechaza objetivos Admin, y lo gatea otra clave.
+
+**Qué escribe.** La escritura MUST nombrar **solo** la columna `display_name`: estado, sujeto,
+`tokens_valid_from`, `idp_subject` e `invitation_last_sent_at` MUST quedar intactos. La fila MUST
+bloquearse antes de decidir. Un valor que, tras el recorte, es **idéntico** (comparación exacta, con
+mayúsculas) al guardado MUST responder 200 **sin escritura y sin auditoría**.
+
+**A quién.** MUST permitirse sobre cualquier estado (`pending`, `active`, `inactive`), sobre un
+objetivo administrador y sobre el propio llamante: renombrar no cambia acceso ni sesión.
+
+**Errores.** Un id inexistente o de otra organización MUST responder 404 indistinguible (RLS), sin
+`code`, con la misma forma que las demás rutas de usuarios. Un `user_id` que no es UUID MUST
+responder 422. Ninguna respuesta de esta ruta lleva `code`.
+
+**Propagación.** El nombre nuevo MUST ser el que vean, desde la respuesta siguiente, `GET /users`,
+`GET /users/directory`, `GET /me` del renombrado y el saludo de toda invitación posterior a un
+`pending` (`user-invitations`: el destinatario se lee de la fila).
+
+#### Scenario: renombrar devuelve la fila con la forma del listado
+
+- **GIVEN** un usuario `active` y un llamante con el permiso
+- **WHEN** `PUT /users/{id}/display-name` con `{"display_name": "Ana Pérez"}`
+- **THEN** 200 con la forma de un item de `GET /users` y `display_name="Ana Pérez"`; un `GET /users` posterior muestra el mismo valor
+- _Verificación pytest (integración):_ `test_put_display_name_renames_and_returns_the_listing_shape` (`tests/integration/test_users_rename.py`)
+
+#### Scenario: el valor se recorta antes de medir su longitud
+
+- **GIVEN** el cuerpo de la ruta
+- **WHEN** se valida `"  Ana  Pérez  "`, un nombre de 200 caracteres rodeado de espacios y uno de 201 caracteres
+- **THEN** el primero queda `"Ana  Pérez"`, el segundo se acepta con 200 caracteres y el tercero es 422
+- _Verificación pytest (unit):_ `test_display_name_request_strips_before_validating_the_length` (`tests/unit/test_users_router.py`) (mutante obligatorio: validar la longitud antes del recorte)
+
+#### Scenario: el cuerpo es estricto
+
+- **GIVEN** un llamante con el permiso
+- **WHEN** el cuerpo es `{}`, `{"display_name": "   "}`, `{"display_name": 5}` o `{"display_name": "Ana", "email": "x@tekiio.com"}`
+- **THEN** 422 en los cuatro y ninguna escritura
+- _Verificación pytest (unit):_ `test_display_name_request_rejects_missing_blank_non_string_and_extra_fields` (`tests/unit/test_users_router.py`)
+
+#### Scenario: la escritura toca solo display_name
+
+- **GIVEN** un usuario `active` con Área, Nivel, `idp_subject`, `tokens_valid_from` e `invitation_last_sent_at` poblados
+- **WHEN** se lo renombra
+- **THEN** todas las columnas de la fila salvo `display_name` son iguales a las de antes
+- _Verificación pytest (integración):_ `test_put_display_name_writes_only_the_display_name_column` (`tests/integration/test_users_rename.py`) (mutante obligatorio: agregar `tokens_valid_from` u otra columna al `UPDATE`)
+
+#### Scenario: se permite sobre cualquier estado, sobre un Admin y sobre uno mismo
+
+- **GIVEN** un `pending`, un `inactive`, un administrador y el propio llamante
+- **WHEN** se renombra a cada uno
+- **THEN** los cuatro responden 200 y conservan su estado y su tipo de sujeto
+- _Verificación pytest (integración):_ `test_put_display_name_allows_pending_inactive_admin_and_self_targets` (`tests/integration/test_users_rename.py`)
+
+#### Scenario: el mismo nombre es un no-op
+
+- **GIVEN** un usuario con `display_name="Ana"`, y la configuración real de logging leída en el logger raíz
+- **WHEN** `PUT /users/{id}/display-name` con `{"display_name": " Ana "}`
+- **THEN** 200, la fila no se reescribe (su `xmin` no cambia) y no hay línea de auditoría
+- _Verificación pytest (integración):_ `test_put_display_name_with_the_current_value_is_a_noop_without_write_or_audit` (`tests/integration/test_users_rename.py`) (mutante obligatorio: quitar el corte por valor idéntico)
+
+#### Scenario: sin la clave de gestión de usuarios, 403
+
+- **GIVEN** el sujeto Admin con `crear_editar_desactivar_usuarios` destildada y las demás claves concedidas, y por separado un Miembro
+- **WHEN** cada uno llama a `PUT /users/{id}/display-name`
+- **THEN** 403 en los dos y la fila no cambia
+- _Verificación pytest (integración):_ `test_put_display_name_without_the_user_management_key_returns_403` (`tests/integration/test_users_rename.py`) (mutante obligatorio: cambiar la clave del gate por otra clave de administración)
+
+#### Scenario: id inexistente, de otra organización o no UUID
+
+- **GIVEN** un llamante con el permiso
+- **WHEN** renombra un id inexistente, uno de otra organización y `not-a-uuid`
+- **THEN** 404 y 404 indistinguibles y sin `code`; 422 — sin escritura en ningún caso
+- _Verificación pytest (integración):_ `test_put_display_name_rejects_unknown_cross_org_and_non_uuid_ids` (`tests/integration/test_users_rename.py`)
+
+#### Scenario: la invitación posterior a un pending saluda con el nombre nuevo
+
+- **GIVEN** un `pending` renombrado a "Lucía Gómez" y el envío de invitaciones habilitado con un adapter de correo de prueba
+- **WHEN** `POST /users/{id}/invitation`
+- **THEN** el mensaje enviado saluda `Hola Lucía Gómez:`
+- _Verificación pytest (integración):_ `test_resend_invitation_after_a_rename_greets_with_the_new_name` (`tests/integration/test_users_invitation.py`)
+
 ### Requirement: las-acciones-de-ciclo-de-vida-se-auditan-solo-con-ids
 
-Después del commit de un borrado, una desactivación o una reactivación **efectivos**, MUST emitirse
-exactamente una línea `user_lifecycle_changed` en `INFO` por `mobeats_kb.audit` con `org_id`,
-`actor_id`, `target_id`, `action=deleted|deactivated|reactivated`, `before_status` y `after_status`
-(`absent` tras borrar). MUST NOT contener emails ni nombres. Un rechazo (403, 404, 409, 422) o un
-no-op MUST NOT emitirla.
+Después del commit de un borrado, una desactivación, una reactivación o un **renombre efectivos**,
+MUST emitirse exactamente una línea `user_lifecycle_changed` en `INFO` por `mobeats_kb.audit` con
+`org_id`, `actor_id`, `target_id`, `action=deleted|deactivated|reactivated|renamed`, `before_status` y
+`after_status` (`absent` tras borrar; en un renombre los dos son el estado actual de la fila, que no
+cambia). MUST NOT contener emails ni nombres: la línea de un renombre MUST NOT llevar ni el nombre
+anterior ni el nuevo. Un rechazo (403, 404, 409, 422) o un no-op —incluido renombrar con el mismo
+valor— MUST NOT emitirla.
+(Previously: solo borrado, desactivación y reactivación emitían la línea; renombrar no existía.)
 
 #### Scenario: cada acción efectiva emite una línea con ids
 
@@ -3975,6 +4091,20 @@ no-op MUST NOT emitirla.
 - **WHEN** se intenta borrar un `active` (409) y desactivarse a sí mismo (422)
 - **THEN** no hay ninguna línea `user_lifecycle_changed`
 - _Verificación pytest (integración):_ `test_rejected_lifecycle_actions_emit_no_audit_line` — a crear
+
+#### Scenario: un renombre efectivo emite una línea sin nombres
+
+- **GIVEN** la configuración real de logging leída en el **logger raíz** (no solo `caplog`), y un usuario `active` llamado "Ana Viejo"
+- **WHEN** se lo renombra a "Ana Nuevo"
+- **THEN** hay exactamente una línea `user_lifecycle_changed` en `INFO` con `action=renamed`, `org_id`, `actor_id`, `target_id` y `before_status=active after_status=active`, y no contiene "Ana Viejo", "Ana Nuevo" ni el email
+- _Verificación pytest (integración):_ `test_put_display_name_emits_one_renamed_audit_line_without_names` (`tests/integration/test_users_rename.py`) (mutante obligatorio: `.info` → `.debug`; `caplog` sobrevive a ese mutante)
+
+#### Scenario: un renombre rechazado no se audita
+
+- **GIVEN** la configuración real de logging leída en el logger raíz
+- **WHEN** se renombra sin permiso (403), un id inexistente (404) y con un cuerpo en blanco (422)
+- **THEN** no hay ninguna línea `user_lifecycle_changed`
+- _Verificación pytest (integración):_ `test_rejected_renames_emit_no_audit_line` (`tests/integration/test_users_rename.py`)
 
 ### Requirement: post-retry-reencola-una-fuente-fallida-reintentable
 
