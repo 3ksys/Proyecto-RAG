@@ -35,7 +35,9 @@ AND THERE IS NO ``if not collection_ids`` BRANCH, ON PURPOSE. ``= ANY('{}')`` is
 FALSE for every row, so an empty scope returns 0 rows all by itself — which is
 exactly what §5.3 asks for (0 chunks and a 200, never a 500). A Python branch
 that skipped the clause for the empty case is precisely how a fail-closed filter
-becomes fail-open, and there is no branch here to get wrong.
+becomes fail-open, and there is no branch here to get wrong. The one condition
+on the empty scope in ``semantic_search`` does not touch the clause: it only
+decides whether the exact fallback query (which carries the same clause) runs.
 
 The ids are parsed into ``uuid.UUID`` objects before binding (see
 ``_uuid_scope``) rather than passed through as strings. Two reasons, and the
@@ -57,6 +59,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
+from opentelemetry import trace
 
 from mobeats_kb.ports.retrieval_port import RetrievalPort, RetrievedChunk
 
@@ -75,6 +78,33 @@ _SQL_SEMANTIC_SEARCH = sa.text(
     "AND collection_id = ANY(CAST(:cids AS uuid[])) "
     "AND embedding IS NOT NULL "
     "ORDER BY embedding <=> CAST(:qvec AS vector) "
+    "LIMIT :k"
+)
+
+# THE EXACT FALLBACK QUERY (busqueda-semantica-fallback-exacto)
+# ------------------------------------------------------------
+# Same SELECT / WHERE / LIMIT as above; only the ORDER BY differs, and that is the
+# whole point. The HNSW index returns ~ef_search (40) nearest candidates and the
+# ``collection_id`` filter is applied AFTER it, so a narrow scope can get 0 or a
+# partial set of rows (production: 13 of 16 queries with a 2-3 collection scope had
+# 0 semantic hits). ``(distance) + 0`` is an expression the planner cannot match to
+# the index's ordering, so it must filter on the scope first and sort the survivors:
+# exact, at ~7 us per matching row.
+#
+# NOT ``SET LOCAL enable_indexscan`` / ``hnsw.*``: this adapter does not own the
+# connection or the transaction (see the class docstring), so a SET LOCAL would
+# leak into the rest of the caller's transaction. Shaping the ORDER BY needs no
+# state. That the plan really avoids the index is asserted with EXPLAIN in
+# ``test_hnsw_query_uses_the_index_and_exact_query_does_not``.
+_SQL_SEMANTIC_SEARCH_EXACT = sa.text(
+    "SELECT id, text, source_url, chunk_index, source_id, "
+    "1 - (embedding <=> CAST(:qvec AS vector)) AS score, "
+    "collection_id "
+    "FROM chunks "
+    "WHERE deleted_at IS NULL "
+    "AND collection_id = ANY(CAST(:cids AS uuid[])) "
+    "AND embedding IS NOT NULL "
+    "ORDER BY (embedding <=> CAST(:qvec AS vector)) + 0 "
     "LIMIT :k"
 )
 
@@ -132,6 +162,9 @@ class PgVectorRetrievalAdapter(RetrievalPort):
                             see the module docstring for why there is no branch.
             top_k:          Maximum number of results to return.
 
+        If the index scan returns fewer than ``top_k`` rows and the scope is not
+        empty, the exact query re-runs and its rows replace the partial ones.
+
         Returns:
             list[RetrievedChunk] ordered by cosine similarity DESC.
             Empty list if no matching chunks, if the scope is empty, or if the
@@ -142,16 +175,23 @@ class PgVectorRetrievalAdapter(RetrievalPort):
         # repr(float(v)) preserves full precision and pgvector accepts sci-notation.
         qvec_literal = "[" + ",".join(repr(float(v)) for v in query_vector) + "]"
 
-        rows = (
-            await self._conn.execute(
-                _SQL_SEMANTIC_SEARCH,
-                {
-                    "qvec": qvec_literal,
-                    "cids": _uuid_scope(collection_ids),
-                    "k": top_k,
-                },
-            )
-        ).fetchall()
+        params = {
+            "qvec": qvec_literal,
+            "cids": _uuid_scope(collection_ids),
+            "k": top_k,
+        }
+        rows = (await self._conn.execute(_SQL_SEMANTIC_SEARCH, params)).fetchall()
+
+        # The index scan may have dropped candidates AFTER the collection filter (see
+        # _SQL_SEMANTIC_SEARCH_EXACT). Fewer than top_k rows therefore does not mean
+        # the scope has no more matches. An empty scope cannot match anything, so it
+        # skips the second query; the scope clause itself still ran above.
+        exact_fallback = len(rows) < top_k and bool(params["cids"])
+        if exact_fallback:
+            rows = (await self._conn.execute(_SQL_SEMANTIC_SEARCH_EXACT, params)).fetchall()
+        # On the CURRENT span (the retriever's ``rag.semantic_search``), so the port
+        # keeps its signature. A boolean: no ids, no question text.
+        trace.get_current_span().set_attribute("rag.semantic_exact_fallback", exact_fallback)
 
         return [
             RetrievedChunk(
