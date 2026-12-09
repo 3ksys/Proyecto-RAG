@@ -233,6 +233,12 @@ verificó que siguiera abierto.
   (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
   toca ese archivo. **Chico**: darle margen al timeout o no depender del reloj. Gates de
   `ingesta-xls`, 2026-10-28.
+- [ ] **T-09** Antes de subir RDS a pgvector 1.x, rediseñar el fallback exacto de
+  `retrieval_adapter.py`. En 1.0.0 `hnsw.iterative_scan` vale `strict_order` por defecto: el índice
+  devuelve `top_k` filas aproximadas y el fallback (`len(rows) < top_k`) nunca se dispara. Reproducido
+  en 2 de 6 corridas de `test_narrow_scope_far_from_query_still_returns_its_top_k`; dev corre 0.8.1.
+  Mientras tanto la imagen de tests y CI está fijada en `pgvector/pgvector:0.8.1-pg16`; al subir de
+  versión, subirla junto con RDS. **Medio**. Ticket #55910, 2026-12-09.
 
 ## Proceso
 

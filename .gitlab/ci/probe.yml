@@ -105,7 +105,7 @@ probe:services:
     DISABLE_INSTALL_DEMO_CONFIG: "true"
     OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
   services:
-    - name: pgvector/pgvector:pg16
+    - name: pgvector/pgvector:0.8.1-pg16
       alias: postgres
     - name: valkey/valkey:8.0
       alias: valkey

@@ -51,7 +51,7 @@ pytestmark = pytest.mark.integration
 
 # pgvector/pgvector:pg16 = postgres:16 + pgvector binaries. The B4 migration runs
 # CREATE EXTENSION IF NOT EXISTS vector, then uses the vector(1024) type.
-_PG_IMAGE = "pgvector/pgvector:pg16"
+_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"

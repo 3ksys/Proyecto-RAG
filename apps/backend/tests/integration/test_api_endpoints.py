@@ -1019,7 +1019,7 @@ def test_get_formats_no_auth_returns_401(no_auth_client: TestClient) -> None:
 # tests/integration/test_upload_source_endpoint.py.
 # ---------------------------------------------------------------------------
 
-_DUP_PG_IMAGE = "pgvector/pgvector:pg16"
+_DUP_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _DUP_OWNER_USER = "postgres"
 _DUP_OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DUP_DB_NAME = "mobeats_kb"
