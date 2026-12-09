@@ -7,10 +7,23 @@ mobeats_kb.infrastructure or any vendor SDK.
 
 Fail-closed: LLMUnavailableError and LLMResponseError are NOT caught here —
 they propagate to the caller (LangGraph error handler or the router).
+
+SEARCH TERMS (bm25-terminos-de-busqueda, ticket #55910). BM25 over the whole
+question lets the words that only express the request win: "documentación" is in
+1176 chunks and template chunks repeat it, so "documentación de ripio" ranked the
+four Ripio chunks below generic ones. The same tool call returns ``search_terms``,
+the words that identify WHAT is searched, and BM25 searches those
+(``lexical_query``). A deterministic guard keeps only tokens that appear in the
+text being retrieved, so the LLM can REMOVE words from the lexical query but never
+add one. The tradeoff, accepted: if the LLM drops a real content word, BM25 recall
+drops for that query. The semantic branch is untouched (it embeds the whole
+retrieval text), and when no term survives BM25 falls back to that text.
 """
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -21,6 +34,10 @@ from mobeats_kb.rag.history import history_block, history_chars
 from mobeats_kb.rag.state import RAGState
 
 _TRACER_NAME = __name__
+
+# ``maxLength`` is a request to the provider, not a guarantee: the node enforces
+# the same limit itself and ignores longer search terms.
+_SEARCH_TERMS_MAX_CHARS = 200
 
 _ANALYZE_QUERY_TOOL: dict[str, Any] = {
     "name": "analyze_query",
@@ -34,6 +51,10 @@ _ANALYZE_QUERY_TOOL: dict[str, Any] = {
             },
             "filters": {
                 "type": "object",
+            },
+            "search_terms": {
+                "type": "string",
+                "maxLength": _SEARCH_TERMS_MAX_CHARS,
             },
         },
         "required": ["intent"],
@@ -52,7 +73,14 @@ _SYSTEM_PROMPT = (
     "TIEBREAK (mandatory): if it is genuinely unclear whether the question is aggregate or "
     "a specific-record lookup, classify it as 'query', never 'aggregate'. Under-refusal is "
     "the safer failure mode — a wrongly-refused specific lookup is worse than a wrongly-"
-    "answered aggregate."
+    "answered aggregate.\n\n"
+    "SEARCH TERMS. Fill 'search_terms' with the words of the question that identify WHAT "
+    "is being searched: names, entities, products, topics. Leave out the words that only "
+    "express the request itself (e.g. 'documentación', 'info', 'información', 'tenemos', "
+    "'hay', 'qué tenés de') and stopwords. Copy each word exactly as it appears in the "
+    "question: no synonyms, no translations, no words that are not in it. If a request "
+    "word is actually the topic (e.g. 'documentación técnica de la API'), keep the words "
+    "that identify that topic."
 )
 
 # Follow-ups only (design D5). The rewrite rides in the SAME tool call: no second
@@ -79,7 +107,8 @@ _FOLLOWUP_SYSTEM_PROMPT = (
     "'standalone_question' MUST name the relevant document(s) from that turn's "
     "'cited_sources'. If the current question is already "
     "self-contained, return it UNCHANGED: a change of topic must not be contaminated by "
-    "the history."
+    "the history. In a follow-up, take 'search_terms' from the 'standalone_question' "
+    "(the current question when it is unchanged), never from the history."
 )
 
 
@@ -98,6 +127,42 @@ def _followup_tool() -> dict[str, Any]:
     }
 
 
+def _fold(token: str) -> str:
+    """Case- and accent-insensitive comparison key: casefold, then strip the
+    combining marks NFKD separates ("Documentación" -> "documentacion")."""
+    decomposed = unicodedata.normalize("NFKD", token.casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _tokens(text: str) -> list[str]:
+    # NFC first: a decomposed accent is not ``\w``, and would split the word.
+    return re.findall(r"\w+", unicodedata.normalize("NFC", text))
+
+
+def _lexical_query(search_terms: object, retrieval_text: str) -> tuple[str | None, int]:
+    """Guard the LLM's ``search_terms`` against the text being retrieved.
+
+    Returns ``(lexical_query, dropped)``: the surviving tokens, in the LLM's order,
+    spelled as the LLM wrote them, without repeats (``None`` when none survives or
+    the field is unusable), and how many tokens were rejected for not appearing in
+    ``retrieval_text``. A non-string, blank or over-limit value is ignored whole.
+    """
+    if not isinstance(search_terms, str) or not search_terms.strip():
+        return None, 0
+    if len(search_terms) > _SEARCH_TERMS_MAX_CHARS:
+        return None, 0
+    allowed = {_fold(token) for token in _tokens(retrieval_text)}
+    kept: dict[str, str] = {}
+    dropped = 0
+    for token in _tokens(search_terms):
+        key = _fold(token)
+        if key not in allowed:
+            dropped += 1
+        elif key not in kept:
+            kept[key] = token
+    return (" ".join(kept.values()) or None), dropped
+
+
 def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
     """Return an async RAG node that classifies intent and extracts filters.
 
@@ -106,7 +171,9 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
 
     Returns:
         An async callable suitable for use as a LangGraph node.
-        The node returns a partial state dict with keys: intent, filters.
+        The node returns a partial state dict with keys: intent, filters, and
+        optionally retrieval_question (follow-up rewrite) and lexical_query
+        (guarded search terms).
     """
 
     async def query_analyzer(state: RAGState) -> dict[str, Any]:
@@ -144,13 +211,24 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             too_long = isinstance(rewrite, str) and len(rewrite) > _STANDALONE_QUESTION_MAX_CHARS
             if isinstance(rewrite, str) and rewrite.strip() and not too_long:
                 update["retrieval_question"] = rewrite
-            # Sizes and a flag only: never the rewrite, the question or history text.
+            # Checked against the text actually retrieved: the rewrite when one was
+            # applied, else the question. Nothing written when no term survives, so
+            # the lexical branch falls back to that same text.
+            lexical_query, dropped = _lexical_query(
+                result.get("search_terms"), update.get("retrieval_question", question)
+            )
+            if lexical_query is not None:
+                update["lexical_query"] = lexical_query
+            # Sizes and flags only: never the rewrite, the search terms, the question
+            # or history text.
             # The rewrite has no span of its own (same LLM call); its cost shows as
             # this span's duration on follow-ups.
             span.set_attribute(
                 "rag.rewrite.applied", update.get("retrieval_question", question) != question
             )
             span.set_attribute("rag.rewrite.too_long", too_long)
+            span.set_attribute("rag.search_terms.applied", lexical_query is not None)
+            span.set_attribute("rag.search_terms.dropped", dropped)
             span.set_attribute("rag.history.turns", len(history))
             span.set_attribute("rag.history.chars", history_chars(history))
             return update

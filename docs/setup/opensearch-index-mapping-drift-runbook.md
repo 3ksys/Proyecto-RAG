@@ -59,13 +59,15 @@ Nivel **ERROR**, no WARNING, y el nivel es funcional: **OTel está apagado por d
 chart (dev exporta trazas a signoz-dev, pero una traza se lee, no alerta), así que donde los
 atributos de span son un no-op **esta línea de log es la única señal que llega a un operador**.
 
-En la traza (si OTel está prendido) el span `rag.retriever` lleva:
+En la traza (si OTel está prendido) el span `rag.lexical_search` lleva (desde
+`bm25-terminos-de-busqueda` es el span propio del nodo léxico; antes estos atributos iban en
+`rag.retriever`):
 
 | Atributo | Qué distingue |
 |---|---|
 | `rag.lexical_degraded = true` | la rama léxica no funcionó |
 | `rag.lexical_degraded_reason = "StaleSearchIndexError"` | **no se arregla reintentando** — es migración de datos, no infra caída |
-| `rag.lexical_hits_count = 0` | por sí solo **no** distingue nada: vale para las tres causas |
+| `rag.hits_count = 0` | por sí solo **no** distingue nada: vale para las tres causas |
 | `rag.collection_scope_size = 0` | tercera causa: el sujeto no tiene ninguna carpeta habilitada |
 
 ### 2.b — Preguntándole al índice

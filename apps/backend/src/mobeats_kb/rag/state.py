@@ -56,6 +56,14 @@ class RAGState(TypedDict, total=False):
                         and a non-empty rewrite. It MUST NOT influence
                         ``collection_ids`` or any filter: an injection through the
                         history can change WHAT is searched, never WHERE.
+        lexical_query:  The words BM25 searches by (bm25-terminos-de-busqueda): the
+                        query_analyzer's ``search_terms`` after its deterministic
+                        guard kept only the tokens present in the retrieval text.
+                        The caller does NOT initialise it: ABSENT means "BM25
+                        searches ``retrieval_text(state)``", so a pre-filled
+                        question would silently bypass a follow-up's rewrite. Only
+                        the lexical branch reads it; the embedding never does. Like
+                        ``retrieval_question``, it MUST NOT influence any filter.
         history:        Prior visible turns (ascending), each a ``HistoryTurn``;
                         ``[]`` on a new question. Graph-internal: MUST NOT travel in
                         any response nor be persisted.
@@ -125,6 +133,7 @@ class RAGState(TypedDict, total=False):
 
     question: str
     retrieval_question: str
+    lexical_query: str
     history: list[HistoryTurn]
     collection_ids: tuple[str, ...]
     org_id: str

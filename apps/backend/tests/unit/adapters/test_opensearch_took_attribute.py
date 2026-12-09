@@ -8,8 +8,8 @@ pgvector. The span duration mixes the server's BM25 time with connection, TLS
 and SigV4 (aiohttp sends ``Connection: close``). ``took`` is the server's own
 number, so the difference between the two is the client-side cost.
 
-The attribute is set by the adapter on the CURRENT span (the retriever opens
-``rag.lexical_search`` around the call), only after the call succeeded: a
+The attribute is set by the adapter on the CURRENT span (the lexical retriever
+node's own span, ``rag.lexical_search``, open around the call), only after the call succeeded: a
 degraded lexical branch MUST NOT carry it, and a missing ``took`` MUST NOT be
 reported as ``0``.
 """
@@ -30,8 +30,7 @@ from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
     COLLECTION_FILTER_FIELD,
     OpenSearchSearchAdapter,
 )
-from mobeats_kb.ports.retrieval_port import RetrievedChunk
-from mobeats_kb.rag.nodes.retriever import make_retriever
+from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
 
 _TOOK_ATTR = "opensearch.took_ms"
 _INDEX = "mobeats-kb-chunks"
@@ -85,18 +84,10 @@ def _adapter(
 
 
 async def _run_retriever(search: OpenSearchSearchAdapter) -> dict[str, Any]:
-    embedding = MagicMock()
-    retrieval = MagicMock()
-    retrieval.semantic_search = AsyncMock(
-        return_value=[
-            RetrievedChunk(chunk_id="c1", text="t", source_url="s3://b/d", chunk_index=0, score=0.9)
-        ]
-    )
-    node = make_retriever(embedding=embedding, retrieval=retrieval, search=search)
+    node = make_lexical_retriever(search)
     return await node(
-        {  # type: ignore[typeddict-item]
+        {
             "question": "q",
-            "query_embedding": (0.1,) * 8,
             "collection_ids": ("col-1",),
             "org_id": "org-1",
             "top_k": 5,
@@ -139,11 +130,9 @@ async def test_lexical_search_span_has_no_took_when_lexical_degrades(
     result = await _run_retriever(adapter)
 
     assert result["lexical_hits"] == []
-    retriever_span = next(
-        s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever"
-    )
-    assert retriever_span.attributes["rag.lexical_degraded"] is True
-    assert _TOOK_ATTR not in _lexical_span(span_exporter).attributes
+    lexical_span = _lexical_span(span_exporter)
+    assert lexical_span.attributes["rag.lexical_degraded"] is True
+    assert _TOOK_ATTR not in lexical_span.attributes
 
 
 @pytest.mark.asyncio

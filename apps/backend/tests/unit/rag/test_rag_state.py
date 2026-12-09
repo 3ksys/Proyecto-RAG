@@ -18,6 +18,7 @@ from mobeats_kb.rag.state import RAGState
 _SPEC_FIELDS = (
     "question",
     "retrieval_question",
+    "lexical_query",
     "history",
     "collection_ids",
     "org_id",
@@ -72,6 +73,15 @@ def test_ragstate_history_is_a_list_of_question_answer_turns() -> None:
     keys = {"question", "answer", "source_collection_ids", "cited_sources"}
     assert set(HistoryTurn.__annotations__) == keys
     assert HistoryTurn.__required_keys__ == frozenset(keys)
+
+
+def test_ragstate_lexical_query_is_an_optional_str() -> None:
+    """``lexical_query`` (bm25-terminos-de-busqueda) is a plain ``str`` key that only
+    the query_analyzer writes; absent means "BM25 searches the retrieval text"."""
+    hints = get_type_hints(RAGState)
+
+    assert hints["lexical_query"] is str
+    assert "lexical_query" not in RAGState.__required_keys__
 
 
 def test_ragstate_query_embedding_is_a_read_only_float_sequence() -> None:
