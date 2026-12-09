@@ -30,6 +30,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/specs/custom-spans-llm-rag/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-21-evaluacion-de-respuestas/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/evaluacion-de-respuestas/archive-report` (Engram).
 > Ajuste de archivado: dos citas por número de línea rancias de `tests/unit/observability/test_pipeline_span.py`, heredadas del spec principal, se re-midieron (`:132` → `:215`, `:253` → `:304`).
+>
+> **Modificado por `bm25-terminos-de-busqueda`** (carril Medio, archivado el 2026-12-09; Tekiio #55910). **Modificó 3**: `span-rag-retriever-emite-hit-counts-y-embed-model`, `spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`, `lexical-search-expone-el-took-del-servidor`. **Agregó 1**: `span-query-analyzer-marca-los-terminos-de-busqueda`.
+> Delta de origen: `openspec/changes/archive/2026-12-09-bm25-terminos-de-busqueda/specs/custom-spans-llm-rag/spec.md`. Evidencia: review de 1 lente (reliability, 0 severos) registrado en
+> `openspec/metrics/sdd-cycle-times.jsonl` (el cambio no tiene carpeta `reviews/`) y `sdd/bm25-terminos-de-busqueda/archive-report` (Engram).
+> Archivado con las tareas 5 y 10 abiertas (arnés de integración y suite completa, a cargo del pipeline de CI) para destrabar `check-spec-citations.py`.
 
 | Campo | Valor |
 |-------|-------|
@@ -204,14 +209,17 @@ MUST NOT modificar la firma ni el valor de retorno del nodo (nota superada por `
 
 ### Requirement: span-rag-retriever-emite-hit-counts-y-embed-model
 
-`apps/backend/src/mobeats_kb/rag/nodes/retriever.py` MUST importar `from opentelemetry import trace` y abrir un span `rag.retriever` DENTRO del cuerpo del nodo. El span MUST setear:
+`apps/backend/src/mobeats_kb/rag/nodes/retriever.py` MUST importar `from opentelemetry import trace` y abrir un span `rag.retriever` DENTRO del cuerpo del nodo semántico (`make_semantic_retriever`). El span MUST setear:
 
 - `rag.node` — string literal `"retriever"`
 - `rag.semantic_hits_count` — int, `len(semantic_hits)` tras la búsqueda semántica
-- `rag.lexical_hits_count` — int, `len(lexical_hits)` tras la búsqueda léxica
+- `rag.collection_scope_size` — int, tamaño del conjunto de colecciones del scope
 - `rag.embed_model` — string, de `getattr(embedding, "_model", "bge-m3")` o equivalente según cómo el nodo accede al modelo del embedding adapter
 
-Como el span se abre DENTRO del contexto del nodo, los spans `rag.semantic_search` y `rag.lexical_search` (ver `§spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`) MUST ser sus hijos directos, y los spans auto-instrumentados de SQLAlchemy (búsqueda vectorial) y OpenSearch (búsqueda léxica) que ocurren en el `asyncio.gather(...)` MUST descender de `rag.retriever` — la jerarquía de los auto-instrumentados se verifica en el test de integración de F1 (§6.3 del design), no en el unit test de esta capability. El retriever MUST NOT emitir el span del embedding: ese paso ocurre antes, en el nodo `embedder`.
+Como el span se abre DENTRO del contexto del nodo, el span `rag.semantic_search` (ver `§spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`) MUST ser su hijo directo, y los spans auto-instrumentados de SQLAlchemy (búsqueda vectorial) MUST descender de `rag.retriever`. `rag.retriever` MUST NOT llevar `rag.lexical_hits_count` ni los atributos `rag.lexical_degraded*`: la rama léxica es otro nodo y su span propio es `rag.lexical_search` — la jerarquía de los auto-instrumentados se verifica en el test de integración de F1 (§6.3 del design), no en el unit test de esta capability. El retriever MUST NOT emitir el span del embedding: ese paso ocurre antes, en el nodo `embedder`.
+
+(Previously, `bm25-terminos-de-busqueda`: el nodo corría las dos búsquedas, `rag.retriever` llevaba
+`rag.lexical_hits_count` y los dos spans de búsqueda eran sus hijos.)
 
 (Previously: el escenario feliz mockeaba el embedding adapter para devolver el vector, porque el
 retriever embebía la pregunta; los auto-instrumentados "anidaban bajo" `rag.retriever` sin spans de
@@ -220,14 +228,14 @@ búsqueda intermedios.)
 #### Scenario: retriever emite span rag.retriever con hit counts correctos
 
 - **GIVEN** el fixture `span_exporter` activo
-- **AND** el nodo `retriever` instanciado con mocks: semantic search devuelve 5 chunks; lexical search devuelve 3 chunks
+- **AND** los nodos semántico y léxico instanciados con mocks: semantic search devuelve 5 chunks; lexical search devuelve 3 chunks
 - **AND** un `RAGState` válido con `question = "¿Cómo configuro el SSO?"` y `query_embedding` ya calculado
 - **WHEN** `await node(state)`
 - **THEN** el span `rag.retriever` está en `get_finished_spans()`
 - **AND** `span.attributes['rag.semantic_hits_count'] == 5`
-- **AND** `span.attributes['rag.lexical_hits_count'] == 3`
+- **AND** `'rag.lexical_hits_count' not in span.attributes`, y el span `rag.lexical_search` lleva `rag.node == "lexical_retriever"` y `rag.hits_count == 3`
 - **AND** `span.attributes['rag.embed_model']` es un string no vacío
-- _Verificacion pytest:_ `test_retriever_emits_rag_retriever_span_with_hit_counts` — test EXISTENTE, **fixture modificado** (vector en el state)
+- _Verificacion pytest:_ `test_retriever_emits_rag_retriever_span_with_hit_counts` — test EXISTENTE, **cuerpo modificado** (dos nodos)
 
 #### Scenario: retriever sin TracerProvider no falla (no-op)
 
@@ -626,48 +634,59 @@ el texto de la pregunta ni el vector.
 
 ### Requirement: spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever
 
-El retriever MUST abrir un span `rag.semantic_search` alrededor de `RetrievalPort.semantic_search` y
-un span `rag.lexical_search` alrededor de `SearchPort.lexical_search`, cada uno DENTRO de la rama que
-corre en el `asyncio.gather`, de modo que:
+El nodo semántico MUST abrir un span `rag.semantic_search` alrededor de
+`RetrievalPort.semantic_search`, hijo directo de `rag.retriever`. El nodo léxico
+(`make_lexical_retriever`) MUST abrir `rag.lexical_search` como **su propio span de nodo**, alrededor
+de `SearchPort.lexical_search`, de modo que:
 
-- los dos sean hijos directos de `rag.retriever` aunque corran concurrentes;
-- sus intervalos de tiempo se **solapen** (la concurrencia se conserva; un span no envuelve el
-  `gather` entero);
-- `rag.lexical_search` se exporte también cuando la rama léxica degrada (su duración cubre el intento
-  fallido); los atributos `rag.lexical_degraded*` siguen en `rag.retriever`;
-- cada uno lleve `rag.hits_count` (int) y **ningún** atributo con un identificador de colección, de
-  organización ni el texto de la pregunta (misma regla que `§span-raiz-rag-pipeline-en-query-router`).
+- `rag.lexical_search` sea hermano de `rag.retriever` bajo el span activo del grafo (`rag.pipeline`),
+  no su hijo: la rama léxica es otro nodo del grafo;
+- en una repregunta, donde las dos búsquedas comparten superstep, los intervalos de
+  `rag.semantic_search` y `rag.lexical_search` se **solapen**;
+- `rag.lexical_search` lleve `rag.node = "lexical_retriever"`, `rag.hits_count` (int) y
+  `rag.collection_scope_size` (int), y se exporte también cuando la rama léxica degrada, con
+  `rag.lexical_degraded = true` y `rag.lexical_degraded_reason` **en este mismo span**;
+- `rag.semantic_search` lleve `rag.hits_count` (int);
+- ninguno lleve un atributo con un identificador de colección, de organización, el texto de la
+  pregunta ni la `lexical_query` (misma regla que `§span-raiz-rag-pipeline-en-query-router`).
 
-#### Scenario: los spans de búsqueda son hijos de rag.retriever y se solapan
+El nombre `rag.lexical_search` se conserva: los paneles y consultas de trazas que lo leen siguen
+valiendo.
 
-- **GIVEN** el fixture `span_exporter` y ports de búsqueda falsos que tardan 50 ms cada uno
-- **WHEN** `await retriever_node(state)`
-- **THEN** `rag.semantic_search` y `rag.lexical_search` tienen como padre el span `rag.retriever`
-- **AND** el inicio de cada uno es anterior al fin del otro
+(Previously, `bm25-terminos-de-busqueda`: los dos spans eran hijos directos de `rag.retriever`, que
+corría las dos búsquedas en un `asyncio.gather`, y los atributos `rag.lexical_degraded*` iban en
+`rag.retriever`.)
+
+#### Scenario: en una repregunta los spans de búsqueda se solapan con la jerarquía nueva
+
+- **GIVEN** el fixture `span_exporter`, ports de búsqueda falsos que tardan 50 ms cada uno, y el grafo real con `followup=True` invocado dentro de un span `rag.pipeline`
+- **WHEN** `await graph.ainvoke(state)`
+- **THEN** `rag.semantic_search` tiene como padre `rag.retriever`, y `rag.retriever` y `rag.lexical_search` tienen como padre `rag.pipeline`
+- **AND** el inicio de cada búsqueda es anterior al fin de la otra
 - **AND** `rag.hits_count` coincide con lo que devolvió cada port
-- _Verificacion pytest:_ `test_retriever_emits_search_spans_parented_and_overlapping`
+- _Verificacion pytest:_ `test_retriever_emits_search_spans_parented_and_overlapping` — test EXISTENTE, **cuerpo modificado** (grafo real); y `test_rag_pipeline_span_nesting_all_spans_share_trace_id` (`tests/unit/observability/test_span_nesting.py`) agrega `rag.lexical_search` a los hijos de `rag.pipeline`
 
-#### Scenario: la rama léxica degradada igual exporta su span
+#### Scenario: la rama léxica degradada igual exporta su span, con la degradación en él
 
 - **GIVEN** `SearchPort.lexical_search` lanza una excepción
-- **WHEN** `await retriever_node(state)`
-- **THEN** `rag.lexical_search` está en `get_finished_spans()` con padre `rag.retriever`
+- **WHEN** `await lexical_retriever(state)`
+- **THEN** `rag.lexical_search` está en `get_finished_spans()` con `rag.lexical_degraded == true`, `rag.lexical_degraded_reason == "RuntimeError"` y sin `opensearch.took_ms`
 - **AND** el nodo retorna `lexical_hits == []`, como hoy
-- _Verificacion pytest:_ `test_lexical_search_span_is_exported_when_lexical_degrades`
+- _Verificacion pytest:_ `test_lexical_search_span_is_exported_when_lexical_degrades` — test EXISTENTE, **cuerpo modificado**
 
-#### Scenario: ningún span de búsqueda lleva ids de colección ni la pregunta
+#### Scenario: ningún span de búsqueda lleva ids de colección, la pregunta ni los términos
 
-- **GIVEN** un scope de colecciones con ids conocidos y una pregunta conocida
-- **WHEN** `await retriever_node(state)`
-- **THEN** ningún valor de atributo de `rag.semantic_search` ni `rag.lexical_search` contiene esos ids, el `org_id` ni la pregunta
-- _Verificacion pytest:_ `test_search_spans_never_carry_a_collection_id`
+- **GIVEN** un scope de colecciones con ids conocidos, una pregunta conocida y una `lexical_query` conocida
+- **WHEN** corren los dos nodos de búsqueda
+- **THEN** ningún valor de atributo de `rag.retriever`, `rag.semantic_search` ni `rag.lexical_search` contiene esos ids, el `org_id`, la pregunta ni la `lexical_query` (que sí llegó a `lexical_search`)
+- _Verificacion pytest:_ `test_search_spans_never_carry_a_collection_id` — test EXISTENTE, **cuerpo modificado**
 
 #### Scenario: spans de búsqueda sin TracerProvider no fallan (no-op)
 
 - **GIVEN** ningún `TracerProvider` registrado
-- **WHEN** `await retriever_node(state)`
-- **THEN** retorna su delta sin lanzar excepción
-- _Verificacion pytest:_ `test_retriever_works_without_tracer_provider` — test EXISTENTE, sin cambios
+- **WHEN** corren los dos nodos de búsqueda
+- **THEN** retornan su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_retriever_works_without_tracer_provider` — test EXISTENTE, **cuerpo modificado** (dos nodos)
 
 ---
 
@@ -685,15 +704,15 @@ colección, `org_id` ni la pregunta. `rag.hits_count` ya existe en `rag.lexical_
 #### Scenario: el took de la respuesta llega al span rag.lexical_search
 
 - **GIVEN** el fixture `span_exporter` y un cliente OpenSearch falso cuya respuesta trae `took: 1873` y dos hits
-- **WHEN** el retriever ejecuta la rama léxica con ese adapter
+- **WHEN** el nodo `lexical_retriever` ejecuta la búsqueda con ese adapter
 - **THEN** `rag.lexical_search` lleva `opensearch.took_ms == 1873` y `rag.hits_count == 2`
 - _Verificacion pytest:_ `test_lexical_search_span_carries_opensearch_took_ms` (`tests/unit/adapters/test_opensearch_took_attribute.py`)
 
 #### Scenario: rama léxica degradada no lleva took
 
 - **GIVEN** un cliente falso que lanza, y en otra parametrización una respuesta con 0 hits que dispara `StaleSearchIndexError`
-- **WHEN** el retriever ejecuta la rama léxica
-- **THEN** `rag.lexical_search` se exporta sin la clave `opensearch.took_ms` (ausente, no `0`)
+- **WHEN** el nodo `lexical_retriever` ejecuta la búsqueda
+- **THEN** `rag.lexical_search` se exporta con `rag.lexical_degraded == true` y sin la clave `opensearch.took_ms` (ausente, no `0`)
 - _Verificacion pytest:_ `test_lexical_search_span_has_no_took_when_lexical_degrades`
 
 #### Scenario: respuesta sin took
@@ -705,10 +724,10 @@ colección, `org_id` ni la pregunta. `rag.hits_count` ya existe en `rag.lexical_
 
 #### Scenario: ningún span del pipeline lleva la pregunta ni un id de colección
 
-- **GIVEN** el grafo real con ports falsos y un adapter léxico que fija `opensearch.took_ms`
+- **GIVEN** el grafo real con ports falsos, un adapter léxico que fija `opensearch.took_ms` y un analyzer que devuelve `search_terms` que sobreviven a la guarda
 - **WHEN** `await graph.ainvoke(state)` dentro de `rag.pipeline`
-- **THEN** ningún atributo de ningún span `rag.*` contiene la pregunta ni un id de colección
-- _Verificacion pytest:_ `test_no_pipeline_span_carries_the_question_or_a_collection_id` (`tests/unit/observability/test_rag_node_spans.py`) — test EXISTENTE, MUST seguir verde
+- **THEN** ningún atributo de ningún span `rag.*` contiene la pregunta, un id de colección ni la `lexical_query`, y `rag.query_analyzer` lleva `rag.search_terms.applied == true`
+- _Verificacion pytest:_ `test_no_pipeline_span_carries_the_question_or_a_collection_id` (`tests/unit/observability/test_rag_node_spans.py`) — test EXISTENTE, **cuerpo modificado** (términos de búsqueda)
 
 ---
 
@@ -761,6 +780,24 @@ de la pregunta reescrita.
 - **WHEN** termina el turno
 - **THEN** `query.transport == "json"`, `rag.history.turns == 0`, y `rag.stream.ttft_ms` y `rag.stream.outcome` no se invocaron con `set_attribute`
 - _Verificación pytest (unit):_ `test_json_turn_span_sets_no_stream_attributes`
+
+---
+
+### Requirement: span-query-analyzer-marca-los-terminos-de-busqueda
+
+El span `rag.query_analyzer` MUST setear `rag.search_terms.applied` (bool): `true` sólo si el nodo
+escribió `lexical_query`; y `rag.search_terms.dropped` (int): cuántos tokens de `search_terms`
+rechazó la guarda por no aparecer en el texto recuperado (`0` cuando el campo falta o se ignoró
+entero). Ningún atributo MUST llevar el texto de `search_terms`, de `lexical_query` ni de la pregunta:
+solo tamaños y flags, como el resto de este span.
+
+#### Scenario: el span marca los términos sin su texto
+
+- **GIVEN** el fixture `span_exporter` y `question = "documentación de ripio"`
+- **WHEN** el analyzer devuelve `search_terms = "ripio wallet cripto"`, o `"wallet"`, o ningún `search_terms`, o uno en blanco
+- **THEN** `rag.search_terms.applied` es `true`/`false`/`false`/`false` y `rag.search_terms.dropped` es `2`/`1`/`0`/`0`
+- **AND** ningún atributo contiene `ripio`, `wallet` ni `documentación`
+- _Verificacion pytest (mutación: no contar los descartados):_ `test_query_analyzer_span_marks_the_search_terms_without_their_text` (`tests/unit/observability/test_rag_node_spans.py`)
 
 ---
 

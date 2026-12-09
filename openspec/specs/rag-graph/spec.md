@@ -42,6 +42,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/rag-graph/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `bm25-terminos-de-busqueda`** (carril Medio, archivado el 2026-12-09; Tekiio #55910). **Modificó 5**: `ragstate-typeddict-define-el-contrato-del-grafo`, `build-graph-compila-un-grafo-invocable`, `route-functions-son-puras-y-deterministas`, `query-analyzer-clasifica-intent-y-extrae-filtros`, `query-analyzer-y-embedder-corren-concurrentes`. **Agregó 1**: `query-analyzer-extrae-terminos-de-busqueda-validados`.
+> Delta de origen: `openspec/changes/archive/2026-12-09-bm25-terminos-de-busqueda/specs/rag-graph/spec.md`. Evidencia: review de 1 lente (reliability, 0 severos) registrado en
+> `openspec/metrics/sdd-cycle-times.jsonl` (el cambio no tiene carpeta `reviews/`) y `sdd/bm25-terminos-de-busqueda/archive-report` (Engram).
+> Archivado con las tareas 5 y 10 abiertas (arnés de integración y suite completa, a cargo del pipeline de CI) para destrabar `check-spec-citations.py`.
 
 | Campo | Valor |
 |-------|-------|
@@ -92,14 +97,22 @@ Runner: `uv run pytest apps/backend/tests/unit/rag/ apps/backend/tests/integrati
 ### Requirement: ragstate-typeddict-define-el-contrato-del-grafo
 
 `RAGState` MUST ser un `TypedDict` con `total=False` (todos los campos opcionales)
-definido en `mobeats_kb.rag.state`. MUST incluir exactamente los siguientes 24 campos
+definido en `mobeats_kb.rag.state`. MUST incluir exactamente los siguientes 25 campos
 con los tipos indicados:
 
 - `question: str` — pregunta del usuario o descripcion del test case, **tal como la escribió**; es la
   que ve el generador y la que se persiste
-- `retrieval_question: str` — la pregunta que alimenta embedding y búsqueda léxica. El llamador la
+- `retrieval_question: str` — la pregunta que alimenta el embedding y, cuando no hay `lexical_query`,
+  la búsqueda léxica. El llamador la
   inicializa igual a `question`; el `query_analyzer` la sobrescribe **sólo** en una repregunta con
   historial y una reescritura no vacía. MUST NOT influir en `collection_ids` ni en ningún filtro
+- `lexical_query: str` — los términos por los que busca BM25: los `search_terms` del
+  `query_analyzer` que sobrevivieron a su guarda (`§query-analyzer-extrae-terminos-de-busqueda-validados`).
+  El llamador MUST NOT inicializarla: **ausente** significa "la búsqueda léxica usa
+  `retrieval_question` (o `question`)". Prellenarla con la pregunta anularía en silencio la
+  reescritura de una repregunta. La lee solo la rama léxica; el embedding nunca. MUST NOT influir
+  en `collection_ids` ni en ningún filtro. SOLO interno al grafo: MUST NOT viajar en ninguna
+  respuesta ni persistirse
 - `history: list[HistoryTurn]` — turnos previos visibles para el lector, en orden ascendente, cada
   uno `{"question": str, "answer": str, "source_collection_ids": tuple[str, ...],
   "cited_sources": tuple[str, ...]}` con la respuesta ya truncada, sin marcadores de cita y no
@@ -152,6 +165,9 @@ MUST NOT incluir campos adicionales no listados: langgraph descarta en silencio 
 un nodo devuelva y el `TypedDict` no declare, asi que la lista ES el contrato. `total=False` permite
 actualizaciones parciales por nodo (patron LangGraph).
 
+(Previously, `bm25-terminos-de-busqueda`: 24 campos, sin `lexical_query`; la búsqueda léxica
+buscaba siempre `retrieval_question`.)
+
 (Previously, `streaming-e-hilo-de-conversacion`: 22 campos, sin `history` ni `retrieval_question`; el
 embedder y la búsqueda léxica leían `question`.)
 
@@ -172,9 +188,9 @@ fuera del caso "antes del reranker".)
 
 - **GIVEN** el modulo `mobeats_kb.rag.state` importado
 - **WHEN** se inspecciona `RAGState.__annotations__`
-- **THEN** contiene exactamente los 24 campos listados (question, retrieval_question, history, collection_ids, org_id, top_k, intent, filters, query_embedding, semantic_hits, lexical_hits, reranked_chunks, answer, sources, source_collection_ids, confidence, usage, test_case, is_valid, issues, suggestions, guard_decision, source_formats, guard_degraded), ni uno mas ni uno menos
+- **THEN** contiene exactamente los 25 campos listados (question, retrieval_question, lexical_query, history, collection_ids, org_id, top_k, intent, filters, query_embedding, semantic_hits, lexical_hits, reranked_chunks, answer, sources, source_collection_ids, confidence, usage, test_case, is_valid, issues, suggestions, guard_decision, source_formats, guard_degraded), ni uno mas ni uno menos
 - **AND** ninguno es requerido (`total=False`) y `RAGState` es subclase de `dict` (verificable con `issubclass(RAGState, dict)`)
-- _Verificacion pytest:_ `test_ragstate_has_all_required_fields` (`tests/unit/rag/test_rag_state.py`) — test EXISTENTE, **cuerpo modificado** (24 campos)
+- _Verificacion pytest:_ `test_ragstate_has_all_required_fields` (`tests/unit/rag/test_rag_state.py`) — test EXISTENTE, **cuerpo modificado** (25 campos)
 
 #### Scenario: query_embedding es una secuencia de floats de solo lectura
 
@@ -217,7 +233,7 @@ fuera del caso "antes del reranker".)
 Es el defecto que ya ocurrió con `guard_degraded`: una clave no declarada se descarta en silencio y
 el retrieval sigue usando la pregunta original sin que nada falle.
 
-- **GIVEN** un grafo con historial cuyo analyzer falso devuelve `standalone_question = "¿cuál es el segundo paso del alta?"`
+- **GIVEN** un grafo con historial cuyo analyzer falso devuelve `standalone_question = "¿cuál es el segundo paso del alta?"` y no devuelve `search_terms`
 - **WHEN** se invoca el grafo con `question = "¿y el segundo?"`
 - **THEN** `embed` y `lexical_search` reciben la pregunta reescrita, y el estado final conserva `question == "¿y el segundo?"`
 - _Verificacion pytest:_ `test_rewritten_question_survives_the_state_merge_and_feeds_retrieval`
@@ -229,6 +245,23 @@ el retrieval sigue usando la pregunta original sin que nada falle.
 - **THEN** son exactamente `question`, `answer`, `source_collection_ids` y `cited_sources`, y las cuatro son requeridas
 - _Verificacion pytest:_ `test_ragstate_history_is_a_list_of_question_answer_turns`
 
+#### Scenario: lexical_query es un str opcional
+
+- **GIVEN** el modulo `mobeats_kb.rag.state` importado
+- **WHEN** se resuelven las anotaciones de `RAGState`
+- **THEN** `lexical_query` esta anotado `str` y no es requerido
+- _Verificacion pytest:_ `test_ragstate_lexical_query_is_an_optional_str` (`tests/unit/rag/test_rag_state.py`)
+
+#### Scenario: los términos de búsqueda sobreviven al merge de estado en una primera pregunta
+
+Misma clase de defecto que `guard_degraded`: si `lexical_query` no estuviera declarada, langgraph la
+descartaría y BM25 seguiría buscando la pregunta entera sin que nada falle.
+
+- **GIVEN** un grafo sin historial cuyo analyzer falso devuelve `search_terms = "ripio"`
+- **WHEN** se invoca con `question = "documentación de ripio"`
+- **THEN** `lexical_search` recibe `"ripio"`, `embed` recibe `"documentación de ripio"`, los `filters` léxicos son `{org_id, collection_id}` sin cambios, y el estado final trae `lexical_query == "ripio"`
+- _Verificacion pytest:_ `test_search_terms_reach_lexical_search_on_a_first_turn` (`tests/unit/rag/test_build_graph.py`)
+
 ---
 
 ### Requirement: build-graph-compila-un-grafo-invocable
@@ -239,21 +272,25 @@ el retrieval sigue usando la pregunta original sin que nada falle.
   `SearchPort`, `RetrievalPort`, `followup: bool` (default `False`) y los opcionales ya existentes
   (LLM por nodo, `source_format_reader`, `aggregate_guard_enabled`).
 - Retornar un grafo compilado LangGraph (`StateGraph(RAGState).compile()`) con exactamente
-  los nodos: `"query_analyzer"`, `"retrieval"`, `"join_analysis_and_retrieval"`, `"generator"`,
-  `"validator"`, `"aggregate_guard"`, `"aggregate_decline"`.
-- Con `followup=False`: tener **dos** nodos de entrada, `"query_analyzer"` y `"retrieval"`, ambos
-  alcanzados desde `START`.
-- Con `followup=True`: tener **un** nodo de entrada, `"query_analyzer"`, y `"retrieval"` alcanzado
-  **después** de él, de modo que la recuperación use la pregunta ya reescrita.
-- `"retrieval"` MUST ejecutar, en este orden y una vez cada uno, el embedder, el retriever y el
-  reranker (`make_embedder`, `make_retriever`, `make_reranker`, sin duplicar su lógica), pasando a
-  cada paso el state con las actualizaciones de los anteriores, y retornar la unión de sus
-  actualizaciones parciales (`query_embedding`, `semantic_hits`, `lexical_hits`,
-  `reranked_chunks`, `confidence`).
-- `"join_analysis_and_retrieval"` MUST correr exactamente una vez por invocación, solo cuando
-  **ambos** `"query_analyzer"` y `"retrieval"` terminaron, en las dos topologías, y MUST retornar
-  `{}` (no escribe state). El ruteo condicional por intent (`route_after_rerank` y el mapeo del kill
-  switch D6) MUST salir de este nodo.
+  los nodos: `"query_analyzer"`, `"semantic_retrieval"`, `"lexical_retrieval"`, `"reranker"`,
+  `"generator"`, `"validator"`, `"aggregate_guard"`, `"aggregate_decline"`.
+- Con `followup=False`: tener **dos** nodos de entrada, `"query_analyzer"` y
+  `"semantic_retrieval"`, ambos alcanzados desde `START`.
+- Con `followup=True`: tener **un** nodo de entrada, `"query_analyzer"`, y `"semantic_retrieval"`
+  alcanzado **después** de él, de modo que el embedding use la pregunta ya reescrita.
+- En las **dos** topologías, `"lexical_retrieval"` MUST alcanzarse **solo** desde
+  `"query_analyzer"` (nunca desde `START`): BM25 busca la `lexical_query` que escribe el analyzer.
+- `"semantic_retrieval"` MUST ejecutar, en este orden y una vez cada uno, el embedder y el
+  retriever semántico (`make_embedder`, `make_semantic_retriever`, sin duplicar su lógica), pasando
+  al segundo el state con la actualización del primero, y retornar la unión de sus actualizaciones
+  parciales (`query_embedding`, `semantic_hits`).
+- `"lexical_retrieval"` MUST ser el nodo de `make_lexical_retriever` y retornar solo `lexical_hits`.
+- `"reranker"` MUST ser el nodo de `make_reranker` y MUST correr exactamente una vez por
+  invocación, solo cuando **ambos** `"semantic_retrieval"` y `"lexical_retrieval"` terminaron
+  (una arista de lista, no dos aristas simples), en las dos topologías. El ruteo condicional por
+  intent (`route_after_rerank` y el mapeo del kill switch D6) MUST salir de este nodo: es la
+  **única** barrera que decide cuándo corre el ruteo, y el `intent` ya está en el state porque
+  `"lexical_retrieval"` solo arranca cuando el analyzer terminó.
 - NO importar `ClaudeAdapter`, `OllamaEmbeddingAdapter`, `PgVectorRetrievalAdapter` ni
   ningun modulo de `mobeats_kb.infrastructure`. La verificacion es `uv run lint-imports`.
 - Ser invocable con `await graph.ainvoke(state: RAGState)` y con
@@ -263,6 +300,12 @@ el retrieval sigue usando la pregunta original sin que nada falle.
 La factory de cada nodo MUST seguir el patron `make_<node>(ports...) -> AsyncCallable[RAGState, dict]`:
 captura los ports en clausura y retorna una funcion async que recibe el state y retorna
 un dict con la actualizacion parcial del state.
+
+(Previously, `bm25-terminos-de-busqueda`: los nodos eran `query_analyzer`, `retrieval` (compuesto:
+embedder → retriever con las dos búsquedas en `asyncio.gather` → reranker) y
+`join_analysis_and_retrieval` (barrera que no escribía state y de la que salía el ruteo), más
+`generator`, `validator`, `aggregate_guard` y `aggregate_decline`; la búsqueda léxica arrancaba
+desde `START` junto al analyzer en una primera pregunta.)
 
 (Previously, `streaming-e-hilo-de-conversacion`: no existía `followup`; la topología era siempre la de
 dos nodos de entrada y la única forma de invocación especificada era `ainvoke`.)
@@ -290,7 +333,8 @@ escenarios de `ainvoke` usaban `project_id`, campo que ya no existe.)
 - **GIVEN** `followup=True`, un `generate_tool` falso que registra su fin y un `embed` falso que registra su inicio
 - **WHEN** `await graph.ainvoke(state)`
 - **THEN** el fin de `generate_tool` precede al inicio de `embed`, y `embed` recibe la pregunta reescrita
-- _Verificacion pytest:_ `test_followup_topology_runs_the_analyzer_before_retrieval`
+- **AND** las aristas de entrada son `START→query_analyzer`, `query_analyzer→semantic_retrieval` y `query_analyzer→lexical_retrieval`
+- _Verificacion pytest:_ `test_followup_topology_runs_the_analyzer_before_retrieval` — test EXISTENTE, **cuerpo modificado** (aristas)
 
 #### Scenario: build_graph no importa infrastructure (import-linter gate)
 
@@ -328,7 +372,7 @@ escenarios de `ainvoke` usaban `project_id`, campo que ya no existe.)
 - **THEN** los dos estados finales son iguales
 - _Verificacion pytest:_ `test_astream_and_ainvoke_reach_the_same_final_state`
 
-#### Scenario: la rama de recuperación embebe, busca y rerankea en orden, una vez cada paso
+#### Scenario: la recuperación embebe, busca y rerankea, una vez cada paso
 
 - **GIVEN** ports falsos que registran el orden de llamadas
 - **WHEN** `await graph.ainvoke(state)`
@@ -336,12 +380,21 @@ escenarios de `ainvoke` usaban `project_id`, campo que ya no existe.)
 - **AND** el state final trae `reranked_chunks` y `confidence` no `None`
 - _Verificacion pytest:_ `test_build_graph_retrieval_branch_embeds_searches_and_reranks_once`
 
-#### Scenario: el generator corre una sola vez, después del join
+#### Scenario: el reranker fusiona las dos ramas y el generator corre una sola vez
 
-- **GIVEN** ports falsos con un generador que registra cuántas veces se llama al LLM y con qué `reranked_chunks`
+- **GIVEN** ports falsos donde `semantic_search` devuelve `c1` y `lexical_search` devuelve `lx1`, y un generador que registra cuántas veces se llama al LLM y con qué `reranked_chunks`
 - **WHEN** `await graph.ainvoke(state)` en el path `query`, con `followup=False` y con `followup=True`
-- **THEN** el LLM de generación se llama exactamente una vez, con los chunks rerankeados ya presentes
-- _Verificacion pytest:_ `test_build_graph_generator_runs_once_after_the_join` — test EXISTENTE, **cuerpo modificado** (parametrizado por `followup`). Con el join partido en aristas simples (`query_analyzer→join`, `reranker→join`), el join se dispararía dos veces y el generator correría dos veces, la primera sin chunks (`state.py` de langgraph: una arista simple escribe a `branch:to:<nodo>`, que dispara con cualquier escritor; la lista crea un `NamedBarrierValue`)
+- **THEN** `reranked_chunks` contiene `c1` y `lx1`, y el LLM de generación se llama exactamente una vez, con los chunks rerankeados ya presentes
+- _Verificacion pytest:_ `test_reranker_runs_once_after_both_searches_and_fuses_them` (parametrizado por `followup`) y `test_build_graph_generator_runs_once_after_the_join` (primera pregunta: el prompt lleva el texto rerankeado)
+- _Por qué una arista de lista:_
+  con la barrera partida en aristas simples (`semantic_retrieval→reranker`, `lexical_retrieval→reranker`), el reranker se dispararía dos veces y el generator correría dos veces, la primera con una sola rama (`state.py` de langgraph: una arista simple escribe a `branch:to:<nodo>`, que dispara con cualquier escritor; la lista crea un `NamedBarrierValue`)
+
+#### Scenario: en un seguimiento las dos búsquedas corren a la vez
+
+- **GIVEN** `followup=True` y `semantic_search`/`lexical_search` falsos que esperan, cada uno, una barrera `asyncio.Barrier(2)`
+- **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
+- **THEN** la invocación termina sin `TimeoutError` (en serie sería un deadlock)
+- _Verificacion pytest:_ `test_followup_runs_both_searches_concurrently` (`tests/unit/rag/test_build_graph.py`)
 
 ---
 
@@ -355,8 +408,9 @@ Las funciones de ruteo `route_after_rerank(state: RAGState) -> str` y
 - Ser importables desde `mobeats_kb.rag.graph`.
 
 `route_by_intent` MUST NOT existir: no hay arista condicional antes de la recuperación. El ruteo por
-intent ocurre recien en el nodo `join_analysis_and_retrieval`, cuando el `intent` del analyzer y los
-`reranked_chunks` de la rama `retrieval` ya están en el state. El nombre `route_after_rerank` se
+intent ocurre recien en el nodo `reranker`, que corre detrás de la barrera de las dos ramas de
+búsqueda: los `reranked_chunks` los acaba de escribir, y el `intent` del analyzer ya está en el
+state porque `lexical_retrieval` solo arranca cuando el analyzer terminó. El nombre `route_after_rerank` se
 conserva: sigue decidiendo después del rerank.
 
 La tabularidad de la fuente solo se conoce DESPUES de un lookup async de source-format, que
@@ -385,6 +439,9 @@ Eso es imposible para una funcion pura dado un lookup async, y no coincidia con 
 implementacion entregada. El error de redaccion fue introducido por el orquestador en su
 propio pase de reconciliacion post-apply, no por `sdd-apply`; se preserva esta nota porque
 documenta que el codigo tenia razon y el papel estaba mal.
+
+(Previously, `bm25-terminos-de-busqueda`: el ruteo salía de `join_analysis_and_retrieval`, una
+barrera sobre `query_analyzer` y el nodo compuesto `retrieval` que no escribía state.)
 
 (Previously, `paralelo-retrieval-y-conteo-fuentes`: "la arista hacia el `retriever` es
 incondicional (un join desde los dos nodos de entrada), y el ruteo por intent ocurre recien despues
@@ -470,16 +527,19 @@ Sin historial (`state["history"]` vacío o ausente) el esquema MUST ser:
     "type": "object",
     "properties": {
       "intent": {"type": "string", "enum": ["query", "validate", "aggregate"]},
-      "filters": {"type": "object"}
+      "filters": {"type": "object"},
+      "search_terms": {"type": "string", "maxLength": 200}
     },
     "required": ["intent"]
   }
 }
 ```
 
+`search_terms` MUST ser opcional (no figura en `required`) y MUST estar en los dos esquemas.
 Con historial, el esquema MUST agregar la propiedad opcional
 `"standalone_question": {"type": "string", "maxLength": 1000}`; la reescritura MUST ocurrir en esa
-misma llamada y MUST NOT agregarse una segunda llamada al LLM.
+misma llamada y MUST NOT agregarse una segunda llamada al LLM. Los términos de búsqueda también
+viajan en esa única llamada (`§query-analyzer-extrae-terminos-de-busqueda-validados`).
 
 El nodo MUST retornar `{"intent": resultado["intent"], "filters": resultado.get("filters", {})}`
 para los tres valores de intent (`"query"`, `"validate"`, `"aggregate"`). Con historial y
@@ -487,8 +547,9 @@ para los tres valores de intent (`"query"`, `"validate"`, `"aggregate"`). Con hi
 ausente, MUST NOT escribir `retrieval_question` (queda la pregunta original). El límite de 1000
 caracteres MUST aplicarlo **el nodo**, no sólo el esquema (un proveedor puede no respetar
 `maxLength`): una reescritura más larga MUST ignorarse como si estuviera vacía, y el span
-`rag.query_analyzer` MUST marcarlo con `rag.rewrite.too_long = true`, sin el texto. MUST NOT escribir
-`question`.
+`rag.query_analyzer` MUST marcarlo con `rag.rewrite.too_long = true`, sin el texto. Cuando la guarda
+de términos deja al menos uno, MUST agregar además `"lexical_query"`; en cualquier otro caso MUST
+NOT escribirla. MUST NOT escribir `question`.
 
 El `_SYSTEM_PROMPT` MUST incluir la definicion de `"aggregate"` (una
 pregunta que requiere sumar, contar, promediar u operar sobre TODAS las filas de una fuente,
@@ -503,6 +564,9 @@ MUST viajar en los mensajes de usuario y MUST NOT incluirse en `system`. Cada tu
 historial MUST listar sus `cited_sources` (los documentos que citó esa respuesta), y el prompt MUST
 instruir que, cuando la pregunta actual remite a algo de un turno previo (un documento, un cliente
 o un tema), `standalone_question` nombre el o los documentos pertinentes de esos `cited_sources`.
+El prompt MUST además pedir los `search_terms` con las reglas de
+`§query-analyzer-extrae-terminos-de-busqueda-validados` y, con historial, que se tomen de la
+`standalone_question` (de la pregunta actual si quedó intacta), nunca del historial.
 Sin esos nombres, una repregunta se reescribe sin el documento y la búsqueda sobre todas las
 colecciones del alcance devuelve fragmentos ajenos (OpenProject #55742).
 
@@ -511,6 +575,9 @@ exclusivamente del `LLMPort` inyectado.
 
 Si `llm.generate_tool` lanza `LLMUnavailableError` o `LLMResponseError`, el error
 MUST propagarse sin capturarlo (fail-closed — el router lo maneja).
+
+(Previously, `bm25-terminos-de-busqueda`: el esquema no tenía `search_terms` y el nodo nunca
+escribía `lexical_query`.)
 
 (Previously, `streaming-e-hilo-de-conversacion`: el esquema era siempre el de dos propiedades, el nodo
 no leía historial y nunca escribía `retrieval_question`.)
@@ -582,7 +649,7 @@ no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 
 - **GIVEN** historial presente y un `generate_tool` que retorna `standalone_question: ""`, y en otra parametrización sin la clave
 - **WHEN** `result = await query_analyzer_node(state)`
-- **THEN** `"retrieval_question" not in result`
+- **THEN** `"retrieval_question" not in result` (y, sin `search_terms`, el resultado es exactamente `{"intent", "filters"}`)
 - _Verificacion pytest:_ `test_query_analyzer_keeps_the_original_question_when_the_rewrite_is_empty`
 
 #### Scenario: el historial viaja como dato y nunca en el system prompt
@@ -978,18 +1045,41 @@ hoy, cuando el embedding fallaba dentro del retriever. MUST NOT importar `mobeat
 
 ### Requirement: query-analyzer-y-embedder-corren-concurrentes
 
-En una invocacion **sin historial** (`followup=False`), `query_analyzer` y la rama `retrieval`
-completa (embedding, búsqueda semántica, búsqueda léxica y rerank) MUST estar en curso al mismo
-tiempo: la recuperación MUST poder empezar y terminar antes de que el analyzer termine, y ninguna de
-las dos ramas espera a la otra para empezar. En una invocación **con historial** (`followup=True`)
-la recuperación MUST esperar al analyzer, porque consume su reescritura; es el costo declarado de
-los seguimientos. Lo que recibe el usuario —el resultado de `QueryKnowledgeUseCase.execute`,
+En una invocacion **sin historial** (`followup=False`), `query_analyzer` y la rama
+`semantic_retrieval` (embedding y búsqueda semántica) MUST estar en curso al mismo tiempo: la rama
+semántica MUST poder empezar y terminar antes de que el analyzer termine, y ninguna de las dos
+espera a la otra para empezar. La búsqueda **léxica** MUST NOT empezar antes de que el analyzer
+termine, en **ninguna** invocación: busca la `lexical_query` que él escribe. En una invocación
+**con historial** (`followup=True`) la rama semántica MUST también esperar al analyzer, porque
+consume su reescritura, y las dos búsquedas MUST correr a la vez después de él; es el costo
+declarado de los seguimientos.
+
+**Costo medido de esta topología (racional de diseño).** Estimación aditiva sobre duraciones de
+spans de SigNoz dev en 14 días, con n=12 primeras preguntas — una muestra chica:
+
+| Medida (primeras preguntas) | p50 | p90 |
+|---|---|---|
+| Pipeline completo hoy | 4,6 s | — |
+| Camino crítico del retrieval hoy | 2,78 s | 3,38 s |
+| Esta topología (léxica después del analyzer) | 3,25 s (+~0,5 s) | 4,20 s |
+| Alternativa rechazada: todo en serie detrás del analyzer | 3,95 s | 4,51 s |
+
+p50 de spans en primeras preguntas: analyzer 0,80 s, embedder 0,69 s, semántica 0,11 s, léxica
+1,46 s (p90 2,67 s). **La rama léxica es la LENTA**: esperar al analyzer la corre en el camino
+crítico, y por eso solo espera ella; la semántica sigue solapándose con el analyzer. Como LangGraph
+ejecuta por supersteps (BSP), en una primera pregunta la léxica arranca cuando terminaron el
+analyzer **y** la rama semántica (el superstep 1 entero), no en el instante en que termina el
+analyzer; con los p50 medidos las dos ramas del superstep 1 duran parecido (0,80 s contra ~0,80 s).
+ Lo que recibe el usuario —el resultado de `QueryKnowledgeUseCase.execute`,
 claves y valores, para los paths `query`, `validate` y `aggregate`— MUST ser identico al del grafo
 anterior con los mismos ports cuando no hay historial. El use case MUST NOT devolver
 `query_embedding` (`test_query_use_case_result_never_carries_the_query_embedding`). Si cualquiera de
 las dos ramas falla, la invocacion MUST fallar con **la misma clase de excepcion** que esa rama lanzo
 (así `LLMError` y `EmbeddingAdapterError` siguen llegando a `_service_unavailable_handler` →
 mismo HTTP), y la rama hermana MUST cancelarse en vez de seguir corriendo.
+
+(Previously, `bm25-terminos-de-busqueda`: sin historial, toda la recuperación —embedding, las dos
+búsquedas y el rerank— corría concurrente con el analyzer.)
 
 (Previously, `streaming-e-hilo-de-conversacion`: la concurrencia era incondicional; no existían
 repreguntas con historial.)
@@ -999,26 +1089,27 @@ analyzer; el `retriever` hacía join sobre ambos y esperaba al analyzer. Lo veri
 `test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder`, que se borra: afirma
 justo el comportamiento que este cambio elimina.)
 
-#### Scenario: los dos nodos de entrada estan en curso a la vez
+#### Scenario: el embedding y la búsqueda semántica corren mientras el analyzer sigue en curso
 
-- **GIVEN** `followup=False`, un `LLMPort` falso cuyo `generate_tool` espera un `asyncio.Event` que solo el `embed` falso setea, y un `embed` falso que espera otro evento que solo `generate_tool` setea
+- **GIVEN** `followup=False`, un `embed` falso que espera un `asyncio.Event` que solo `generate_tool` setea al empezar, y un `generate_tool` falso que espera otro evento que solo el `semantic_search` falso setea al ser llamado
 - **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
-- **THEN** la invocacion termina sin `TimeoutError` (en serie seria un deadlock)
-- _Verificacion pytest:_ `test_build_graph_runs_query_analyzer_and_embedder_concurrently` — test EXISTENTE, sin cambios
+- **THEN** la invocacion termina sin `TimeoutError` (en serie, en cualquier orden, seria un deadlock)
+- _Verificacion pytest:_ `test_build_graph_runs_query_analyzer_and_embedder_concurrently` — test EXISTENTE, **cuerpo modificado** (el analyzer espera a la búsqueda semántica, no solo al embedding)
 
-#### Scenario: la recuperación completa corre mientras el analyzer sigue en curso
+#### Scenario: la búsqueda léxica no empieza antes de que el analyzer termine
 
-- **GIVEN** `followup=False` y un `generate_tool` falso que espera un `asyncio.Event` que solo setean, juntos, el `semantic_search` y el `lexical_search` falsos al ser llamados
-- **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
-- **THEN** la invocacion termina sin `TimeoutError` y con la respuesta normal del path `query`
-- _Verificacion pytest:_ `test_build_graph_retrieval_runs_while_the_analyzer_is_in_flight` — test EXISTENTE, sin cambios
+- **GIVEN** un `generate_tool` falso que registra su inicio, duerme 50 ms y registra su fin, y un `lexical_search` falso que registra su inicio; con `followup=False` y, en otra parametrización, `followup=True`
+- **WHEN** `await graph.ainvoke(state)`
+- **THEN** el registro es exactamente `[analyzer_start, analyzer_end, lexical_start]`
+- _Verificacion pytest (mutación: cablear `lexical_retrieval` desde `START` en una primera pregunta):_ `test_lexical_search_starts_only_after_the_analyzer_finished`
+- _Se borra_ `test_build_graph_retrieval_runs_while_the_analyzer_is_in_flight`: afirmaba que las dos búsquedas corrían antes de que el analyzer terminara, justo lo que este cambio elimina para la léxica.
 
 #### Scenario: una primera pregunta no paga la reescritura
 
 - **GIVEN** una consulta nueva (sin historial)
 - **WHEN** corre el grafo
-- **THEN** la topología es la de dos entradas y el esquema del tool no incluye `standalone_question`
-- _Verificacion pytest:_ `test_first_question_keeps_the_parallel_topology_and_no_rewrite`
+- **THEN** la topología es la de dos entradas (`query_analyzer` y `semantic_retrieval`) y el esquema del tool no incluye `standalone_question`
+- _Verificacion pytest:_ `test_first_question_keeps_the_parallel_topology_and_no_rewrite` — test EXISTENTE, **cuerpo modificado** (aristas)
 
 #### Scenario: una falla en una rama se propaga con su clase
 
@@ -1029,10 +1120,10 @@ justo el comportamiento que este cambio elimina.)
 
 #### Scenario: la falla de una rama cancela a la hermana
 
-- **GIVEN** `followup=False`, una rama que falla y la otra bloqueada en un `asyncio.Event` que nunca se setea y que registra si recibió `CancelledError` (dos parametrizaciones: falla el `embed` / falla `generate_tool`)
+- **GIVEN** `followup=False`, una rama de entrada (`query_analyzer` o `semantic_retrieval`) que falla y la otra bloqueada en un `asyncio.Event` que nunca se setea y que registra si recibió `CancelledError` (dos parametrizaciones: falla el `embed` / falla `generate_tool`)
 - **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
 - **THEN** se propaga la excepción de la rama que falló, sin `TimeoutError`, y la rama bloqueada registró `CancelledError`
-- _Verificacion pytest:_ `test_build_graph_cancels_the_sibling_branch_when_one_fails` — test EXISTENTE, sin cambios
+- _Verificacion pytest:_ `test_build_graph_cancels_the_sibling_branch_when_one_fails` — test EXISTENTE, **parametrización renombrada** (`retrieval` → `semantic_retrieval`)
 
 #### Scenario: las respuestas no cambian
 
@@ -1040,6 +1131,113 @@ justo el comportamiento que este cambio elimina.)
 - **WHEN** se corren contra el grafo nuevo
 - **THEN** pasan sin editar sus aserciones de resultado
 - _Verificacion pytest:_ `test_build_graph_ainvoke_query_path_returns_answer`, `test_build_graph_ainvoke_validate_path_returns_is_valid`, `test_build_graph_aggregate_over_tabular_source_declines`, `test_build_graph_aggregate_over_non_tabular_source_proceeds_to_generator`, `test_build_graph_aggregate_guard_disabled_bypasses_guard_entirely` — tests EXISTENTES, sin cambios en sus aserciones
+
+---
+
+### Requirement: query-analyzer-extrae-terminos-de-busqueda-validados
+
+El tool `analyze_query` MUST declarar la propiedad opcional
+`"search_terms": {"type": "string", "maxLength": 200}`, en el esquema de una primera pregunta y en el
+de una repregunta, y el nodo MUST mantener el mismo límite en una constante propia. El
+`_SYSTEM_PROMPT` MUST pedir que `search_terms` contenga las palabras de la pregunta que identifican
+**QUÉ** se busca (nombres, entidades, productos, temas), sin las palabras que solo expresan el pedido
+(por ejemplo "documentación", "info", "información", "tenemos", "hay", "qué tenés de") ni stopwords;
+copiadas tal como aparecen en la pregunta, sin sinónimos ni traducciones; y que, si una palabra de
+pedido es en realidad el tema ("documentación técnica de la API"), se conserven las que lo
+identifican. En una repregunta, las palabras MUST tomarse de la `standalone_question`. MUST NOT
+agregarse una segunda llamada al LLM.
+
+La guarda del nodo es **determinística** y es la frontera de corrección de este cambio:
+
+1. `search_terms` MUST usarse solo si es un `str` no blanco de a lo sumo 200 caracteres. Ausente, no
+   `str`, blanco o más largo: MUST ignorarse entero y MUST NOT escribirse `lexical_query`.
+2. Se tokeniza con `\w+` (después de normalizar a NFC) y se conservan, **en el orden del LLM**, solo
+   los tokens que aparecen entre los tokens del **texto que se recupera**: la reescritura cuando se
+   aplicó (`retrieval_question` escrita por el nodo), si no la `question` original.
+3. La comparación MUST ignorar mayúsculas **y** acentos (casefold + NFKD sin marcas combinantes, de
+   los dos lados), pero el token MUST conservarse como lo escribió el LLM.
+4. Los repetidos (según esa misma clave de comparación) MUST colapsar al primero.
+5. Si sobrevive al menos un token, el nodo MUST escribir `lexical_query = " ".join(sobrevivientes)`;
+   si no sobrevive ninguno, MUST NOT escribir `lexical_query`.
+
+La guarda **solo puede quitar** palabras de la consulta léxica, nunca agregar una que no esté en el
+texto recuperado. `lexical_query` es SOLO interna al grafo: MUST NOT viajar en ninguna respuesta,
+evento ni fila persistida (el use case arma su resultado campo por campo).
+
+**Lo que el usuario puede perder, aceptado:** si el LLM descarta una palabra de contenido real, el
+recall de BM25 baja para esa consulta. La rama semántica no cambia (sigue embebiendo el texto
+recuperado completo) y, cuando la guarda no deja nada, BM25 vuelve a buscar ese mismo texto.
+
+#### Scenario: en una primera pregunta los términos pasan a lexical_query
+
+- **GIVEN** `question = "documentación de ripio"` y un `generate_tool` que devuelve `search_terms = "ripio"`
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "ripio"`
+- _Verificacion pytest:_ `test_search_terms_become_the_lexical_query_on_a_first_turn`
+
+#### Scenario: orden del LLM y sin repetidos
+
+- **GIVEN** `question = "¿Qué info tenés del contrato de Ripio con Acme?"` y `search_terms = "Ripio Acme ripio contrato RIPIO"`
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "Ripio Acme contrato"`
+- _Verificacion pytest:_ `test_search_terms_keep_the_llm_order_and_drop_repeats`
+
+#### Scenario: una palabra que no está en la pregunta se descarta
+
+- **GIVEN** `question = "documentación de ripio"` y `search_terms = "ripio wallet"`
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "ripio"`
+- _Verificacion pytest (mutación: saltear el chequeo de pertenencia):_ `test_search_terms_drop_a_word_absent_from_the_question`
+
+#### Scenario: la comparación ignora mayúsculas y acentos pero conserva la grafía del LLM
+
+- **GIVEN** `question = "documentacion tecnica de la api"` y `search_terms = "Documentación técnica API"`
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "Documentación técnica API"`
+- _Verificacion pytest (mutación: comparar sin quitar acentos):_ `test_search_terms_match_ignoring_case_and_accents_but_keep_the_llm_spelling`
+
+#### Scenario: si no sobrevive ningún término no se escribe lexical_query
+
+- **GIVEN** `question = "documentación de ripio"` y `search_terms = "wallet cripto"`
+- **WHEN** corre el nodo
+- **THEN** el resultado es exactamente `{"intent": "query", "filters": {}}`
+- _Verificacion pytest (mutación: escribir `""` cuando no sobrevive nada):_ `test_search_terms_with_no_surviving_word_write_no_lexical_query`
+
+#### Scenario: un valor inválido se ignora entero
+
+- **GIVEN** `search_terms` vacío, blanco, de 201 caracteres, un `int` o una lista
+- **WHEN** corre el nodo
+- **THEN** el resultado es exactamente `{"intent": "query", "filters": {}}`; y con exactamente 200 caracteres se acepta
+- _Verificacion pytest (mutación: `>` → `>=` en el límite):_ `test_invalid_search_terms_write_no_lexical_query`, `test_search_terms_at_exactly_the_limit_are_accepted`
+
+#### Scenario: sin search_terms no se escribe lexical_query
+
+- **GIVEN** un `generate_tool` que no devuelve `search_terms`
+- **WHEN** corre el nodo
+- **THEN** `"lexical_query" not in result`
+- _Verificacion pytest:_ `test_absent_search_terms_write_no_lexical_query`
+
+#### Scenario: en una repregunta los términos se validan contra la reescritura
+
+- **GIVEN** `question = "¿y el anexo B?"`, `standalone_question = "anexo del contrato de Ripio"` y `search_terms = "B Ripio anexo"`
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "Ripio anexo"`: "B" (solo en la pregunta tipeada) se descarta y "Ripio" (solo en la reescritura) se conserva
+- **AND** con una reescritura en blanco (no aplicada) los términos se validan contra la pregunta: `search_terms = "Ripio anexo B"` da `"anexo B"`
+- _Verificacion pytest (mutación: validar contra `question`):_ `test_follow_up_search_terms_are_checked_against_the_rewrite`, `test_follow_up_search_terms_use_the_question_when_no_rewrite_applies`
+
+#### Scenario: los dos tools declaran search_terms opcional y acotado, y el prompt lo pide
+
+- **GIVEN** el tool de primera pregunta y el de repregunta
+- **WHEN** se inspeccionan sus esquemas y los dos system prompts
+- **THEN** los dos declaran `search_terms` como `{"type": "string", "maxLength": 200}` con `required == ["intent"]`, y los prompts contienen la instrucción (y, solo el de repregunta, la de tomar los términos de `standalone_question`)
+- _Verificacion pytest:_ `test_both_analyze_query_tools_carry_an_optional_bounded_search_terms`, `test_query_analyzer_prompt_asks_for_search_terms_without_request_words`
+
+#### Scenario: en una repregunta los términos llegan a BM25 a través del grafo
+
+- **GIVEN** `followup=True`, una reescritura y `search_terms = "segundo paso alta Ripio"` ("Ripio" no está en la reescritura)
+- **WHEN** `await graph.ainvoke(state)`
+- **THEN** `embed` recibe la reescritura completa y `lexical_search` recibe `"segundo paso alta"`
+- _Verificacion pytest:_ `test_search_terms_reach_lexical_search_on_a_follow_up` (`tests/unit/rag/test_build_graph.py`)
 
 ---
 

@@ -29,6 +29,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/hybrid-search-fusion/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `bm25-terminos-de-busqueda`** (carril Medio, archivado el 2026-12-09; Tekiio #55910). **Modificó 3**: `retriever-embeddea-query-y-lanza-busquedas-en-paralelo`, `aislamiento-multitenant-en-retrieval-hibrido`, `la-rama-lexica-rechaza-una-consulta-sin-filtro-de-coleccion`.
+> Delta de origen: `openspec/changes/archive/2026-12-09-bm25-terminos-de-busqueda/specs/hybrid-search-fusion/spec.md`. Evidencia: review de 1 lente (reliability, 0 severos) registrado en
+> `openspec/metrics/sdd-cycle-times.jsonl` (el cambio no tiene carpeta `reviews/`) y `sdd/bm25-terminos-de-busqueda/archive-report` (Engram).
+> Archivado con las tareas 5 y 10 abiertas (arnés de integración y suite completa, a cargo del pipeline de CI) para destrabar `check-spec-citations.py`.
 
 | Campo | Valor |
 |-------|-------|
@@ -80,36 +85,48 @@ Runner unitario: `uv run pytest apps/backend/tests/unit/rag/test_retriever_node.
 
 ### Requirement: retriever-embeddea-query-y-lanza-busquedas-en-paralelo
 
-El nodo `retriever` MUST leer el vector de la pregunta de `state["query_embedding"]` (lo calcula el
-nodo `embedder`, que corre antes) y MUST NOT llamar `embedding_port.embed`. Con ese vector, MUST
-invocar `RetrievalPort.semantic_search` y `SearchPort.lexical_search` EN PARALELO mediante
-`asyncio.gather` — MUST NOT secuenciar las dos llamadas (RED si se hace `await sem(); await lex()` en
-lugar de `gather`). La búsqueda léxica MUST usar `state["retrieval_question"]` —la misma pregunta que
-embebió el `embedder`— y, si falta, `state["question"]`. Las dos ramas MUST buscar por el mismo texto.
+La recuperación híbrida MUST correr en **dos nodos de búsqueda**, uno por rama, que el grafo ordena
+(`rag-graph §build-graph-compila-un-grafo-invocable`):
 
-Los filtros de ambas llamadas MUST expresar el **mismo** scope: el `org_id` (de `state["org_id"]`),
+- El nodo semántico (`make_semantic_retriever(embedding, retrieval)`, en `rag/nodes/retriever.py`)
+  MUST leer el vector de la pregunta de `state["query_embedding"]` (lo calcula el `embedder`, que
+  corre antes en el mismo nodo compuesto) y MUST NOT llamar `embedding_port.embed`. Con ese vector
+  MUST invocar `RetrievalPort.semantic_search(vector, colecciones, top_k)` y retornar **solo**
+  `{"semantic_hits": list[RetrievedChunk]}`. El `embedding` se conserva solo para el atributo
+  `rag.embed_model` del span.
+- El nodo léxico (`make_lexical_retriever(search)`, en `rag/nodes/lexical_retriever.py`) MUST invocar
+  `SearchPort.lexical_search` con el texto `state["lexical_query"]` cuando está presente y no vacío
+  y, si no, `retrieval_text(state)` —la `retrieval_question` que embebió el `embedder`, o
+  `state["question"]` si falta—, y retornar **solo** `{"lexical_hits": list[dict]}`.
+
+El embedding MUST seguir usando el texto recuperado completo; solo BM25 usa `lexical_query`. En una
+repregunta las dos búsquedas MUST correr a la vez (el mismo superstep del grafo); en una primera
+pregunta la semántica corre junto al analyzer y la léxica después de él
+(`rag-graph §query-analyzer-y-embedder-corren-concurrentes`).
+
+Los filtros de ambas búsquedas MUST expresar el **mismo** scope: el `org_id` (de `state["org_id"]`),
 el **conjunto de colecciones** autorizadas. Para `semantic_search`, el `org_id` viaja implicito via
 el GUC seteado por el router y el conjunto de colecciones MUST pasarse explicitamente como
-argumento. Para `lexical_search`, MUST pasarse un `filters` que contenga `org_id` y el conjunto de
-colecciones, y **ninguna clave adicional no documentada**. Ni el texto de búsqueda ni su reescritura
-MUST influir en esos filtros.
+argumento. Para `lexical_search`, MUST pasarse un `filters` que contenga **exactamente** `org_id` y
+el conjunto de colecciones, y **ninguna clave adicional no documentada**. Ni el texto de búsqueda, ni
+su reescritura, ni `lexical_query` MUST influir en esos filtros.
 
-**Las dos ramas MUST recibir el MISMO conjunto, leído UNA sola vez.** No "conjuntos equivalentes":
-el mismo valor, resuelto en un solo lugar del nodo y entregado a las dos ramas. Leerlo dos veces
-produce el mismo resultado hoy y deja dos lugares que hay que cambiar juntos mañana — y la rama que
-alguien olvida es la léxica, que falla **sin lanzar**. Si divergen, la léxica devuelve material que
-la semántica excluyó, con la mitad semántica perfectamente correcta al lado para que parezca
-cubierto.
+**Las dos ramas MUST recibir el MISMO conjunto.** Cada nodo MUST leer `state["collection_ids"]`
+**una sola vez**, del mismo estado del grafo, y entregar ese valor a su búsqueda; ninguno MUST
+derivar el scope de otra fuente. Si divergen, la léxica devuelve material que la semántica excluyó,
+con la mitad semántica perfectamente correcta al lado para que parezca cubierto — y OpenSearch no
+tiene RLS que lo contenga.
 
-El nodo MUST retornar un dict con `{"semantic_hits": list[RetrievedChunk], "lexical_hits": list[dict]}`
-que actualiza `RAGState` parcialmente (patron LangGraph). MUST NOT retornar el estado
-completo; solo los campos que modifica.
+Si `lexical_search` lanza, el nodo léxico MUST degradar a `{"lexical_hits": []}` (B8) sin propagar;
+un fallo de `semantic_search` MUST propagarse.
 
-El nodo MUST vivir en `rag/nodes/retriever.py` y MUST NOT importar ningun modulo de
-`mobeats_kb.infrastructure` (frontera de capas: `rag` > `application` > `ports`; infra
-queda fuera). La funcion de fabrica `make_retriever(embedding, retrieval, search)` MUST
-retornar una corrutina `async def retriever(state: RAGState) -> dict` que captura los
-ports por closure (el `embedding` se conserva solo para el atributo `rag.embed_model` del span).
+Ninguno de los dos nodos MUST importar módulos de `mobeats_kb.infrastructure`. Cada factory MUST
+retornar una corrutina `async def (state: RAGState) -> dict` que captura los ports por closure.
+
+(Previously, `bm25-terminos-de-busqueda`: un único nodo `retriever` (`make_retriever(embedding,
+retrieval, search)`) lanzaba las dos búsquedas con `asyncio.gather`, leía el scope una vez para las
+dos y retornaba `{"semantic_hits", "lexical_hits"}`; la búsqueda léxica usaba siempre
+`retrieval_question` y, si faltaba, `question`.)
 
 (Previously, `streaming-e-hilo-de-conversacion`: "La búsqueda léxica sigue usando
 `state["question"]`" — no existía la pregunta de recuperación.)
@@ -121,57 +138,67 @@ antes del `gather`, en serie con todo lo anterior del grafo.)
 que `filters` contenía EXACTAMENTE esas dos claves. La primera redacción de este delta pedía además
 un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 
-#### Scenario: retriever usa el vector del state y lanza ambas busquedas en paralelo
+#### Scenario: el nodo semántico usa el vector del state y no embebe
 
-- **GIVEN** `EmbeddingPort` mockeado (para detectar llamadas)
-- **AND** `RetrievalPort` mockeado que retorna una lista vacia de `RetrievedChunk`
-- **AND** `SearchPort` mockeado que retorna una lista vacia de dicts
-- **AND** `state` con `question="como configurar autenticacion"`, `retrieval_question="como configurar autenticacion"`, `query_embedding` = un vector fake de 1024 floats, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
-- **WHEN** `await retriever_node(state)`
-- **THEN** `embedding_port.embed` NO fue llamado
-- **AND** `retrieval_port.semantic_search` fue llamado exactamente una vez con el vector del state y ese scope
-- **AND** `search_port.lexical_search` fue llamado exactamente una vez con `filters` conteniendo `org_id="org-a"` y el conjunto `[col-1]`
-- **AND** el resultado contiene las claves `"semantic_hits"` y `"lexical_hits"`
-- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, **cuerpo modificado** (state con `retrieval_question`)
+- **GIVEN** `EmbeddingPort` mockeado (para detectar llamadas) y `state` con `query_embedding` = un vector conocido
+- **WHEN** `await semantic_retriever(state)`
+- **THEN** `embedding_port.embed` NO fue llamado, `lexical_search` tampoco, y `semantic_search` fue llamado una vez con el vector del state
+- **AND** el resultado es exactamente `{"semantic_hits": [...]}`
+- _Verificacion pytest:_ `test_semantic_retriever_reads_the_vector_from_the_state_and_never_embeds` (`tests/unit/rag/test_retriever_node.py`). Reemplaza a `test_retriever_calls_both_searches_in_parallel`: la concurrencia de las dos búsquedas es ahora una propiedad de la topología y la verifica `test_followup_runs_both_searches_concurrently` (`tests/unit/rag/test_build_graph.py`)
 
-#### Scenario: la búsqueda léxica usa la pregunta de recuperación
+#### Scenario: la búsqueda léxica usa la pregunta de recuperación cuando no hay lexical_query
 
-- **GIVEN** `question = "¿y el segundo?"` y `retrieval_question = "segundo paso del alta de usuario"`
-- **WHEN** `await retriever_node(state)`
+- **GIVEN** `question = "¿y el segundo?"` y `retrieval_question = "segundo paso del alta de usuario"`, sin `lexical_query`
+- **WHEN** `await lexical_retriever(state)`
 - **THEN** `lexical_search` recibe `query == "segundo paso del alta de usuario"`, y sus `filters` son idénticos a los de un state sin reescritura
-- _Verificacion pytest:_ `test_lexical_search_uses_the_retrieval_question_and_same_filters`
+- _Verificacion pytest:_ `test_lexical_search_uses_the_retrieval_question_and_same_filters` — test EXISTENTE, **cuerpo modificado** (nodo léxico)
 
-#### Scenario: retriever pasa el mismo scope a las dos busquedas
+#### Scenario: la búsqueda léxica usa lexical_query cuando está presente
 
-- **GIVEN** `state` con `org_id="org-b"`, `top_k=10` y scope `[col-2, col-3, col-4]`
-- **AND** mocks para los tres ports
-- **WHEN** `await retriever_node(state)`
-- **THEN** `retrieval_port.semantic_search` recibe ese mismo conjunto y `top_k=10`
-- **AND** `search_port.lexical_search` recibe un `filters` con `org_id="org-b"` y ese mismo conjunto
-- **AND** el conjunto que recibió la rama semántica es **igual** al que recibió la léxica, comparados
-  entre sí y no cada uno contra un literal del test
-- **AND** `filters` NO contiene claves adicionales no documentadas
-- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:202`) — test EXISTENTE.
-- _Por qué el scope tiene MÁS DE UN elemento y por qué las ramas se comparan entre sí:_ con un
-  conjunto de un elemento, un código que leyera el scope de dos lugares distintos pasaría igual,
-  porque los dos lugares coinciden. La comparación cruzada con varios elementos es lo único que ve
-  la divergencia. `test_retriever_passes_multitenant_filters_to_both_searches` se conserva
-  **además** de este: verifica cada rama contra el valor esperado, que es una propiedad distinta.
+- **GIVEN** un state con `retrieval_question = "documentación del segundo paso de Ripio"` y `lexical_query = "Ripio"`
+- **WHEN** `await lexical_retriever(state)`
+- **THEN** `lexical_search` recibe `query == "Ripio"`, con `filters` y `size` idénticos a los del mismo state sin `lexical_query`
+- **AND** con `lexical_query = ""` busca el texto recuperado
+- _Verificacion pytest (mutación: usar siempre `retrieval_text`):_ `test_lexical_search_uses_the_lexical_query_when_present_and_same_filters`, `test_lexical_search_falls_back_to_the_retrieval_text_on_an_empty_lexical_query`
 
-#### Scenario: retriever retorna solo los campos que modifica (actualizacion parcial)
+#### Scenario: los filtros multitenant llegan a las dos búsquedas
 
-- **GIVEN** un `state` completo con campos preexistentes (`intent`, `answer`, etc.)
-- **WHEN** `await retriever_node(state)`
-- **THEN** el dict retornado contiene SOLO las claves `"semantic_hits"` y `"lexical_hits"`
-- **AND** NOT contiene ni sobreescribe `"intent"`, `"answer"`, `"confidence"`, `"query_embedding"` ni otros campos previos
-- _Verificacion pytest:_ `test_retriever_returns_partial_state_update` — test EXISTENTE, sin cambios en la aserción (fixture con `query_embedding`)
+- **GIVEN** `state` con `org_id="org-xyz"`, `top_k=7` y scope `[proj-abc]`
+- **WHEN** corren los dos nodos sobre ese state
+- **THEN** `semantic_search` recibe el vector, ese conjunto (no un `str`) y `top_k=7`
+- **AND** `lexical_search` recibe el índice `mobeats-kb-chunks`, `size=7` y `filters` con exactamente `{org_id, collection_id}`
+- _Verificacion pytest:_ `test_retriever_passes_multitenant_filters_to_both_searches` — test EXISTENTE, **cuerpo modificado** (los dos nodos)
 
-#### Scenario: nodo retriever no importa infrastructure (frontera de capas)
+#### Scenario: los dos nodos reciben el mismo scope
 
-- **GIVEN** el modulo `mobeats_kb.rag.nodes.retriever`
-- **WHEN** se ejecuta `uv run lint-imports`
-- **THEN** exit code 0 — ningun import de `mobeats_kb.infrastructure` aparece en `rag/nodes/retriever.py`
-- _Verificacion pytest:_ `test_lint_imports_retriever_does_not_import_infrastructure` — test EXISTENTE, sin cambios
+- **GIVEN** `state` con scope `[col-1, col-2, col-3]`
+- **WHEN** corren los dos nodos sobre ese mismo state
+- **THEN** el conjunto que recibió la rama semántica es **igual** al que recibió la léxica, comparados entre sí y no cada uno contra un literal del test
+- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py`) — test EXISTENTE, **cuerpo modificado** (los dos nodos).
+- _Por qué el scope tiene MÁS DE UN elemento:_ con un conjunto de un elemento, un código que leyera
+  el scope de dos lugares distintos pasaría igual. `test_retriever_passes_multitenant_filters_to_both_searches`
+  se conserva **además** de este: verifica cada rama contra el valor esperado.
+
+#### Scenario: cada nodo retorna solo los campos que modifica
+
+- **GIVEN** un `state` con campos preexistentes (`intent`, `answer`, `confidence`, `query_embedding`, `lexical_query`)
+- **WHEN** corre cada nodo
+- **THEN** el semántico retorna solo `{"semantic_hits"}` y el léxico solo `{"lexical_hits"}`
+- _Verificacion pytest:_ `test_retriever_returns_partial_state_update` — test EXISTENTE, **cuerpo modificado**
+
+#### Scenario: la rama léxica degrada sin tumbar la consulta
+
+- **GIVEN** `lexical_search` lanza `RuntimeError`
+- **WHEN** corren los dos nodos
+- **THEN** `lexical_hits == []` y `semantic_hits` intactos
+- _Verificacion pytest:_ `test_retriever_degrades_to_semantic_only_when_lexical_fails` — test EXISTENTE, **cuerpo modificado**
+
+#### Scenario: los nodos de búsqueda no importan infrastructure (frontera de capas)
+
+- **GIVEN** `rag/nodes/retriever.py` y `rag/nodes/lexical_retriever.py`
+- **WHEN** se inspeccionan sus imports (y `uv run lint-imports`)
+- **THEN** ninguno importa `mobeats_kb.infrastructure`
+- _Verificacion pytest:_ `test_lint_imports_retriever_does_not_import_infrastructure` — test EXISTENTE, **parametrizado** por módulo
 
 ### Requirement: lexical-search-expone-chunk-id-en-cada-hit
 
@@ -363,17 +390,17 @@ sin cambios (`tabular-aggregation-guard`).
 
 Ambas busquedas (semantica y lexical) MUST filtrar por `org_id` y por el conjunto de colecciones
 autorizadas. Ningun chunk de un tenant diferente ni de una colección fuera del scope MUST aparecer
-en `semantic_hits` ni en `lexical_hits` del nodo `retriever`. Este requisito protege contra fugas
+en `semantic_hits` ni en `lexical_hits` de los nodos de búsqueda. Este requisito protege contra fugas
 entre organizaciones **y** contra la fuga de clasificación dentro de una misma organización: la
 sensibilidad de un chunk **es** la de su colección, así que excluir la colección excluye la
 clasificación.
 
 Para la busqueda semantica (pgvector): el RLS `tenant_isolation_chunks` filtra por `org_id`
 via el GUC `app.current_org_id` (seteado por el router antes de invocar el grafo); la colección se
-filtra explicitamente en la query SQL. El nodo `retriever` MUST NOT asumir que el filtro de org
+filtra explicitamente en la query SQL. El nodo semántico MUST NOT asumir que el filtro de org
 esta implicito sin verificar.
 
-Para la busqueda lexical (OpenSearch): el nodo `retriever` MUST pasar el `org_id` y el conjunto de
+Para la busqueda lexical (OpenSearch): el nodo léxico (`lexical_retriever`) MUST pasar el `org_id` y el conjunto de
 colecciones a `lexical_search`, y el adapter MUST incorporarlos como cláusulas `bool.filter` del
 query DSL, usando `terms` para los valores de conjunto y `term` para los escalares.
 
@@ -381,6 +408,7 @@ query DSL, usando `terms` para los valores de conjunto y `term` para los escalar
 nombre, cada campo de conjunto que se agregue después tiene que acordarse de la regla. Y el clause
 equivocado no es un error de sintaxis: `term` con un array matchea los documentos cuyo valor **sea
 ese array**, o sea ninguno — fail-closed y mudo.
+(Previously, `bm25-terminos-de-busqueda`: las dos búsquedas las hacía un único nodo `retriever`.)
 (Previously: el MUST era filtrar por `org_id` y `project_id`, sin eje de conjunto. La primera
 redacción de este delta agregaba un conjunto de sensibilidades; ver D1.)
 
@@ -458,8 +486,8 @@ La cláusula de colección MUST estar presente en el body **también** con el co
 El nombre del campo indexado MUST fijarse en **una** constante compartida entre el mapping, el
 documento que escribe la ingesta y la consulta. Dos ortografías no lanzan: un `terms` sobre un campo
 que el mapping no declara matchea **nada**, así que la rama léxica devolvería 0 hits y el
-`retriever` degradaría a semantic-only en silencio — el atributo `rag.lexical_degraded` no se
-emitiría, porque el `retriever` sólo lo pone cuando la llamada **lanza**.
+nodo léxico degradaría a semantic-only en silencio — el atributo `rag.lexical_degraded` no se
+emitiría, porque el nodo léxico sólo lo pone cuando la llamada **lanza**.
 
 Por la misma razón, si el mapping de un índice existente no declara ese campo, la creación
 idempotente del índice MUST fallar con la remediación explícita en vez de continuar: aplicar el
@@ -483,11 +511,14 @@ Un conjunto de colecciones **vacío** MUST quedar excluido de esa verificación:
 explicado por construcción, y lanzar ahí convertiría un resultado legítimo de autorización
 fail-closed en un error de infraestructura.
 
-**`rag.lexical_hits_count = 0` MUST NOT seguir colapsando causas distintas.** Hoy vale para tres
+**Un conteo léxico de 0 (`rag.hits_count = 0` en `rag.lexical_search`) MUST NOT seguir colapsando causas distintas.** Hoy vale para tres
 hechos que exigen acciones opuestas —el índice no puede responder, BM25 no encontró nada, y el
-sujeto no tiene ninguna carpeta habilitada—, así que el span `rag.retriever` MUST emitir
-`rag.lexical_degraded_reason` (la familia del fallo, para distinguir "no se arregla reintentando"
-de "esperá y reintentá") y `rag.collection_scope_size`. La degradación por índice viejo MUST además
+sujeto no tiene ninguna carpeta habilitada—, así que el span `rag.lexical_search` (el propio del
+nodo léxico) MUST emitir `rag.lexical_degraded_reason` (la familia del fallo, para distinguir
+"no se arregla reintentando" de "esperá y reintentá") y `rag.collection_scope_size`; el span
+`rag.retriever` MUST emitir también `rag.collection_scope_size` para la rama semántica.
+(Previously, `bm25-terminos-de-busqueda`: estos atributos, y `rag.lexical_hits_count`, iban en
+`rag.retriever`, que entonces corría las dos búsquedas.) La degradación por índice viejo MUST además
 loguearse en nivel **ERROR**: OTel viene apagado por default en dev y en el chart, así que los
 atributos del span son un no-op ahí y el log es la única señal que llega a un operador.
 
@@ -603,23 +634,23 @@ es un paso que no está.
 
 #### Scenario: la traza distingue "el índice no puede responder" de "BM25 no encontró nada"
 
-- **GIVEN** el nodo `retriever` con el exportador de spans de test
+- **GIVEN** el nodo `lexical_retriever` con el exportador de spans de test
 - **WHEN** la rama léxica falla por índice viejo
-- **THEN** el span lleva `rag.lexical_degraded = true` y `rag.lexical_degraded_reason` con la
-  familia del fallo
+- **THEN** el span `rag.lexical_search` lleva `rag.lexical_degraded = true` y
+  `rag.lexical_degraded_reason` con la familia del fallo
 - **AND** cuando la rama léxica simplemente no encuentra nada, el span **no** lleva ninguno de esos
-  dos atributos y `rag.lexical_hits_count` es 0 igual
-- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` (`tests/unit/observability/test_rag_node_spans.py:193`) y
-  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py:232`) — tests EXISTENTES.
+  dos atributos y `rag.hits_count` es 0 igual
+- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` y
+  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py`) — tests EXISTENTES, **cuerpo modificado** (span `rag.lexical_search`).
 - _Por qué son un par:_ lo que se verifica es la DIFERENCIA. Cualquiera de los dos por separado
   pasa con un atributo puesto siempre o nunca.
 
 #### Scenario: la traza publica el tamaño del scope de colecciones
 
 - **GIVEN** el mismo nodo y un sujeto sin ninguna carpeta habilitada
-- **WHEN** corre el retriever
-- **THEN** el span lleva `rag.collection_scope_size = 0`
-- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py:265`) — test EXISTENTE.
+- **WHEN** corren los dos nodos de búsqueda
+- **THEN** los spans `rag.retriever` y `rag.lexical_search` llevan `rag.collection_scope_size = 0`
+- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py`) — test EXISTENTE, **cuerpo modificado** (los dos spans).
 - _Criterio:_ es la tercera causa de un conteo léxico en 0, y es la única que no es ni un fallo ni
   una ausencia de match — es un resultado de autorización.
 
