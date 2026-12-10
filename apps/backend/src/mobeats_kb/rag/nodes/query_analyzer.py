@@ -18,6 +18,11 @@ text being retrieved, so the LLM can REMOVE words from the lexical query but nev
 add one. The tradeoff, accepted: if the LLM drops a real content word, BM25 recall
 drops for that query. The semantic branch is untouched (it embeds the whole
 retrieval text), and when no term survives BM25 falls back to that text.
+
+REQUEST WORDS (bm25-filtro-palabras-de-pedido). The LLM does not always obey the
+prompt and leaves "documentación" or "proyecto" in ``search_terms``, so the guard
+also removes a fixed list of request and filler words (``_REQUEST_WORDS``). If
+"documentación" is genuinely the topic, the other topic words carry the query.
 """
 
 from __future__ import annotations
@@ -139,28 +144,61 @@ def _tokens(text: str) -> list[str]:
     return re.findall(r"\w+", unicodedata.normalize("NFC", text))
 
 
-def _lexical_query(search_terms: object, retrieval_text: str) -> tuple[str | None, int]:
+# bm25-filtro-palabras-de-pedido (ticket #55910). Words that must never reach BM25,
+# as FOLDED keys (``_fold``). The prompt already asks the LLM to leave them out and
+# the dev LLM disobeys non-deterministically (3 runs per question, in the dev pod):
+# "documentación de ripio" -> "ripio", "ripio", "documentación ripio"; and "¿Qué
+# documentación tenemos del proyecto Ripio?" -> "documentación proyecto Ripio" all
+# 3 times. Template chunks repeat these words, so BM25 ranks them above the rare
+# topic word. Only request and filler words belong here, never topic words.
+_REQUEST_WORDS = frozenset(
+    _fold(word)
+    for word in (
+        # What is asked for, not what it is about: "documentación de ripio".
+        "documentación", "documento", "documentos", "doc", "docs",
+        "info", "información", "dato", "datos",
+        # The measured case: "proyecto" came back 3 of 3 times next to "Ripio".
+        "proyecto", "proyectos",
+        # Possession and existence: "¿qué tenemos de...?", "¿hay algo de...?".
+        "tenemos", "tenés", "tienes", "tiene", "tienen", "hay", "existe", "existen",
+        # The verb of the request itself: "busco", "necesito saber", "mostrame".
+        "busco", "buscar", "necesito", "quiero", "saber", "dame", "mostrame", "decime",
+        # Interrogatives, prepositions, articles and conjunctions: stopwords that
+        # every chunk contains.
+        "qué", "cuál", "cuáles", "sobre", "acerca", "de", "del", "la", "las", "el",
+        "los", "un", "una", "y", "o", "en", "con", "para", "por", "a", "al",
+    )
+)  # fmt: skip
+
+
+def _lexical_query(search_terms: object, retrieval_text: str) -> tuple[str | None, int, int]:
     """Guard the LLM's ``search_terms`` against the text being retrieved.
 
-    Returns ``(lexical_query, dropped)``: the surviving tokens, in the LLM's order,
-    spelled as the LLM wrote them, without repeats (``None`` when none survives or
-    the field is unusable), and how many tokens were rejected for not appearing in
-    ``retrieval_text``. A non-string, blank or over-limit value is ignored whole.
+    Returns ``(lexical_query, dropped, filtered)``: the surviving tokens, in the
+    LLM's order, spelled as the LLM wrote them, without repeats (``None`` when none
+    survives or the field is unusable); how many tokens were rejected for not
+    appearing in ``retrieval_text``; and how many of the remaining ones were removed
+    as request words (``_REQUEST_WORDS``). Membership is checked first, so a request
+    word absent from the text counts as dropped. Repeats count each time. A
+    non-string, blank or over-limit value is ignored whole.
     """
     if not isinstance(search_terms, str) or not search_terms.strip():
-        return None, 0
+        return None, 0, 0
     if len(search_terms) > _SEARCH_TERMS_MAX_CHARS:
-        return None, 0
+        return None, 0, 0
     allowed = {_fold(token) for token in _tokens(retrieval_text)}
     kept: dict[str, str] = {}
     dropped = 0
+    filtered = 0
     for token in _tokens(search_terms):
         key = _fold(token)
         if key not in allowed:
             dropped += 1
+        elif key in _REQUEST_WORDS:
+            filtered += 1
         elif key not in kept:
             kept[key] = token
-    return (" ".join(kept.values()) or None), dropped
+    return (" ".join(kept.values()) or None), dropped, filtered
 
 
 def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
@@ -214,7 +252,7 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             # Checked against the text actually retrieved: the rewrite when one was
             # applied, else the question. Nothing written when no term survives, so
             # the lexical branch falls back to that same text.
-            lexical_query, dropped = _lexical_query(
+            lexical_query, dropped, filtered = _lexical_query(
                 result.get("search_terms"), update.get("retrieval_question", question)
             )
             if lexical_query is not None:
@@ -229,6 +267,10 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             span.set_attribute("rag.rewrite.too_long", too_long)
             span.set_attribute("rag.search_terms.applied", lexical_query is not None)
             span.set_attribute("rag.search_terms.dropped", dropped)
+            span.set_attribute("rag.search_terms.filtered", filtered)
+            span.set_attribute(
+                "rag.search_terms.count", len(lexical_query.split()) if lexical_query else 0
+            )
             span.set_attribute("rag.history.turns", len(history))
             span.set_attribute("rag.history.chars", history_chars(history))
             return update

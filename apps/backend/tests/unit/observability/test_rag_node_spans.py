@@ -212,34 +212,58 @@ async def test_query_analyzer_works_without_tracer_provider() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("tool_extra", "applied", "dropped"),
+    ("tool_extra", "applied", "dropped", "count", "filtered"),
     [
-        ({"search_terms": "ripio wallet cripto"}, True, 2),
-        ({"search_terms": "wallet"}, False, 1),
-        ({}, False, 0),
-        ({"search_terms": "   "}, False, 0),
+        ({"search_terms": "ripio wallet cripto"}, True, 2, 1, 0),
+        ({"search_terms": "wallet"}, False, 1, 0, 0),
+        ({}, False, 0, 0, 0),
+        ({"search_terms": "   "}, False, 0, 0, 0),
+        ({"search_terms": "documentación proyecto Ripio"}, True, 0, 1, 2),
+        ({"search_terms": "documentación ripio wallet DOCUMENTACION"}, True, 1, 1, 2),
+        ({"search_terms": "info Ripio"}, True, 1, 1, 0),
+        ({"search_terms": "documentación proyecto"}, False, 0, 0, 2),
     ],
-    ids=["partly-dropped", "all-dropped", "absent", "blank"],
+    ids=[
+        "partly-dropped",
+        "all-dropped",
+        "absent",
+        "blank",
+        "request-words-filtered",
+        "filtered-and-dropped-each-repeat-counted",
+        "absent-request-word-is-dropped-not-filtered",
+        "all-filtered",
+    ],
 )
 async def test_query_analyzer_span_marks_the_search_terms_without_their_text(
-    span_exporter: Any, tool_extra: dict[str, Any], applied: bool, dropped: int
+    span_exporter: Any,
+    tool_extra: dict[str, Any],
+    applied: bool,
+    dropped: int,
+    count: int,
+    filtered: int,
 ) -> None:
-    """custom-spans-llm-rag (bm25-terminos-de-busqueda): ``rag.search_terms.applied``
-    says whether a ``lexical_query`` was written, ``rag.search_terms.dropped`` how many
-    tokens the guard rejected, and no attribute carries the terms or the question."""
+    """custom-spans-llm-rag (bm25-terminos-de-busqueda, bm25-filtro-palabras-de-pedido):
+    ``rag.search_terms.applied`` says whether a ``lexical_query`` was written,
+    ``rag.search_terms.dropped`` how many tokens the guard rejected for not being in
+    the retrieved text, ``rag.search_terms.filtered`` how many it removed as request
+    words, ``rag.search_terms.count`` how many tokens the written ``lexical_query``
+    has, and no attribute carries the terms or the question."""
     from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
 
     llm = _make_llm_mock(intent="query")
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}, **tool_extra})
 
-    await make_query_analyzer(llm)({"question": "documentación de ripio"})  # type: ignore[arg-type]
+    question = "¿Qué documentación tenemos del proyecto Ripio?"
+    await make_query_analyzer(llm)({"question": question})  # type: ignore[arg-type]
 
     span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
     attributes = dict(span.attributes or {})
     assert attributes.get("rag.search_terms.applied") is applied
     assert attributes.get("rag.search_terms.dropped") == dropped
-    rendered = repr(attributes)
-    for secret in ("ripio", "wallet", "documentación"):
+    assert attributes.get("rag.search_terms.count") == count
+    assert attributes.get("rag.search_terms.filtered") == filtered
+    rendered = repr(attributes).casefold()
+    for secret in ("ripio", "wallet", "documentación", "documentacion", "proyecto", "info"):
         assert secret not in rendered, f"rag.query_analyzer leaks {secret!r}: {rendered}"
 
 

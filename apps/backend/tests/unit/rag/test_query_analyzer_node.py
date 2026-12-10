@@ -476,14 +476,15 @@ async def test_search_terms_drop_a_word_absent_from_the_question():
 
 @pytest.mark.asyncio
 async def test_search_terms_match_ignoring_case_and_accents_but_keep_the_llm_spelling():
-    """An unaccented "documentacion" still matches "Documentación"; the token
-    is kept as the LLM wrote it."""
+    """An unaccented "tecnica" still matches "Técnica"; the token is kept as the
+    LLM wrote it. (Not "Documentación": it is a request word, filtered since
+    bm25-filtro-palabras-de-pedido.)"""
     result = await _analyze(
         _make_state("documentacion tecnica de la api"),
-        search_terms="Documentación técnica API",
+        search_terms="Técnica API",
     )
 
-    assert result["lexical_query"] == "Documentación técnica API"
+    assert result["lexical_query"] == "Técnica API"
 
 
 @pytest.mark.asyncio
@@ -548,3 +549,46 @@ async def test_follow_up_search_terms_use_the_question_when_no_rewrite_applies()
 
     assert "retrieval_question" not in result
     assert result["lexical_query"] == "anexo B"
+
+
+# ===========================================================================
+# bm25-filtro-palabras-de-pedido: request words never reach BM25
+#
+# The prompt already asks the LLM to leave out "documentación", and the dev LLM
+# disobeys non-deterministically: "¿Qué documentación tenemos del proyecto Ripio?"
+# returned "documentación proyecto Ripio" 3 times out of 3. The guard filters a
+# fixed list of request and filler words deterministically.
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_request_words_are_filtered_out_of_the_lexical_query():
+    """The measured case: only the topic word survives."""
+    result = await _analyze(
+        _make_state("¿Qué documentación tenemos del proyecto Ripio?"),
+        search_terms="documentación proyecto Ripio",
+    )
+
+    assert result["lexical_query"] == "Ripio"
+
+
+@pytest.mark.asyncio
+async def test_only_request_words_write_no_lexical_query():
+    """Nothing left after the filter -> no lexical_query, BM25 falls back to the text."""
+    result = await _analyze(
+        _make_state("¿Qué documentación tenemos del proyecto Ripio?"),
+        search_terms="documentación tenemos proyecto",
+    )
+
+    assert result == {"intent": "query", "filters": {}}
+
+
+@pytest.mark.asyncio
+async def test_request_words_are_filtered_ignoring_case_and_accents():
+    """An uppercase, unaccented "DOCUMENTACION" is the same request word."""
+    result = await _analyze(
+        _make_state("DOCUMENTACION DE RIPIO"),
+        search_terms="DOCUMENTACION RIPIO",
+    )
+
+    assert result["lexical_query"] == "RIPIO"
