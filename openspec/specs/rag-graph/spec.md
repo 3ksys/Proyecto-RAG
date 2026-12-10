@@ -1156,8 +1156,20 @@ La guarda del nodo es **determinística** y es la frontera de corrección de est
    aplicó (`retrieval_question` escrita por el nodo), si no la `question` original.
 3. La comparación MUST ignorar mayúsculas **y** acentos (casefold + NFKD sin marcas combinantes, de
    los dos lados), pero el token MUST conservarse como lo escribió el LLM.
-4. Los repetidos (según esa misma clave de comparación) MUST colapsar al primero.
-5. Si sobrevive al menos un token, el nodo MUST escribir `lexical_query = " ".join(sobrevivientes)`;
+4. De los tokens que pasaron el paso 2, MUST quitarse los que, con esa misma clave de comparación,
+   pertenecen a la lista fija de palabras de pedido y stopwords del nodo (`_REQUEST_WORDS`). La lista
+   MUST contener solo palabras de pedido o de relleno, nunca palabras de tema:
+   - qué se pide: documentación, documento, documentos, doc, docs, info, información, dato, datos;
+   - el caso medido: proyecto, proyectos;
+   - posesión y existencia: tenemos, tenés, tienes, tiene, tienen, hay, existe, existen;
+   - el verbo del pedido: busco, buscar, necesito, quiero, saber, dame, mostrame, decime;
+   - stopwords: qué, cuál, cuáles, sobre, acerca, de, del, la, las, el, los, un, una, y, o, en, con,
+     para, por, a, al.
+
+   El chequeo de pertenencia del paso 2 va **antes**: un token ausente del texto cuenta como
+   descartado aunque también sea una palabra de pedido.
+5. Los repetidos (según esa misma clave de comparación) MUST colapsar al primero.
+6. Si sobrevive al menos un token, el nodo MUST escribir `lexical_query = " ".join(sobrevivientes)`;
    si no sobrevive ninguno, MUST NOT escribir `lexical_query`.
 
 La guarda **solo puede quitar** palabras de la consulta léxica, nunca agregar una que no esté en el
@@ -1165,8 +1177,10 @@ texto recuperado. `lexical_query` es SOLO interna al grafo: MUST NOT viajar en n
 evento ni fila persistida (el use case arma su resultado campo por campo).
 
 **Lo que el usuario puede perder, aceptado:** si el LLM descarta una palabra de contenido real, el
-recall de BM25 baja para esa consulta. La rama semántica no cambia (sigue embebiendo el texto
-recuperado completo) y, cuando la guarda no deja nada, BM25 vuelve a buscar ese mismo texto.
+recall de BM25 baja para esa consulta. Y si una palabra de la lista es genuinamente el tema
+("documentación técnica de la API"), ahora se quita **siempre** de BM25: lo sostienen las otras
+palabras del tema ("técnica API"). La rama semántica no cambia (sigue embebiendo el texto recuperado
+completo) y, cuando la guarda no deja nada, BM25 vuelve a buscar ese mismo texto.
 
 #### Scenario: en una primera pregunta los términos pasan a lexical_query
 
@@ -1191,10 +1205,31 @@ recuperado completo) y, cuando la guarda no deja nada, BM25 vuelve a buscar ese 
 
 #### Scenario: la comparación ignora mayúsculas y acentos pero conserva la grafía del LLM
 
-- **GIVEN** `question = "documentacion tecnica de la api"` y `search_terms = "Documentación técnica API"`
+- **GIVEN** `question = "documentacion tecnica de la api"` y `search_terms = "Técnica API"`
 - **WHEN** corre el nodo
-- **THEN** `result["lexical_query"] == "Documentación técnica API"`
+- **THEN** `result["lexical_query"] == "Técnica API"` (el ejemplo usa una palabra que no es de pedido: "Documentación" ahora se filtra)
 - _Verificacion pytest (mutación: comparar sin quitar acentos):_ `test_search_terms_match_ignoring_case_and_accents_but_keep_the_llm_spelling`
+
+#### Scenario: las palabras de pedido no llegan a lexical_query
+
+- **GIVEN** `question = "¿Qué documentación tenemos del proyecto Ripio?"` y `search_terms = "documentación proyecto Ripio"` (la respuesta medida del LLM de dev, tres de tres)
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "Ripio"`
+- _Verificacion pytest (mutación: saltear el chequeo de la lista):_ `test_request_words_are_filtered_out_of_the_lexical_query`
+
+#### Scenario: el filtro de palabras de pedido ignora mayúsculas y acentos
+
+- **GIVEN** `question = "DOCUMENTACION DE RIPIO"` y `search_terms = "DOCUMENTACION RIPIO"`
+- **WHEN** corre el nodo
+- **THEN** `result["lexical_query"] == "RIPIO"`
+- _Verificacion pytest (mutación: comparar con la lista sin la clave de comparación):_ `test_request_words_are_filtered_ignoring_case_and_accents`
+
+#### Scenario: si solo hay palabras de pedido no se escribe lexical_query
+
+- **GIVEN** `question = "¿Qué documentación tenemos del proyecto Ripio?"` y `search_terms = "documentación tenemos proyecto"`
+- **WHEN** corre el nodo
+- **THEN** el resultado es exactamente `{"intent": "query", "filters": {}}`: BM25 vuelve a buscar el texto recuperado completo
+- _Verificacion pytest (mutación: saltear el chequeo de la lista):_ `test_only_request_words_write_no_lexical_query`
 
 #### Scenario: si no sobrevive ningún término no se escribe lexical_query
 
