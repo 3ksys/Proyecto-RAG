@@ -74,7 +74,8 @@ pytestmark = [
 # Constants
 # ---------------------------------------------------------------------------
 
-_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"  # pgvector binaries required (B4 migration uses vector type)
+# pgvector binaries required (B4 migration uses vector type)
+_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _PG_OWNER_USER = "postgres"
 _PG_OWNER_PASSWORD = "postgres"  # noqa: S105 — throwaway test container credential
 _PG_APP_USER = "mobeats_app"
