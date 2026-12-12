@@ -301,8 +301,8 @@ no se crea el object URL ni se dispara la descarga. Errores (voseo):
 
 | Status | Mensaje |
 |---|---|
-| 404 | "No encontramos ese documento o ya no tenés acceso." |
-| 429 | "Hiciste muchas descargas seguidas. Probá de nuevo en un rato." |
+| 404 | "No tenés acceso a este documento o ya no está disponible." |
+| 429 | "Hiciste muchas descargas seguidas. Probá de nuevo en N segundos." (con `Retry-After`; sin la cabecera, "…en un rato.") |
 | otro | toast RFC 7807 existente (`§api-error-rfc7807-dispara-toast`) |
 
 > Supuesto de spec: los textos de 404 y 429 son propuesta de diseño en voseo, sin confirmación de
@@ -326,7 +326,7 @@ no se crea el object URL ni se dispara la descarga. Errores (voseo):
 
 - **GIVEN** un `fetch` falso que responde 404, y en otra corrida 429
 - **WHEN** se activa la descarga
-- **THEN** el toast muestra "No encontramos ese documento o ya no tenés acceso." y "Hiciste muchas descargas seguidas. Probá de nuevo en un rato." respectivamente, sin crear object URL
+- **THEN** el toast muestra "No tenés acceso a este documento o ya no está disponible." y "Hiciste muchas descargas seguidas. Probá de nuevo en N segundos." respectivamente, sin crear object URL
 - _Verificación vitest:_ `test_download_errors_show_voseo_toasts_for_404_and_429` — **a crear**
 
 #### Scenario: una respuesta de inventario llegada solo por final se renderiza
