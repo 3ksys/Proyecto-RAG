@@ -210,6 +210,7 @@ data:
   # cualquiera = env + restart del pod (get_settings() es @lru_cache).
   INVENTORY_INTENT_ENABLED: {{ (.Values.appConfig).inventoryIntentEnabled | quote }}
   CLIENT_EXTRACTION_ENABLED: {{ (.Values.appConfig).clientExtractionEnabled | quote }}
+  CLIENT_EXTRACTION_LLM_TIMEOUT_S: {{ (.Values.appConfig).clientExtractionLlmTimeoutS | quote }}
   SOURCE_DOWNLOAD_LIMIT_PER_MINUTE: {{ (.Values.appConfig).sourceDownloadLimitPerMinute | quote }}
   SOURCE_DOWNLOAD_LIMIT_PER_HOUR: {{ (.Values.appConfig).sourceDownloadLimitPerHour | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}

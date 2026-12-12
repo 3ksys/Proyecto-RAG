@@ -188,3 +188,34 @@ def test_the_task_name_the_hook_enqueues_is_the_one_the_worker_registers() -> No
     from mobeats_kb.infrastructure.workers.extract_clients import EXTRACT_CLIENTS_TASK
 
     assert EXTRACT_CLIENTS_TASK in [fn.__name__ for fn in WorkerSettings.functions]
+
+
+async def test_a_hung_llm_is_cut_by_the_configured_timeout_and_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End to end through the job: ``CLIENT_EXTRACTION_LLM_TIMEOUT_S`` reaches the use case."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from arq import Retry
+
+    from mobeats_kb.infrastructure.adapters.queue import worker_settings as ws_mod
+
+    monkeypatch.setattr(
+        ws_mod,
+        "get_settings",
+        lambda: SimpleNamespace(
+            client_extraction_enabled=True, client_extraction_llm_timeout_s=0.05
+        ),
+    )
+
+    async def never() -> None:
+        await asyncio.Event().wait()
+
+    catalog = FakeClientCatalog(source=source_input())
+    llm = ScriptedLLM(before=never)
+
+    with pytest.raises(Retry):
+        await asyncio.wait_for(_wrapped_job()(_ctx(llm, catalog, 1), **_JOB_KWARGS), timeout=5)
+
+    assert catalog.statuses == [(_SOURCE_ID, 1, "retryable", "llm_unavailable", "v1")]

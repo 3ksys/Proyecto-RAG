@@ -1141,6 +1141,12 @@ class Settings(BaseSettings):
     # no-op. Read by the WORKER (env var + pod restart), like the flag above.
     client_extraction_enabled: bool = True
 
+    # Wall-clock bound of ONE extraction LLM call (inventario-documentos-por-cliente, RES-003).
+    # Past it the call is cancelled and handled as ``LLMUnavailableError`` (retryable), so a hung
+    # Bedrock call cannot hold the single worker slot until arq's ``job_timeout``. Read by the
+    # WORKER (env var + pod restart).
+    client_extraction_llm_timeout_s: float = Field(default=60.0, gt=0)
+
     # Kill switch of the ``inventory`` intent (inventario-documentos-por-cliente, D3). Served to
     # the handlers through ``QueryTuning.inventory_enabled`` like the tunables below, NOT read
     # by any node. Off (INVENTORY_INTENT_ENABLED=false + pod restart): a question the analyzer

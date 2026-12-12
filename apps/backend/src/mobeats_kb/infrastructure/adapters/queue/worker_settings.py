@@ -287,6 +287,7 @@ async def _extract_source_clients_impl(
     ``ClientExtractionRetryRequested`` (LLM unavailable on a non-final try) and this
     function translates it into ``arq.Retry(defer=...)``. Nothing else is retried.
     """
+    settings = get_settings()
     try:
         return await run_extract_source_clients(
             ctx,
@@ -294,7 +295,8 @@ async def _extract_source_clients_impl(
             source_id=source_id,
             job_try=int(ctx.get("job_try", 1)),
             max_tries=_MAX_TRIES,
-            enabled=get_settings().client_extraction_enabled,
+            enabled=settings.client_extraction_enabled,
+            llm_timeout_s=settings.client_extraction_llm_timeout_s,
         )
     except ClientExtractionRetryRequested as signal:
         raise Retry(defer=signal.defer_seconds) from signal

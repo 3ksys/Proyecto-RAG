@@ -21,7 +21,8 @@ across an LLM call (same rule as T1 in ``query_turn``).
 
 FAILURES
 --------
-``LLMUnavailableError`` (throttling / timeout) is retryable: on a non-final try the state
+``LLMUnavailableError`` (throttling / timeout, including the use case's own bound on the call,
+``llm_timeout_s``) is retryable: on a non-final try the state
 is ``retryable`` and the result carries a defer; on the final try it is ``failed`` with
 ``llm_unavailable``. ``LLMResponseError`` (or a malformed payload) is ``failed`` with
 ``llm_response`` at once. Any other exception propagates untouched: it is a bug, not a
@@ -36,6 +37,7 @@ an attribute. The tool-call API reports no token usage, so tokens are not record
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -78,6 +80,12 @@ MAX_CONTENT_CHARS: Final = 8000
 
 #: Wait before the retry that follows try ``job_try`` (1-based). The last value repeats.
 LLM_UNAVAILABLE_RETRY_DEFERS_S: Final[tuple[int, ...]] = (30, 90, 270)
+
+#: Wall-clock bound of ONE extraction LLM call, SDK retries included. The Anthropic/Bedrock SDK
+#: defaults to a 600 s read timeout and 2 retries (~30 min worst case), which equals the arq
+#: ``job_timeout``: a hung call would hold the single worker slot (``max_jobs=1``) until arq
+#: cancels the job silently, with no status row. A call here is ~3.5k tokens in / ~150 out.
+DEFAULT_LLM_TIMEOUT_S: Final = 60.0
 
 OUTCOME_DONE: Final = "done"
 OUTCOME_RETRYABLE: Final = "retryable"
@@ -236,9 +244,11 @@ class ExtractSourceClientsUseCase:
         llm: LLMPort,
         enabled: bool = True,
         extractor_version: str = EXTRACTOR_VERSION,
+        llm_timeout_s: float = DEFAULT_LLM_TIMEOUT_S,
     ) -> None:
         self._catalog = catalog
         self._llm = llm
+        self._llm_timeout_s = llm_timeout_s
         self._enabled = enabled
         self._extractor_version = extractor_version
 
@@ -273,12 +283,22 @@ class ExtractSourceClientsUseCase:
 
         # No connection is held from here until the write: the LLM call can take seconds.
         try:
-            payload = await self._llm.generate_tool(
-                system=_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": _user_message(extractor_input, candidates)}],
-                tools=[_RECORD_CLIENTS_TOOL],
-                tool_choice={"type": "tool", "name": _TOOL_NAME},
-            )
+            try:
+                payload = await asyncio.wait_for(
+                    self._llm.generate_tool(
+                        system=_SYSTEM_PROMPT,
+                        messages=[
+                            {"role": "user", "content": _user_message(extractor_input, candidates)}
+                        ],
+                        tools=[_RECORD_CLIENTS_TOOL],
+                        tool_choice={"type": "tool", "name": _TOOL_NAME},
+                    ),
+                    timeout=self._llm_timeout_s,
+                )
+            except TimeoutError as exc:
+                raise LLMUnavailableError(
+                    f"extraction LLM call exceeded {self._llm_timeout_s:g}s"
+                ) from exc
             items, unusable = _parse_items(payload)
         except LLMUnavailableError:
             if job_try < max_tries:

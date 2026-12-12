@@ -1,11 +1,11 @@
-"""El chart CABLEA los cuatro settings de inventario-documentos-por-cliente.
+"""El chart CABLEA los cinco settings de inventario-documentos-por-cliente.
 
 Sin cablearlos, el pod nunca recibe la variable y los kill switches (INVENTORY_INTENT_ENABLED,
 CLIENT_EXTRACTION_ENABLED) quedan inapagables sin tocar codigo; los limites de descarga
 (D21) tomarian el default de ``settings.py`` sin que ``values.yaml`` los gobierne. Mismo hueco
 que cierran ``test_drive_chart_wiring.py`` y ``test_invitation_chart_wiring.py``.
 
-Los cuatro van al ConfigMap ``mobeats-kb-app-config``, que consumen por ``envFrom`` el API
+Los cinco van al ConfigMap ``mobeats-kb-app-config``, que consumen por ``envFrom`` el API
 (inventario + limites + la ingesta que encola la extraccion) y el worker (la extraccion).
 Ninguno lleva ``default`` en el template (SCOPED-001: sprig trata ``false`` como vacio).
 """
@@ -26,6 +26,7 @@ _ENV_TO_VALUE = {
     "CLIENT_EXTRACTION_ENABLED": ("clientExtractionEnabled", True),
     "SOURCE_DOWNLOAD_LIMIT_PER_MINUTE": ("sourceDownloadLimitPerMinute", 30),
     "SOURCE_DOWNLOAD_LIMIT_PER_HOUR": ("sourceDownloadLimitPerHour", 300),
+    "CLIENT_EXTRACTION_LLM_TIMEOUT_S": ("clientExtractionLlmTimeoutS", 60),
 }
 
 

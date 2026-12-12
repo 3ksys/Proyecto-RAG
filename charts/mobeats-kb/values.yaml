@@ -422,6 +422,9 @@ appConfig:
   #   GET /sources/{id}/download. Umbrales SIN MEDIR: ver docs/planning/pendientes.md.
   inventoryIntentEnabled: true
   clientExtractionEnabled: true
+  #   clientExtractionLlmTimeoutS (>0): tope de reloj de UNA llamada LLM de extraccion; vencido,
+  #   se trata como LLM no disponible (reintento diferido) y no retiene el slot del worker.
+  clientExtractionLlmTimeoutS: 60
   sourceDownloadLimitPerMinute: 30
   sourceDownloadLimitPerHour: 300
   # --- Sync de Google Drive (drive-shared-drive-sync, D25) ------------------

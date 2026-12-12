@@ -11,6 +11,7 @@ Spec: client-catalog-extraction
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -65,9 +66,17 @@ def _item(
 
 
 def _use_case(
-    catalog: FakeClientCatalog, llm: ScriptedLLM, *, enabled: bool = True
+    catalog: FakeClientCatalog,
+    llm: ScriptedLLM,
+    *,
+    enabled: bool = True,
+    llm_timeout_s: float | None = None,
 ) -> ExtractSourceClientsUseCase:
-    return ExtractSourceClientsUseCase(catalog=catalog, llm=llm, enabled=enabled)
+    if llm_timeout_s is None:
+        return ExtractSourceClientsUseCase(catalog=catalog, llm=llm, enabled=enabled)
+    return ExtractSourceClientsUseCase(
+        catalog=catalog, llm=llm, enabled=enabled, llm_timeout_s=llm_timeout_s
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +340,49 @@ async def test_llm_unavailable_on_the_final_try_is_failed() -> None:
     assert result.outcome == "failed"
     assert result.retry_defer_seconds is None
     assert catalog.statuses == [(_SRC, 1, "failed", "llm_unavailable", "v1")]
+
+
+async def _never() -> None:
+    await asyncio.Event().wait()
+
+
+async def test_a_hung_llm_call_times_out_into_the_retryable_outcome_with_a_status_row() -> None:
+    """A never-resolving call must not hold the worker slot: it becomes ``llm_unavailable``."""
+    catalog = FakeClientCatalog(source=source_input())
+    llm = ScriptedLLM(before=_never)
+
+    result = await asyncio.wait_for(
+        _use_case(catalog, llm, llm_timeout_s=0.05).execute(
+            org_id=_ORG, source_id=_SRC, job_try=1, max_tries=4
+        ),
+        timeout=5,
+    )
+
+    assert result.outcome == "retryable"
+    assert result.retry_defer_seconds is not None and result.retry_defer_seconds > 0
+    assert catalog.statuses == [(_SRC, 1, "retryable", "llm_unavailable", "v1")]
+    assert catalog.links == {}
+
+
+async def test_a_hung_llm_call_on_the_final_try_is_failed_with_a_status_row() -> None:
+    catalog = FakeClientCatalog(source=source_input())
+    llm = ScriptedLLM(before=_never)
+
+    result = await asyncio.wait_for(
+        _use_case(catalog, llm, llm_timeout_s=0.05).execute(
+            org_id=_ORG, source_id=_SRC, job_try=4, max_tries=4
+        ),
+        timeout=5,
+    )
+
+    assert result.outcome == "failed"
+    assert catalog.statuses == [(_SRC, 1, "failed", "llm_unavailable", "v1")]
+
+
+def test_the_default_llm_timeout_is_well_below_the_job_timeout() -> None:
+    from mobeats_kb.application.use_cases.extract_source_clients import DEFAULT_LLM_TIMEOUT_S
+
+    assert 0 < DEFAULT_LLM_TIMEOUT_S <= 120
 
 
 async def test_llm_response_error_is_failed_without_a_retry_even_on_the_first_try() -> None:

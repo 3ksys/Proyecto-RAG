@@ -24,6 +24,7 @@ import logging
 from typing import Any
 
 from mobeats_kb.application.use_cases.extract_source_clients import (
+    DEFAULT_LLM_TIMEOUT_S,
     OUTCOME_RETRYABLE,
     ExtractSourceClientsUseCase,
 )
@@ -72,6 +73,7 @@ async def run_extract_source_clients(
     job_try: int = 1,
     max_tries: int = 1,
     enabled: bool = True,
+    llm_timeout_s: float = DEFAULT_LLM_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Run one extraction for a source; see the module docstring for what it raises."""
     if not org_id:
@@ -86,7 +88,9 @@ async def run_extract_source_clients(
             "run_extract_source_clients: ctx['fast_llm'] is None — "
             "worker startup must set it. Check _worker_startup."
         )
-    use_case = ExtractSourceClientsUseCase(catalog=build_catalog(ctx), llm=fast_llm)
+    use_case = ExtractSourceClientsUseCase(
+        catalog=build_catalog(ctx), llm=fast_llm, llm_timeout_s=llm_timeout_s
+    )
     result = await use_case.execute(
         org_id=org_id, source_id=source_id, job_try=job_try, max_tries=max_tries
     )
