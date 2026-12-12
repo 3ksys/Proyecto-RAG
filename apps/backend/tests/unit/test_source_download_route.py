@@ -430,6 +430,7 @@ def test_download_content_disposition_is_encoded_and_sanitized(harness: _Harness
         ("a\x7fb.pdf", "ab.pdf"),
         ("a\x85b.pdf", "ab.pdf"),
         ("a b.pdf", "ab.pdf"),
+        ("a\u2029b.pdf", "ab.pdf"),
         ("dir/sub/report.pdf", "report.pdf"),
         ("   spaced.pdf  ", "spaced.pdf"),
         ('"\\\r\n"', "download"),

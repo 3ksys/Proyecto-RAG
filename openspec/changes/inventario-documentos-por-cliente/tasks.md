@@ -85,5 +85,5 @@ B4 y B5 no dependen de B1–B3: pueden adelantarse. Paralelizar escritores solo 
 
 ## Fase 7: Mutación y post-merge
 
-- [ ] 7.1 Mutación [M] contra el código final, backup re-tomado por hash antes de cada ronda; registrar rojo por mutante (exit 1, no 2).
+- [x] 7.1 Mutación [M] contra el código final, backup re-tomado por hash antes de cada ronda; registrar rojo por mutante (exit 1, no 2). Resultado: 51 mutantes, 50 muertos; 3d (U+2029) sobrevivió y se cerró agregando el caso al test parametrizado (re-mutado: exit 1). 2b es equivalente: el manejador RFC 7807 no reenvía `detail`, así que el cuerpo es idéntico; residual sin test: un `detail` no genérico agregaría un WARNING por denegación.
 - [ ] 7.2 Fuera de apply (ops tras merge): backfill en dev por org; aceptación de ruteo con `ops/evaluate_intents` (3 corridas, 0 negativos); medición de precisión ≥0,90 con intervalo de Wilson y revisión de 30 fuentes sin vínculo.
