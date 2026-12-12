@@ -185,7 +185,8 @@ async def _seed_inventory(owner_url: str) -> None:
                 sa.text(
                     "INSERT INTO source_clients (org_id, source_id, client_id, source_version, "
                     "mention, evidence, evidence_location) "
-                    "VALUES (:o, :s, :c, 1, 'm', 'e', 'filename')"
+                    "VALUES (:o, :s, :c, 1, (SELECT canonical_name FROM clients WHERE id = :c), "
+                    "'e', 'filename')"
                 ),
                 {"o": _ORG_ID, "s": source_id, "c": client_id},
             )

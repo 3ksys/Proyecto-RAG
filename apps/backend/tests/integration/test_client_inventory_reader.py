@@ -121,6 +121,7 @@ class Org:
         name: str,
         *,
         clients: tuple[str, ...] = (),
+        mentions: dict[str, str] | None = None,
         extraction: str | None = "done",
         extraction_version: int | None = None,
         version: int = 1,
@@ -146,13 +147,22 @@ class Org:
                 },
             )
             for client in clients:
+                # The per-link mention is what THIS source said; it defaults to the client's
+                # canonical name, and ``mentions`` overrides it per client.
                 await conn.execute(
                     sa.text(
                         "INSERT INTO source_clients (org_id, source_id, client_id, source_version, "
                         "mention, evidence, evidence_location) "
-                        "VALUES (:o, :s, :c, :v, 'm', 'e', 'filename')"
+                        "VALUES (:o, :s, :c, :v, COALESCE(:m, (SELECT canonical_name FROM clients "
+                        "WHERE id = :c)), 'e', 'filename')"
                     ),
-                    {"o": self.id, "s": sid, "c": client, "v": version},
+                    {
+                        "o": self.id,
+                        "s": sid,
+                        "c": client,
+                        "v": version,
+                        "m": (mentions or {}).get(client),
+                    },
                 )
             if extraction is not None:
                 await conn.execute(
@@ -322,3 +332,48 @@ async def test_inventory_with_an_empty_scope_reads_nothing(
     await org.source(coll, "x.pdf", extraction=None)
     result = await _read(app_engine, org.id, [])
     assert result.clients == () and result.catalog_incomplete is False
+
+
+async def test_mention_never_matches_an_alias_that_only_an_out_of_scope_document_coined(
+    app_engine: AsyncEngine, org: Org
+) -> None:
+    coll_in, coll_out = await org.collection(), await org.collection()
+    # One client; the alias "Proyecto Zorro" was recorded by a document the user cannot read.
+    alfa = await org.client("Alfa", "Proyecto Zorro")
+    await org.source(coll_in, "alfa-visible.pdf", clients=(alfa,), mentions={alfa: "Alfa"})
+    await org.source(
+        coll_out, "alfa-secret.pdf", clients=(alfa,), mentions={alfa: "Proyecto Zorro"}
+    )
+
+    leaked = await _read(app_engine, org.id, [coll_in], "Proyecto Zorro")
+    unknown = await _read(app_engine, org.id, [coll_in], "Zeta Inexistente")
+
+    assert leaked == unknown
+    assert leaked.clients == ()
+
+
+async def test_mention_matches_an_alias_recorded_by_an_in_scope_document(
+    app_engine: AsyncEngine, org: Org
+) -> None:
+    coll_in, coll_out = await org.collection(), await org.collection()
+    alfa = await org.client("Alfa", "Proyecto Zorro")
+    await org.source(coll_in, "alfa-zorro.pdf", clients=(alfa,), mentions={alfa: "Proyecto Zorro"})
+    await org.source(coll_out, "alfa-secret.pdf", clients=(alfa,), mentions={alfa: "Alfa"})
+
+    # Control: the same mention DOES match once an in-scope document recorded it, and only
+    # the in-scope documents are listed.
+    matched = await _read(app_engine, org.id, [coll_in], "Proyecto Zorro")
+    assert _names(matched) == {"Alfa": ["alfa-zorro.pdf"]}
+
+
+async def test_mention_ignores_the_alias_table_of_a_soft_deleted_source(
+    app_engine: AsyncEngine, org: Org
+) -> None:
+    coll = await org.collection()
+    alfa = await org.client("Alfa", "Proyecto Zorro")
+    await org.source(coll, "alive.pdf", clients=(alfa,), mentions={alfa: "Alfa"})
+    await org.source(
+        coll, "gone.pdf", clients=(alfa,), mentions={alfa: "Proyecto Zorro"}, deleted=True
+    )
+
+    assert (await _read(app_engine, org.id, [coll], "Proyecto Zorro")).clients == ()

@@ -20,11 +20,23 @@ not commit; T1 owns the transaction.
 WHAT WIDENS THE READ: ONLY ``collection_ids``
 ---------------------------------------------
 Every query joins ``sources`` with ``deleted_at IS NULL`` and
-``collection_id = ANY(:collection_ids)``. The client-mention filter is applied
-over the aliases of clients already reachable through that set, so a mention of
-a client that exists only outside the scope matches nothing and is
-indistinguishable from an unknown client. The "catalog incomplete" flag is
+``collection_id = ANY(:collection_ids)``. The "catalog incomplete" flag is
 computed over the same scope.
+
+THE MENTION FILTER USES PER-SOURCE PROVENANCE, NOT THE ALIAS TABLE
+-------------------------------------------------------------------
+The client-mention filter matches ONLY against ``source_clients.mention`` of the
+links this query already returns, that is, links whose source is live and in
+scope. It never reads ``client_aliases``: that table is org-wide and an alias in
+it may exist only because a document the user cannot read mentioned it, so
+matching it would make "a client with an out-of-scope alias" answer differently
+from "an unknown client" (an oracle on content the user cannot see). A mention
+of a name seen only outside the scope, or only in a soft-deleted source, matches
+nothing and is indistinguishable from an unknown client.
+
+Known residual: ``clients.canonical_name`` is the first mention that created the
+client and may come from an out-of-scope document; it is displayed for a client
+that IS reachable through an in-scope document.
 
 ``source_clients.source_version`` is NOT compared with ``sources.version``: during
 a re-extraction the previous links stay visible (the note says the catalog is
@@ -58,8 +70,7 @@ _LINKS = sa.text(
            s.id::text AS source_id,
            s.name AS source_name,
            s.collection_id::text AS collection_id,
-           ARRAY(SELECT a.alias_normalized FROM client_aliases a
-                  WHERE a.client_id = c.id AND a.org_id = c.org_id) AS aliases
+           sc.mention AS mention
       FROM source_clients sc
       JOIN sources s ON s.id = sc.source_id AND s.org_id = sc.org_id
       JOIN clients c ON c.id = sc.client_id AND c.org_id = sc.org_id
@@ -103,12 +114,10 @@ class PostgresClientInventoryReader(ClientInventoryReaderPort):
         rows = (await self._conn.execute(_LINKS, params)).fetchall()
         incomplete = bool((await self._conn.execute(_INCOMPLETE, params)).scalar_one())
 
-        grouped: dict[str, tuple[str, tuple[str, ...], list[InventoryDocument]]] = {}
+        grouped: dict[str, tuple[str, list[str], list[InventoryDocument]]] = {}
         for row in rows:
-            entry = grouped.setdefault(
-                str(row.client_id),
-                (str(row.canonical_name), tuple(row.aliases), []),
-            )
+            entry = grouped.setdefault(str(row.client_id), (str(row.canonical_name), [], []))
+            entry[1].append(str(row.mention))
             entry[2].append(
                 InventoryDocument(
                     source_id=str(row.source_id),
@@ -118,8 +127,8 @@ class PostgresClientInventoryReader(ClientInventoryReaderPort):
             )
         clients = tuple(
             InventoryClient(client_id=client_id, canonical_name=name, documents=tuple(documents))
-            for client_id, (name, aliases, documents) in grouped.items()
+            for client_id, (name, mentions, documents) in grouped.items()
             if client_mention is None
-            or any(client_names_match(client_mention, alias) for alias in aliases)
+            or any(client_names_match(client_mention, mention) for mention in mentions)
         )
         return InventoryResult(clients=clients, catalog_incomplete=incomplete)

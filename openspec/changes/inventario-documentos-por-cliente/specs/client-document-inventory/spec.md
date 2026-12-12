@@ -164,9 +164,12 @@ del otro (en cualquiera de los dos sentidos).
 
 ### Requirement: el-filtro-por-cliente-no-es-un-oraculo
 
-Con `client_mention` presente, el inventario MUST listar solo los clientes cuyo algún alias coincide
-con la mención, y la coincidencia MUST evaluarse **solo** contra alias de clientes alcanzables por
-fuentes del alcance autorizado. Varias coincidencias MUST listarse todas. La respuesta a la mención de
+Con `client_mention` presente, el inventario MUST listar solo los clientes cuya mención registrada
+coincide con la mención del usuario, y la coincidencia MUST evaluarse **solo** contra la procedencia
+por fuente: las menciones guardadas en `source_clients.mention` de los vínculos cuya fuente está
+viva y dentro del alcance autorizado. La coincidencia MUST NOT consultar `client_aliases`, porque esa
+tabla es de toda la organización y un alias puede existir solo por un documento que el usuario no
+puede leer. Varias coincidencias MUST listarse todas. La respuesta a la mención de
 un cliente que existe solo fuera del alcance MUST ser **idéntica byte a byte** a la de una mención de
 un cliente inexistente (incluida la aclaración de catálogo incompleto, si corresponde).
 
@@ -176,6 +179,16 @@ un cliente inexistente (incluida la aclaración de catálogo incompleto, si corr
 - **WHEN** pregunta "Listame los documentos de Acme" y, por separado, "Listame los documentos de Zeta Inexistente"
 - **THEN** los dos `answer` son idénticos byte a byte, y lo mismo vale para `sources`, `confidence` y `source_collection_ids`
 - _Verificación pytest (integración, frontera de seguridad):_ `test_unauthorized_client_mention_is_byte_identical_to_unknown_client` — **a crear**
+
+#### Scenario: un alias acuñado solo por un documento fuera del alcance no coincide
+
+- **GIVEN** un cliente con un documento dentro del alcance y un alias que solo registró un documento fuera del alcance (o ya borrado)
+- **WHEN** se menciona ese alias, y por separado un cliente inexistente
+- **THEN** el resultado es idéntico al de la mención del cliente inexistente; en cambio, si un documento dentro del alcance registró ese alias, la mención sí coincide y solo lista los documentos del alcance
+- _Verificación pytest (integración, frontera de seguridad):_ `test_mention_never_matches_an_alias_that_only_an_out_of_scope_document_coined` y `test_mention_matches_an_alias_recorded_by_an_in_scope_document` — **creados**
+
+> Residual declarado: `clients.canonical_name` (la primera mención que creó al cliente) se muestra
+> para un cliente alcanzable y puede provenir de un documento fuera del alcance.
 
 #### Scenario: una mención parcial lista todas las coincidencias
 
