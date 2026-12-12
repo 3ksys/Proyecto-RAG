@@ -242,6 +242,38 @@ def test_render_inventory_escapes_every_markdown_special(char: str) -> None:
     assert f"- [a\\{char}b](#kb-source/id)" in answer
 
 
+@pytest.mark.parametrize(
+    ("name", "rendered"),
+    [
+        ("www.phish.example", "**ww\u200bw.phish.example** (1)"),
+        ("WWW.Phish.example", "**WW\u200bW.Phish.example** (1)"),
+        ("x.www.phish.example", "**x.ww\u200bw.phish.example** (1)"),
+        ("http://phish.example", "**http:\u200b//phish.example** (1)"),
+        ("HTTPS://phish.example", "**HTTPS:\u200b//phish.example** (1)"),
+        ("ops@phish.example", "**ops\u200b@phish.example** (1)"),
+        ("Acme Corp S.A.", "**Acme Corp S.A.** (1)"),
+    ],
+)
+def test_render_inventory_breaks_gfm_autolinks_in_client_names(name: str, rendered: str) -> None:
+    """A client name is document-derived: outside link text it must not become an ``<a>``.
+
+    A zero-width space is inserted inside the openers of a GFM literal autolink (``www.``,
+    ``http(s)://``, ``@``); a backslash escape does not work, see the frontend test. An
+    ordinary dotted name such as ``S.A.`` is left untouched.
+    """
+    from mobeats_kb.rag.nodes.client_inventory import render_inventory
+
+    answer = render_inventory(
+        InventoryResult(
+            clients=(_client(name, [_doc("a.pdf", source_id="id")]),), catalog_incomplete=False
+        ),
+        filtered=False,
+    )
+
+    assert rendered in answer.split("\n")
+    assert "- [a.pdf](#kb-source/id)" in answer.split("\n")
+
+
 def test_render_inventory_keeps_a_multiline_name_on_one_line() -> None:
     from mobeats_kb.rag.nodes.client_inventory import render_inventory
 

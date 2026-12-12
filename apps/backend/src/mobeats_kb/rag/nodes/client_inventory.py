@@ -62,10 +62,36 @@ _INCOMPLETE_NOTE = (
 _MARKDOWN_SPECIALS = re.compile(r"([\\*_\[\]()<>#|!`])")
 _WHITESPACE = re.compile(r"\s+")
 
+# The three openers of a GFM literal autolink (remark-gfm): ``www.``, ``http(s)://`` and the
+# ``@`` of an e-mail. A backslash escape does NOT defuse them (measured against the real
+# react-markdown + remark-gfm: the escape is resolved at parse time and the autolink pass
+# still sees ``www.x``), so a zero-width space is inserted INSIDE the pattern instead: it is
+# not part of the opener (``ww<ZWSP>w.``, ``http:<ZWSP>//``, ``<ZWSP>@``), so no link is
+# formed, and it renders invisibly. After ``www.`` it would NOT work: it is a valid domain
+# character.
+# ``www`` is matched anywhere (a ``.`` before it counts as a word boundary for micromark).
+_ZWSP = "\u200b"
+_AUTOLINK_WWW = re.compile(r"(?i)(ww)(w\.)")
+_AUTOLINK_SCHEME = re.compile(r"(?i)(https?):(?=//)")
+_AUTOLINK_AT = re.compile(r"@")
+
 
 def _escape(text: str) -> str:
     """One line of Markdown-safe text: whitespace runs collapse, specials are escaped."""
     return _MARKDOWN_SPECIALS.sub(r"\\\1", _WHITESPACE.sub(" ", text).strip())
+
+
+def _escape_name(text: str) -> str:
+    """``_escape`` plus a zero-width space inside autolink openers, for names OUTSIDE link text.
+
+    A client name comes from a document. In bold, ``www.x.com`` / ``http://x`` / ``a@b.c``
+    would render as a clickable external link; inside a link's text remark-gfm never
+    autolinks, so document names (always in link text) do not need this.
+    """
+    escaped = _escape(text)
+    escaped = _AUTOLINK_WWW.sub(r"\1" + _ZWSP + r"\2", escaped)
+    escaped = _AUTOLINK_SCHEME.sub(r"\1:" + _ZWSP, escaped)
+    return _AUTOLINK_AT.sub(_ZWSP + "@", escaped)
 
 
 def _client_key(client: InventoryClient) -> tuple[str, str, str]:
@@ -85,7 +111,7 @@ def render_inventory(result: InventoryResult, *, filtered: bool) -> str:
         for client in sorted(result.clients, key=_client_key):
             documents = sorted(client.documents, key=lambda d: (d.name.casefold(), d.source_id))
             lines.append("")
-            lines.append(f"**{_escape(client.canonical_name)}** ({len(documents)})")
+            lines.append(f"**{_escape_name(client.canonical_name)}** ({len(documents)})")
             lines.extend(
                 f"- [{_escape(doc.name)}](#kb-source/{doc.source_id})"
                 for doc in documents[:MAX_DOCUMENTS_PER_CLIENT]
