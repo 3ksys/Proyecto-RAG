@@ -1141,6 +1141,12 @@ class Settings(BaseSettings):
     # no-op. Read by the WORKER (env var + pod restart), like the flag above.
     client_extraction_enabled: bool = True
 
+    # Kill switch of the ``inventory`` intent (inventario-documentos-por-cliente, D3). Served to
+    # the handlers through ``QueryTuning.inventory_enabled`` like the tunables below, NOT read
+    # by any node. Off (INVENTORY_INTENT_ENABLED=false + pod restart): a question the analyzer
+    # classifies ``inventory`` is answered by the generator, as before the intent existed.
+    inventory_intent_enabled: bool = True
+
     # --- Tunables of a query turn (streaming-e-hilo-de-conversacion, design D7) --- #
     # Served to the handlers ONLY through ``QueryTuningPort`` (``get_query_tuning``):
     # ``EnvQueryTuningProvider`` copies these five once and every request resolves
@@ -1188,6 +1194,7 @@ class Settings(BaseSettings):
             streaming_enabled=self.streaming_enabled,
             heartbeat_interval_s=self.heartbeat_interval_s,
             turn_max_duration_s=self.turn_max_duration_s,
+            inventory_enabled=self.inventory_intent_enabled,
         )
         return self
 

@@ -114,6 +114,7 @@ def test_build_graph_returns_compiled_graph(followup):
         "validator",
         "aggregate_guard",
         "aggregate_decline",
+        "client_inventory",
     }
 
 
@@ -1210,3 +1211,117 @@ async def test_astream_and_ainvoke_reach_the_same_final_state():
     assert streamed == invoked
     assert invoked["answer"] == "a b"
     assert [event["type"] for event in custom] == ["sources", "delta", "delta"]
+
+
+# ---------------------------------------------------------------------------
+# client_inventory wiring (inventario-documentos-por-cliente, D1/D3)
+# ---------------------------------------------------------------------------
+
+
+def test_route_after_rerank_inventory_goes_to_client_inventory():
+    """Unconditional: the kill switch is applied by the edge MAPPING, never here."""
+    from mobeats_kb.rag.graph import route_after_rerank
+
+    assert route_after_rerank({"intent": "inventory"}) == "client_inventory"
+
+
+class _RecordingInventoryReader:
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[str, ...], str | None]] = []
+
+    async def read(self, collection_ids, client_mention):
+        from mobeats_kb.ports.client_inventory_port import InventoryResult
+
+        self.calls.append((tuple(collection_ids), client_mention))
+        return InventoryResult(clients=(), catalog_incomplete=False)
+
+
+def _inventory_graph(*, enabled: bool, reader, tool_result: dict | None = None):
+    from mobeats_kb.rag.graph import build_graph
+
+    async def _generate_tool(*_a, **_k):
+        return tool_result or {"intent": "inventory", "filters": {}}
+
+    embedding, retrieval, search, vector = _ports_with_embed(None)
+    embedding.embed = AsyncMock(return_value=vector)
+    llm = _answering_llm(_generate_tool)
+    graph = build_graph(
+        llm=llm,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        client_inventory_reader=reader,
+        inventory_enabled=enabled,
+    )
+    return graph, llm
+
+
+@pytest.mark.asyncio
+async def test_build_graph_inventory_path_resolves_in_client_inventory():
+    reader = _RecordingInventoryReader()
+    graph, llm = _inventory_graph(enabled=True, reader=reader)
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert len(reader.calls) == 1
+    llm.stream_with_usage.assert_not_called()
+    assert result["sources"] == []
+    assert result["confidence"] is None
+    assert "usage" not in result
+    assert result["answer"] == "No hay documentos de clientes en las áreas a las que tenés acceso."
+
+
+@pytest.mark.asyncio
+async def test_build_graph_inventory_disabled_routes_to_the_generator():
+    reader = _RecordingInventoryReader()
+    graph, llm = _inventory_graph(enabled=False, reader=reader)
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    llm.stream_with_usage.assert_called_once()
+    assert reader.calls == []
+    assert result["answer"] == "answer"
+
+
+def test_build_graph_rejects_inventory_enabled_without_a_reader():
+    from mobeats_kb.rag.graph import build_graph
+
+    with pytest.raises(ValueError, match="client_inventory_reader"):
+        build_graph(
+            llm=AsyncMock(),
+            embedding=AsyncMock(),
+            search=AsyncMock(),
+            retrieval=AsyncMock(),
+            inventory_enabled=True,
+        )
+
+
+def test_build_graph_defaults_keep_inventory_off_and_readerless():
+    """A caller that knows nothing about the inventory (validate_test_case, old tests)
+    builds a graph that routes an ``inventory`` classification to the generator."""
+    from mobeats_kb.rag.graph import build_graph
+
+    graph = build_graph(
+        llm=AsyncMock(), embedding=AsyncMock(), search=AsyncMock(), retrieval=AsyncMock()
+    )
+
+    assert "client_inventory" in graph.nodes
+
+
+@pytest.mark.asyncio
+async def test_client_mention_survives_the_state_merge_and_reaches_the_inventory_reader():
+    """An undeclared ``client_mention`` would be dropped by langgraph and the inventory
+    would list every client instead of the asked one, with nothing failing."""
+    reader = _RecordingInventoryReader()
+    graph, _ = _inventory_graph(
+        enabled=True,
+        reader=reader,
+        tool_result={"intent": "inventory", "filters": {}, "client_mention": "Ripio"},
+    )
+
+    result = await graph.ainvoke(
+        {**_QUERY_STATE, "question": "¿Qué documentación tenemos del proyecto Ripio?"}
+    )
+
+    assert reader.calls == [(("p",), "Ripio")]
+    assert result["client_mention"] == "Ripio"

@@ -102,6 +102,10 @@ class ValidateTestCaseUseCase:
             # degrades straight to "generator" (is_valid stays None), the same way a
             # "query" misclassification on this endpoint already did before this change.
             aggregate_guard_enabled=False,
+            # inventario-documentos-por-cliente: no reader is wired here either, so the
+            # inventory path stays off and an "inventory" misclassification degrades to the
+            # generator, like the "aggregate" one above.
+            inventory_enabled=False,
         )
         result = await graph.ainvoke(state)
 

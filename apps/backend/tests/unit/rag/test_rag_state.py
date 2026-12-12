@@ -19,6 +19,7 @@ _SPEC_FIELDS = (
     "question",
     "retrieval_question",
     "lexical_query",
+    "client_mention",
     "history",
     "collection_ids",
     "org_id",

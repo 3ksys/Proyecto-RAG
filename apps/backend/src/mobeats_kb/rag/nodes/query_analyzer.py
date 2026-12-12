@@ -43,6 +43,7 @@ _TRACER_NAME = __name__
 # ``maxLength`` is a request to the provider, not a guarantee: the node enforces
 # the same limit itself and ignores longer search terms.
 _SEARCH_TERMS_MAX_CHARS = 200
+_CLIENT_MENTION_MAX_CHARS = 100
 
 _ANALYZE_QUERY_TOOL: dict[str, Any] = {
     "name": "analyze_query",
@@ -52,7 +53,7 @@ _ANALYZE_QUERY_TOOL: dict[str, Any] = {
         "properties": {
             "intent": {
                 "type": "string",
-                "enum": ["query", "validate", "aggregate"],
+                "enum": ["query", "validate", "aggregate", "inventory"],
             },
             "filters": {
                 "type": "object",
@@ -61,6 +62,10 @@ _ANALYZE_QUERY_TOOL: dict[str, Any] = {
                 "type": "string",
                 "maxLength": _SEARCH_TERMS_MAX_CHARS,
             },
+            "client_mention": {
+                "type": "string",
+                "maxLength": _CLIENT_MENTION_MAX_CHARS,
+            },
         },
         "required": ["intent"],
     },
@@ -68,8 +73,8 @@ _ANALYZE_QUERY_TOOL: dict[str, Any] = {
 
 _SYSTEM_PROMPT = (
     "Classify the user question into one of the intents: 'query' (information lookup), "
-    "'validate' (checking correctness), or 'aggregate'. Extract any structured filters "
-    "present in the question.\n\n"
+    "'validate' (checking correctness), 'aggregate', or 'inventory'. Extract any structured "
+    "filters present in the question.\n\n"
     "'aggregate' means the answer requires computing over MORE RECORDS than the question "
     "identifies — a total, sum, count, average, max, or min over a row set, including a "
     "filtered set (e.g. 'total debits in March'). It is NOT aggregate when the question "
@@ -79,6 +84,16 @@ _SYSTEM_PROMPT = (
     "a specific-record lookup, classify it as 'query', never 'aggregate'. Under-refusal is "
     "the safer failure mode — a wrongly-refused specific lookup is worse than a wrongly-"
     "answered aggregate.\n\n"
+    "'inventory' means the user asks WHICH documents exist (a listing), for clients in "
+    "general or for one named client or client project, and does NOT ask about their "
+    "content (e.g. '¿Qué documentos de clientes tenés disponibles?', 'Listame los "
+    "documentos de López Hermanos'). Asking whether material exists on a TOPIC "
+    "(e.g. '¿Tenemos algo sobre conciliación bancaria?') or asking for a summary or for "
+    "content (e.g. 'Resumime la documentación de Ripio', '¿Qué dice el BRD de Ripio sobre "
+    "aprobaciones?') is 'query', never 'inventory'. TIEBREAK (mandatory): when it is "
+    "unclear between 'inventory' and 'query', classify it as 'query'. Only for 'inventory' "
+    "fill 'client_mention' with the client or project name the question names, copied "
+    "exactly as it appears in the question; leave it out when no client is named.\n\n"
     "SEARCH TERMS. Fill 'search_terms' with the words of the question that identify WHAT "
     "is being searched: names, entities, products, topics. Leave out the words that only "
     "express the request itself (e.g. 'documentación', 'info', 'información', 'tenemos', "
@@ -201,6 +216,27 @@ def _lexical_query(search_terms: object, retrieval_text: str) -> tuple[str | Non
     return (" ".join(kept.values()) or None), dropped, filtered
 
 
+def _client_mention(client_mention: object, retrieval_text: str) -> str | None:
+    """Guard the LLM's ``client_mention`` against the text being retrieved.
+
+    Same rule as ``_lexical_query``, minus the request-word filter: the LLM can only
+    REMOVE words. Returns the tokens that appear in ``retrieval_text``, in the LLM's
+    order and spelling, without repeats, or ``None`` when none survives or the field
+    is unusable (not a string, blank, or over ``_CLIENT_MENTION_MAX_CHARS``).
+    """
+    if not isinstance(client_mention, str) or not client_mention.strip():
+        return None
+    if len(client_mention) > _CLIENT_MENTION_MAX_CHARS:
+        return None
+    allowed = {_fold(token) for token in _tokens(retrieval_text)}
+    kept: dict[str, str] = {}
+    for token in _tokens(client_mention):
+        key = _fold(token)
+        if key in allowed and key not in kept:
+            kept[key] = token
+    return " ".join(kept.values()) or None
+
+
 def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
     """Return an async RAG node that classifies intent and extracts filters.
 
@@ -210,8 +246,9 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
     Returns:
         An async callable suitable for use as a LangGraph node.
         The node returns a partial state dict with keys: intent, filters, and
-        optionally retrieval_question (follow-up rewrite) and lexical_query
-        (guarded search terms).
+        optionally retrieval_question (follow-up rewrite), lexical_query
+        (guarded search terms) and, for the inventory intent only, client_mention
+        (the guarded client name filter).
     """
 
     async def query_analyzer(state: RAGState) -> dict[str, Any]:
@@ -257,6 +294,14 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             )
             if lexical_query is not None:
                 update["lexical_query"] = lexical_query
+            # Only an inventory question carries a client filter, and only the words
+            # that are really in the retrieved text. Never written to a span.
+            if result["intent"] == "inventory":
+                mention = _client_mention(
+                    result.get("client_mention"), update.get("retrieval_question", question)
+                )
+                if mention is not None:
+                    update["client_mention"] = mention
             # Sizes and flags only: never the rewrite, the search terms, the question
             # or history text.
             # The rewrite has no span of its own (same LLM call); its cost shows as

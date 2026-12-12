@@ -151,3 +151,45 @@ def test_settings_cap_the_turn_ceiling_at_120_seconds() -> None:
     assert Settings(turn_max_duration_s=120.0).turn_max_duration_s == 120.0
     with pytest.raises(ValidationError, match="turn_max_duration_s"):
         Settings(turn_max_duration_s=121.0)
+
+
+def test_query_tuning_inventory_enabled_defaults_true_and_reads_env(monkeypatch) -> None:
+    """spec §Scenario: inventory_enabled tiene default verdadero y se lee del entorno.
+
+    Through ``Settings`` and the provider, like production: the env var is
+    ``INVENTORY_INTENT_ENABLED`` (the name the chart's ConfigMap exposes)."""
+    import asyncio
+
+    from mobeats_kb.api.settings import Settings
+    from mobeats_kb.infrastructure.config.env_query_tuning import EnvQueryTuningProvider
+
+    def _resolved() -> bool:
+        provider = EnvQueryTuningProvider.from_settings(Settings())
+        return asyncio.run(provider.for_org("org-a")).inventory_enabled
+
+    monkeypatch.delenv("INVENTORY_INTENT_ENABLED", raising=False)
+    assert QueryTuning().inventory_enabled is True
+    assert _resolved() is True
+
+    monkeypatch.setenv("INVENTORY_INTENT_ENABLED", "false")
+    assert _resolved() is False
+
+    monkeypatch.setenv("INVENTORY_INTENT_ENABLED", "true")
+    assert _resolved() is True
+
+
+@pytest.mark.parametrize("value", [1, 0, "false", None])
+def test_query_tuning_rejects_a_non_bool_inventory_enabled(value: object) -> None:
+    """Same rule as ``streaming_enabled``: a truthy non-bool MUST NOT switch the path on."""
+    with pytest.raises(ValueError, match="inventory_enabled"):
+        QueryTuning(inventory_enabled=value)  # type: ignore[arg-type]
+
+
+async def test_env_query_tuning_provider_serves_inventory_enabled_for_any_org() -> None:
+    from mobeats_kb.api.settings import Settings
+    from mobeats_kb.infrastructure.config.env_query_tuning import EnvQueryTuningProvider
+
+    provider = EnvQueryTuningProvider.from_settings(Settings(inventory_intent_enabled=False))
+
+    for org_id in ("org-a", "org-b"):
+        assert (await provider.for_org(org_id)).inventory_enabled is False

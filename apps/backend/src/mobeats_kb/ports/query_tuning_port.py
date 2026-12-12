@@ -6,7 +6,7 @@ Spec: query-answering
 ONE PORT, RESOLVED ONCE PER REQUEST, PASSED AS A VALUE
 ------------------------------------------------------
 Every tunable of a turn — how much thread a follow-up sees, whether the stream is
-on, the heartbeat and the hard ceiling of a turn — comes from
+on, the heartbeat, the hard ceiling of a turn and the inventory kill switch — comes from
 ``QueryTuningPort.for_org(org_id)``. The handler resolves it ONCE, with the
 ``org_id`` of the verified claims, and passes the ``QueryTuning`` value down. No
 graph node and no adapter reads settings on its own: a second reader is a second
@@ -48,6 +48,8 @@ _BOUNDS: dict[str, tuple[float, float]] = {
 
 _INTEGER_FIELDS = frozenset({"history_turns", "history_answer_max_chars"})
 
+_BOOLEAN_FIELDS = frozenset({"streaming_enabled", "inventory_enabled"})
+
 
 @dataclass(frozen=True)
 class QueryTuning:
@@ -65,6 +67,10 @@ class QueryTuning:
       BOTH transports; past it the turn is persisted as failed and answered 503
       (``/query``: problem+json; ``/query/stream``: an ``error`` event). Kept on
       ``/query`` too on purpose: a hung provider would otherwise pin a worker.
+    - ``inventory_enabled``: kill switch of the ``inventory`` intent
+      (inventario-documentos-por-cliente, design D3; env ``INVENTORY_INTENT_ENABLED``).
+      Off, a question the analyzer classifies ``inventory`` is answered by the generator
+      as it was before the intent existed.
     """
 
     history_turns: int = 3
@@ -72,13 +78,14 @@ class QueryTuning:
     streaming_enabled: bool = True
     heartbeat_interval_s: float = 15.0
     turn_max_duration_s: float = 120.0
+    inventory_enabled: bool = True
 
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
-            if field.name == "streaming_enabled":
+            if field.name in _BOOLEAN_FIELDS:
                 if not isinstance(value, bool):
-                    raise ValueError(f"streaming_enabled must be a bool, got {value!r}")
+                    raise ValueError(f"{field.name} must be a bool, got {value!r}")
                 continue
             # ``bool`` is an ``int`` in Python: a ``true`` typo MUST NOT become ``1``.
             if isinstance(value, bool) or not isinstance(value, int | float):
