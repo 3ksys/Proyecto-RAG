@@ -78,10 +78,10 @@ B4 y B5 no dependen de B1–B3: pueden adelantarse. Paralelizar escritores solo 
 
 ## Fase 6: Gates (una vez, tras B5) [D]
 
-- [ ] 6.1 `uv run ruff check`, `uv run ruff format --check`, `uv run mypy`, `uv run lint-imports`; lint del frontend y typecheck.
-- [ ] 6.2 Suite backend completa UNA vez, `--no-cov`, partida por lista ordenada de archivos; los cuatro `tests/unit/test_*_memory_ceiling.py` en una llamada aislada; no pipear (leer exit code real).
-- [ ] 6.3 Suite frontend completa UNA vez (en background, no concurrente con la del backend), incluidos `token-ledger`, `text-field`, `token-contrast`, `no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`; contar archivos reportados.
-- [ ] 6.4 `task ci:validate`; verificar `git diff --stat` proporcional (EOL CRLF/LF).
+- [x] 6.1 `uv run ruff check`, `uv run ruff format --check`, `uv run mypy`, `uv run lint-imports`; lint del frontend y typecheck.
+- [x] 6.2 Suite backend completa UNA vez, `--no-cov`, partida por lista ordenada de archivos; los cuatro `tests/unit/test_*_memory_ceiling.py` en una llamada aislada; no pipear (leer exit code real).
+- [x] 6.3 Suite frontend completa UNA vez (en background, no concurrente con la del backend), incluidos `token-ledger`, `text-field`, `token-contrast`, `no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`; contar archivos reportados.
+- [x] 6.4 `task ci:validate`; verificar `git diff --stat` proporcional (EOL CRLF/LF).
 
 ## Fase 7: Mutación y post-merge
 
