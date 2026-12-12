@@ -55,6 +55,15 @@ verificó que siguiera abierto.
 - [ ] **P-15** Confirmar con producto el copy del inventario vacío con filtro por cliente («No hay
   documentos de clientes…» con y sin filtro) y el de 404/429 de la descarga, ambos propuestos en
   voseo sin confirmación. **Chico**. `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **P-16** REL-002: el alerta de error de descarga del inventario sobrevive a un cambio de
+  conversación (el estado del error vive en `ChatPanel` y no se limpia al cambiar de conversación),
+  así que el aviso de un documento puede aparecer sobre otra conversación. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **P-17** REL-003: dos nombres de test de integración de la descarga prometen más de lo que
+  verifican (el nombre afirma una propiedad que la aserción no ejerce). Renombrarlos o reforzar la
+  aserción, y re-grepear las citas del spec. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **P-18** READ-001: dividir `source_download.py` (autorización, lectura del almacenamiento,
+  cabeceras de respuesta y límite de tasa conviven en un solo módulo). Refactor sin cambio de
+  comportamiento, con la suite de descarga como red. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
 
 ## Calidad de respuestas
 
@@ -149,6 +158,16 @@ verificó que siguiera abierto.
   después de una ingesta grande—: la fila debe pasar a «En cola» tras el refetch y terminar
   procesada. El botón «Actualizar fuentes» sí se vio renderizado en dev. **Chico** (solo
   validación). `reintentar-fuentes-fallidas`, 2026-11-17.
+- [ ] **I-13** RES-001: una fuente cuya extracción de clientes queda `pending`/`retryable` conserva
+  para siempre la aclaración «el catálogo todavía se está completando» y nada la vuelve a encolar
+  (el reintento diferido de arq se agota o se pierde con un reinicio del worker). Hace falta un
+  reconciler que reencole las fuentes vivas y `completed` sin extracción terminal de su versión
+  vigente, con el mismo criterio que `_SELECT_PENDING_SOURCES`. **Medio**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **I-14** RES-002: verificar qué errores de `anthropic`/Bedrock se mapean a
+  `LLMUnavailableError` (reintentable) en `bedrock_adapter.py`: hoy todo `APIError` que no sea
+  throttling ni timeout (por ejemplo 5xx o fallas de conexión transitorias) se mapea a
+  `LLMResponseError` y deja la extracción en `failed` terminal sin reintento. Probar cada clase de
+  error contra la SDK instalada y decidir cuáles son reintentables. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
 
 ## Seguridad y permisos
 
@@ -224,6 +243,11 @@ verificó que siguiera abierto.
   (D21), no salen de uso real. Medir descargas legítimas por usuario en dev y ajustar en
   `values.yaml`; el límite acota el vaciado masivo con un token robado, no es la frontera.
   **Chico**. `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **S-12** RISK-001: envenenamiento de alias. La guarda de atribución no comprueba que un alias
+  nuevo se relacione con el cliente de catálogo que el LLM eligió (`catalog_client_id`): un documento
+  puede registrar un alias arbitrario bajo un cliente existente, y desde entonces la mención de ese
+  alias lista a ese cliente. Exigir que la mención nueva comparta tokens con el nombre o los alias del
+  cliente elegido, o tratarla como cliente nuevo. **Medio**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
 
 ## Deuda técnica y tooling
 
