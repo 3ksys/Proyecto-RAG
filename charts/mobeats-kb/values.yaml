@@ -413,6 +413,17 @@ appConfig:
   streamingEnabled: true
   heartbeatIntervalS: 15
   turnMaxDurationS: 120
+  # --- Inventario de documentos por cliente (inventario-documentos-por-cliente) ---
+  # El template NO lleva `default` (SCOPED-001): ESTOS son los defaults reales, iguales a
+  # los de settings.py (`test_inventory_chart_wiring.py` los fija).
+  #   inventoryIntentEnabled: false => la intención `inventory` no se enruta (rollback).
+  #   clientExtractionEnabled: false => el hook de ingesta y el job no extraen clientes.
+  #   sourceDownloadLimitPerMinute/PerHour (>=1): ventana fija por (org, usuario) de
+  #   GET /sources/{id}/download. Umbrales SIN MEDIR: ver docs/planning/pendientes.md.
+  inventoryIntentEnabled: true
+  clientExtractionEnabled: true
+  sourceDownloadLimitPerMinute: 30
+  sourceDownloadLimitPerHour: 300
   # --- Sync de Google Drive (drive-shared-drive-sync, D25) ------------------
   # Los cinco escalares NO llevan `default` en el template (SCOPED-001 extendido
   # a enteros: sprig trata `false` y `0` como vacio), asi que ESTOS son los

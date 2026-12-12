@@ -45,6 +45,16 @@ verificó que siguiera abierto.
   viejo y queda vacía. Es el mismo defecto que `reintentar-fuentes-fallidas` corrigió para
   **Estado** con `withActiveStatusOption` en `SourcesTableSection.tsx`; preexistente. **Chico**.
   Encontrado en el apply de `reintentar-fuentes-fallidas`, 2026-11-17.
+- [ ] **P-13** Curaduría de alias de clientes: el catálogo extrae clientes y sus alias por fuente,
+  pero no hay UI para fusionar, renombrar ni descartar un cliente o un alias mal atribuido; hoy solo
+  se corrige re-ejecutando el backfill. **Medio**. `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **P-14** Tope de clientes en la respuesta del inventario: la respuesta lista cada cliente con
+  hasta 10 documentos y «y N más», pero no limita la cantidad de clientes; con un catálogo grande la
+  respuesta crece sin cota. Decidir un tope y cómo avisar el resto. **Chico**.
+  `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **P-15** Confirmar con producto el copy del inventario vacío con filtro por cliente («No hay
+  documentos de clientes…» con y sin filtro) y el de 404/429 de la descarga, ambos propuestos en
+  voseo sin confirmación. **Chico**. `inventario-documentos-por-cliente`, 2026-12-12.
 
 ## Calidad de respuestas
 
@@ -209,6 +219,11 @@ verificó que siguiera abierto.
   LABELRANGES ~290 MiB y las listas de BOUNDSHEET ~100-180 MiB. Todas quedan bajo los 768 MiB
   que permite el spec y los 1536 MiB del pod, así que no bloquea. **Chico**, no bloqueante.
   RISK-003 del review de `ingesta-xls`, 2026-10-28.
+- [ ] **S-11** Umbrales del rate limit de `GET /sources/{id}/download` sin medir: 30/min y 300/h
+  por `(org, usuario)` (`SOURCE_DOWNLOAD_LIMIT_PER_MINUTE`/`_PER_HOUR`) son una propuesta de diseño
+  (D21), no salen de uso real. Medir descargas legítimas por usuario en dev y ajustar en
+  `values.yaml`; el límite acota el vaciado masivo con un token robado, no es la frontera.
+  **Chico**. `inventario-documentos-por-cliente`, 2026-12-12.
 
 ## Deuda técnica y tooling
 

@@ -71,10 +71,10 @@ B4 y B5 no dependen de B1–B3: pueden adelantarse. Paralelizar escritores solo 
 
 ## Fase 5 (B5): Frontend y configuración
 
-- [ ] 5.1 [M] RED en `tests/unit/MessageBubble-markdown.test.tsx`: `test_kb_source_link_renders_a_download_button_with_the_prop`, `…_is_inert_text_without_the_prop`, `test_only_the_exact_kb_source_pattern_is_intercepted` [M: anclaje `^…$`], `test_default_url_transform_keeps_the_kb_source_fragment`. GREEN: `components/molecules/MessageBubble.tsx`. Req: chat-query/render-answer-y-sources….
-- [ ] 5.2 [M] RED `test_download_source_uses_the_server_filename_and_revokes_the_object_url`, `test_unmount_during_download_never_creates_the_object_url` [M: `signal.aborted`]. GREEN: `lib/api/sourceDownload.ts` (sin `useMutation`). Req: la-descarga-desde-el-chat-se-cancela-al-desmontar.
-- [ ] 5.3 RED `test_download_errors_show_voseo_toasts_for_404_and_429`, `test_final_only_inventory_answer_renders_with_download_buttons`. GREEN: `components/organisms/ChatPanel.tsx` (copy en voseo).
-- [ ] 5.4 ConfigMap de `charts/mobeats-kb` (`INVENTORY_INTENT_ENABLED`, `CLIENT_EXTRACTION_ENABLED`, `SOURCE_DOWNLOAD_LIMIT_PER_MINUTE`, `SOURCE_DOWNLOAD_LIMIT_PER_HOUR`); `docs/planning/pendientes.md`: umbrales de rate limit sin medir, UI de curaduría de alias, tope de clientes en la respuesta, confirmación del copy de vacío con filtro.
+- [x] 5.1 [M] RED en `tests/unit/MessageBubble-markdown.test.tsx`: `test_kb_source_link_renders_a_download_button_with_the_prop`, `…_is_inert_text_without_the_prop`, `test_only_the_exact_kb_source_pattern_is_intercepted` [M: anclaje `^…$`], `test_default_url_transform_keeps_the_kb_source_fragment`. GREEN: `components/molecules/MessageBubble.tsx`. Req: chat-query/render-answer-y-sources….
+- [x] 5.2 [M] RED `test_download_source_uses_the_server_filename_and_revokes_the_object_url`, `test_unmount_during_download_never_creates_the_object_url` [M: `signal.aborted`]. GREEN: `lib/api/sourceDownload.ts` (sin `useMutation`). Req: la-descarga-desde-el-chat-se-cancela-al-desmontar.
+- [x] 5.3 RED `test_download_errors_show_voseo_toasts_for_404_and_429`, `test_final_only_inventory_answer_renders_with_download_buttons`. GREEN: `components/organisms/ChatPanel.tsx` (copy en voseo).
+- [x] 5.4 ConfigMap de `charts/mobeats-kb` (`INVENTORY_INTENT_ENABLED`, `CLIENT_EXTRACTION_ENABLED`, `SOURCE_DOWNLOAD_LIMIT_PER_MINUTE`, `SOURCE_DOWNLOAD_LIMIT_PER_HOUR`); `docs/planning/pendientes.md`: umbrales de rate limit sin medir, UI de curaduría de alias, tope de clientes en la respuesta, confirmación del copy de vacío con filtro.
 
 ## Fase 6: Gates (una vez, tras B5) [D]
 
