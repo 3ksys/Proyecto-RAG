@@ -555,10 +555,14 @@ const STREAM_INTERRUPTED_MESSAGE =
  * (surfaced by `downloadSource` as `problem.retry_after_s`) when the server sent it.
  */
 const DOWNLOAD_NOT_AVAILABLE_MESSAGE = "No tenés acceso a este documento o ya no está disponible.";
+/** A 503 is storage failing AFTER the access check passed: retryable, and the server `detail` is English. */
+const DOWNLOAD_UNAVAILABLE_MESSAGE =
+  "No pudimos traer el documento ahora. Probá de nuevo en unos minutos.";
 
 function resolveDownloadErrorMessage(error: Error): string {
   const apiErr = error as Error & { status?: number; problem?: { retry_after_s?: unknown } };
   if (apiErr.status === 404) return DOWNLOAD_NOT_AVAILABLE_MESSAGE;
+  if (apiErr.status === 503) return DOWNLOAD_UNAVAILABLE_MESSAGE;
   if (apiErr.status === 429) {
     const seconds = apiErr.problem?.retry_after_s;
     const wait =

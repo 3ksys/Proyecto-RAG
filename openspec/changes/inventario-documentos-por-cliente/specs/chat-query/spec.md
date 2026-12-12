@@ -303,9 +303,10 @@ no se crea el object URL ni se dispara la descarga. Errores (voseo):
 |---|---|
 | 404 | "No tenés acceso a este documento o ya no está disponible." |
 | 429 | "Hiciste muchas descargas seguidas. Probá de nuevo en N segundos." (con `Retry-After`; sin la cabecera, "…en un rato.") |
+| 503 | "No pudimos traer el documento ahora. Probá de nuevo en unos minutos." (el almacenamiento falló después de autorizar; el `detail` del servidor está en inglés y no se muestra) |
 | otro | toast RFC 7807 existente (`§api-error-rfc7807-dispara-toast`) |
 
-> Supuesto de spec: los textos de 404 y 429 son propuesta de diseño en voseo, sin confirmación de
+> Supuesto de spec: los textos de 404, 429 y 503 son propuesta de diseño en voseo, sin confirmación de
 > producto; se pueden ajustar sin cambiar el comportamiento.
 
 #### Scenario: una descarga exitosa usa el nombre del servidor y libera el object URL

@@ -733,6 +733,33 @@ describe("ChatPanel — inventory download", () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
+  it("test_download_503_shows_a_voseo_toast_not_the_english_server_detail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            type: "about:blank",
+            title: "Service Unavailable",
+            status: 503,
+            detail: "Storage is temporarily unavailable.",
+          }),
+          { status: 503, headers: { "Content-Type": "application/problem+json" } }
+        )
+      )
+    );
+    const { button } = await inventoryAnswered();
+    await userEvent.setup().click(button);
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "No pudimos traer el documento ahora. Probá de nuevo en unos minutos."
+      )
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Storage is temporarily unavailable");
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
   it("test_panel_unmount_aborts_the_in_flight_download", async () => {
     let release: (r: Response) => void = () => {};
     vi.stubGlobal(
