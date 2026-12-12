@@ -197,7 +197,7 @@ Positivos: "¿Qué documentos de clientes tenés disponibles?", "¿Qué document
 | `tests/unit/test_require_dependency.py` (guardrail acepta la factory nueva) | Modificar |
 | `apps/frontend/components/molecules/MessageBubble.tsx` (interceptar `#kb-source/`), `components/organisms/ChatPanel.tsx` (cablea `onDownloadSource`), `lib/api/sourceDownload.ts` (fetch + blob + abort) | Modificar / Crear |
 
-Spans OTel nuevos (regla de apply): `rag.client_inventory` (conteos, `partial`, `filtered`, `matched`; nunca nombres), `client_extraction.run` (desenlace, ítems aceptados/rechazados, tokens) y `source.download` (outcome, bytes, `denied`, `ratelimit_degraded`; sin ids de actor ni de colección).
+Spans OTel nuevos (regla de apply): `rag.client_inventory` (conteos, `partial`, `filtered`, `matched`; nunca nombres), `client_extraction.run` (desenlace, ítems aceptados/rechazados; sin tokens: el backfill informa un costo estimado) y `source.download` (outcome, bytes, `denied`, `ratelimit_degraded`; sin ids de actor ni de colección).
 
 ## Matriz de amenazas
 
