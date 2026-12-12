@@ -1136,6 +1136,11 @@ class Settings(BaseSettings):
     # (`confidence` never stops being emitted regardless of this flag).
     aggregate_guard_enabled: bool = True
 
+    # Kill switch of the client extraction (inventario-documentos-por-cliente, D11). Off: the
+    # ingest hook enqueues nothing and an already-queued ``extract_source_clients`` job is a
+    # no-op. Read by the WORKER (env var + pod restart), like the flag above.
+    client_extraction_enabled: bool = True
+
     # --- Tunables of a query turn (streaming-e-hilo-de-conversacion, design D7) --- #
     # Served to the handlers ONLY through ``QueryTuningPort`` (``get_query_tuning``):
     # ``EnvQueryTuningProvider`` copies these five once and every request resolves

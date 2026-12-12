@@ -58,6 +58,10 @@ from opentelemetry.trace import Status, StatusCode
 
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.drive_sync_schedule import DRIVE_SYNC_CRON_MINUTES
+from mobeats_kb.infrastructure.workers.extract_clients import (
+    ClientExtractionRetryRequested,
+    run_extract_source_clients,
+)
 from mobeats_kb.infrastructure.workers.reconcile_orphaned_sources import (
     reconcile_orphaned_sources,
 )
@@ -271,6 +275,31 @@ async def _ingest_source_impl(
         raise Retry(defer=signal.defer_seconds) from signal
 
 
+async def _extract_source_clients_impl(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    source_id: str,
+) -> dict[str, Any]:
+    """Internal implementation — use extract_source_clients (wrapped) instead.
+
+    THE ARQ BOUNDARY LIVES HERE, as for ingestion: the worker raises its own
+    ``ClientExtractionRetryRequested`` (LLM unavailable on a non-final try) and this
+    function translates it into ``arq.Retry(defer=...)``. Nothing else is retried.
+    """
+    try:
+        return await run_extract_source_clients(
+            ctx,
+            org_id=org_id,
+            source_id=source_id,
+            job_try=int(ctx.get("job_try", 1)),
+            max_tries=_MAX_TRIES,
+            enabled=get_settings().client_extraction_enabled,
+        )
+    except ClientExtractionRetryRequested as signal:
+        raise Retry(defer=signal.defer_seconds) from signal
+
+
 async def _generate_document_stub_impl(
     ctx: dict[str, Any],
     *,
@@ -339,6 +368,22 @@ async def ingest_source(
         config=config,
         storage_key=storage_key,
     )
+
+
+async def extract_source_clients(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    source_id: str,
+) -> dict[str, Any]:
+    """Attribute the clients of a source: the job arq registers as ``extract_source_clients``.
+
+    EL NOMBRE DE ESTA FUNCION ES EL CONTRATO con el hook de ingesta
+    (``EXTRACT_CLIENTS_TASK``): arq resuelve por nombre y un job encolado a un nombre que
+    el worker no conoce no corre nunca, sin error. El payload es SOLO ``org_id`` y
+    ``source_id``. El cuerpo vive en ``infrastructure/workers/extract_clients.py``.
+    """
+    return await _extract_source_clients_impl(ctx, org_id=org_id, source_id=source_id)
 
 
 async def initial_sync(
@@ -430,7 +475,7 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import OllamaEmbeddingAdapter
     from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import OpenSearchSearchAdapter
     from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
-    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
     from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
 
     # Use arq's own create_pool so the worker's redis is an ArqRedis instance —
@@ -440,6 +485,9 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
 
     # Fase 10: wire up sessionmaker and S3 storage adapter.
     ctx["sessionmaker"] = get_sessionmaker()
+    # inventario-documentos-por-cliente: the client catalog repository writes with its own
+    # short transactions (read / write fence), so it is built on the engine.
+    ctx["engine"] = get_engine()
     ctx["storage"] = S3StorageAdapter(
         endpoint_url=settings.storage_endpoint_url,
         access_key=settings.storage_access_key,
@@ -505,6 +553,21 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
         auth_mode=settings.opensearch_auth_mode,
         aws_region=settings.opensearch_aws_region,
     )
+
+    # inventario-documentos-por-cliente (D11): the tool-calling model of the client extraction.
+    # NEVER fatal here: a missing key for the LLM provider must not take ingestion down with
+    # it. The job fails loudly (RuntimeError) when it finds no `fast_llm`, which is visible,
+    # instead of the whole worker refusing to boot.
+    if settings.client_extraction_enabled:
+        try:
+            from mobeats_kb.api.dependencies import get_fast_llm_adapter
+
+            ctx["fast_llm"] = get_fast_llm_adapter()
+        except Exception as exc:  # noqa: BLE001
+            ctx["fast_llm"] = None
+            logger.error(
+                "arq worker startup: fast_llm unavailable, client extraction will fail: %r", exc
+            )
 
     # `redact_dsn` NO es cosmético: este `settings.redis_url` incluye la
     # contraseña de Valkey, y esta línea estuvo filtrándola en texto plano —
@@ -667,6 +730,7 @@ class WorkerSettings:
         # que `areas.py` encola. Si eso dejara de ser cierto el job se
         # encolaria a una cola que nadie consume, en silencio.
         _make_job_wrapper(initial_sync, _MAX_TRIES),
+        _make_job_wrapper(extract_source_clients, _MAX_TRIES),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries: int = _MAX_TRIES
