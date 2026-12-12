@@ -1,0 +1,125 @@
+"""SQLAlchemy implementation of ``ClientInventoryReaderPort``.
+
+INFRA-ONLY. Imports sqlalchemy; MUST NOT be imported from domain/, application/,
+ports/ or rag/.
+
+Spec: client-document-inventory
+  §el-inventario-solo-ve-fuentes-vivas-del-alcance-autorizado-del-turno
+  §aclaracion-de-catalogo-incompleto-acotada-al-alcance
+  §el-filtro-por-cliente-no-es-un-oraculo
+Design: D1, D4, D13.
+
+BOUND TO THE T1 CONNECTION
+--------------------------
+The reader is constructed with the turn's ``AsyncConnection``, ALREADY inside the
+transaction whose org GUC was armed. It never opens its own transaction and
+never sets the GUC: borrowing a second connection would read with a different
+(or no) tenant, and RLS would then answer for the wrong org or for none. It does
+not commit; T1 owns the transaction.
+
+WHAT WIDENS THE READ: ONLY ``collection_ids``
+---------------------------------------------
+Every query joins ``sources`` with ``deleted_at IS NULL`` and
+``collection_id = ANY(:collection_ids)``. The client-mention filter is applied
+over the aliases of clients already reachable through that set, so a mention of
+a client that exists only outside the scope matches nothing and is
+indistinguishable from an unknown client. The "catalog incomplete" flag is
+computed over the same scope.
+
+``source_clients.source_version`` is NOT compared with ``sources.version``: during
+a re-extraction the previous links stay visible (the note says the catalog is
+still being completed), by design D7.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import TYPE_CHECKING
+
+import sqlalchemy as sa
+
+from mobeats_kb.domain.value_objects.client_name import client_names_match
+from mobeats_kb.ports.client_inventory_port import (
+    ClientInventoryReaderPort,
+    InventoryClient,
+    InventoryDocument,
+    InventoryResult,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+_LINKS = sa.text(
+    """
+    SELECT c.id::text AS client_id,
+           c.canonical_name,
+           s.id::text AS source_id,
+           s.name AS source_name,
+           s.collection_id::text AS collection_id,
+           ARRAY(SELECT a.alias_normalized FROM client_aliases a
+                  WHERE a.client_id = c.id AND a.org_id = c.org_id) AS aliases
+      FROM source_clients sc
+      JOIN sources s ON s.id = sc.source_id AND s.org_id = sc.org_id
+      JOIN clients c ON c.id = sc.client_id AND c.org_id = sc.org_id
+     WHERE s.deleted_at IS NULL
+       AND s.collection_id = ANY(CAST(:collection_ids AS uuid[]))
+     ORDER BY c.canonical_name, c.id, lower(s.name), s.id
+    """
+)
+
+#: A completed, live source in scope with no ``done``/``failed`` extraction for
+#: its CURRENT version. ``failed`` is terminal (it will not complete by waiting),
+#: so it does not keep the catalog "incomplete"; ``pending``/``retryable`` do.
+_INCOMPLETE = sa.text(
+    """
+    SELECT EXISTS (
+        SELECT 1 FROM sources s
+         WHERE s.deleted_at IS NULL
+           AND s.status = 'completed'
+           AND s.collection_id = ANY(CAST(:collection_ids AS uuid[]))
+           AND NOT EXISTS (
+               SELECT 1 FROM client_extractions ce
+                WHERE ce.source_id = s.id AND ce.org_id = s.org_id
+                  AND ce.source_version = s.version
+                  AND ce.status IN ('done', 'failed')
+           )
+    )
+    """
+)
+
+
+class PostgresClientInventoryReader(ClientInventoryReaderPort):
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+
+    async def read(
+        self, collection_ids: Sequence[str], client_mention: str | None
+    ) -> InventoryResult:
+        if not collection_ids:
+            return InventoryResult(clients=(), catalog_incomplete=False)
+        params = {"collection_ids": [uuid.UUID(str(c)) for c in collection_ids]}
+        rows = (await self._conn.execute(_LINKS, params)).fetchall()
+        incomplete = bool((await self._conn.execute(_INCOMPLETE, params)).scalar_one())
+
+        grouped: dict[str, tuple[str, tuple[str, ...], list[InventoryDocument]]] = {}
+        for row in rows:
+            entry = grouped.setdefault(
+                str(row.client_id),
+                (str(row.canonical_name), tuple(row.aliases), []),
+            )
+            entry[2].append(
+                InventoryDocument(
+                    source_id=str(row.source_id),
+                    name=str(row.source_name),
+                    collection_id=str(row.collection_id),
+                )
+            )
+        clients = tuple(
+            InventoryClient(client_id=client_id, canonical_name=name, documents=tuple(documents))
+            for client_id, (name, aliases, documents) in grouped.items()
+            if client_mention is None
+            or any(client_names_match(client_mention, alias) for alias in aliases)
+        )
+        return InventoryResult(clients=clients, catalog_incomplete=incomplete)
