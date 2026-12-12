@@ -87,6 +87,7 @@ from mobeats_kb.application.services.upload_policy import (
     UploadTooLargeError,
     assert_within_limit,
     build_raw_storage_key,
+    resolve_raw_storage_key,
     sanitize_filename,
 )
 from mobeats_kb.application.use_cases.retry_failed_source import (
@@ -1186,14 +1187,16 @@ async def delete_source(
         # session.begin() commits here — the soft-delete is durable BEFORE
         # either purge below runs (D6: DB txn first, behind RLS + collection_id).
 
-    key = ref.storage_key
-    if key is None and ref.legacy_filename:
-        # MF-01: legacy (pre-storage_key) row — derive the fallback key from
-        # the RAW config->>'filename' via the SAME named function the upload
-        # endpoint uses (READ-004), byte-identical to
-        # infrastructure/workers/ingest.py's derivation (the sanitizer is NOT
-        # in that derivation path — build_raw_storage_key does not sanitize).
-        key = build_raw_storage_key(claims.org_id, ref.id, ref.legacy_filename)
+    # MF-01: a legacy (pre-storage_key) row derives the fallback key from the RAW
+    # config->>'filename', byte-identical to infrastructure/workers/ingest.py's
+    # derivation. The derivation is SHARED with GET /sources/{id}/download
+    # (resolve_raw_storage_key): the delete purges exactly what the download serves.
+    key = resolve_raw_storage_key(
+        org_id=claims.org_id,
+        source_id=ref.id,
+        storage_key=ref.storage_key,
+        legacy_filename=ref.legacy_filename,
+    )
 
     # D6/MF-06: OpenSearch next. LEAK-CRITICAL — deliberately NOT wrapped in a
     # try/except like the ingest pipeline's best-effort degrade

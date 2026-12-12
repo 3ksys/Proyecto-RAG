@@ -54,7 +54,7 @@ gate de cobertura de ramas al 100%. Este servicio es la traduccion a
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 
 from mobeats_kb.application.services.access_resolution import is_permission_granted
@@ -62,6 +62,7 @@ from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.domain.value_objects.access import Sensitivity
 from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 from mobeats_kb.ports.identity_port import AccessProfile
+from mobeats_kb.ports.source_content_reader_port import SourceContentRef
 
 
 class ScopeRevokedError(ForbiddenError):
@@ -472,6 +473,35 @@ class RbacService:
             is_admin=profile.is_admin,
         ):
             raise ForbiddenError("Forbidden")
+
+    def can_read_source_content(
+        self, *, authorized_collection_ids: Collection[str], source: SourceContentRef | None
+    ) -> bool:
+        """Decide whether the caller may read the CONTENT of a source identified by id alone.
+
+        THE rule of ``GET /sources/{source_id}/download`` (spec rbac-authorization
+        §lectura-de-contenido-de-una-fuente-por-id, design D16/D17): allowed if and
+        only if the row exists, it is live (``deleted_at IS NULL``) and its
+        collection is in the caller's CURRENT resolved set (``collection_ids``:
+        area x sensitivity, resolved from Postgres on this request).
+
+        PURE, and a ``bool`` rather than a ``ForbiddenError`` on purpose. Every
+        denial of this route is the SAME 404 (a nonexistent id and a forbidden one
+        must be indistinguishable), so raising the 403 that the other decisions of
+        this service raise would be the one thing the caller must never do with it.
+        The caller turns ``False`` into the single 404.
+
+        Takes NO permission and gives the Admin NOTHING extra: reading content is the
+        same capability as querying it in the chat, and an Admin whose resolved set
+        lacks the collection is denied like anyone else. It does not look at the
+        conversation's selected scope either: that filters retrieval by relevance and
+        is not an authorization boundary (D17).
+        """
+        if source is None:
+            return False
+        if source.deleted_at is not None:
+            return False
+        return source.collection_id in authorized_collection_ids
 
     @staticmethod
     def _require_collection_in_set(*, profile: AccessProfile, collection_id: str) -> None:

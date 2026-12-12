@@ -41,7 +41,7 @@ from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
-from mobeats_kb.ports.storage_port import StoragePort
+from mobeats_kb.ports.storage_port import StoragePort, StoredObject
 
 _ORG_ID = str(uuid.uuid4())
 _PROJECT_ID = str(uuid.uuid4())
@@ -148,6 +148,9 @@ class _UnusedStorage(StoragePort):
 
     async def get_object(self, bucket: str, key: str) -> bytes:
         raise AssertionError("get_object must NOT be called in this test")
+
+    async def open_object(self, bucket: str, key: str) -> StoredObject:
+        raise NotImplementedError("open_object is not used by this test double")
 
     async def delete_object(self, bucket: str, key: str) -> None:
         raise AssertionError("delete_object must NOT be called in this test")

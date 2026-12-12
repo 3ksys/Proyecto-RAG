@@ -1147,6 +1147,13 @@ class Settings(BaseSettings):
     # classifies ``inventory`` is answered by the generator, as before the intent existed.
     inventory_intent_enabled: bool = True
 
+    # Rate limit of ``GET /sources/{id}/download`` (inventario-documentos-por-cliente, D21): fixed
+    # windows in Valkey per (org, user). 30/min and 300/h are a PROPOSAL, not a measurement (see
+    # docs/planning/pendientes.md); the ConfigMap can retune them with a pod restart. ``ge=1``: a 0
+    # would refuse every download of every user, so it stops the boot instead of the users.
+    source_download_limit_per_minute: int = Field(default=30, ge=1)
+    source_download_limit_per_hour: int = Field(default=300, ge=1)
+
     # --- Tunables of a query turn (streaming-e-hilo-de-conversacion, design D7) --- #
     # Served to the handlers ONLY through ``QueryTuningPort`` (``get_query_tuning``):
     # ``EnvQueryTuningProvider`` copies these five once and every request resolves
