@@ -140,10 +140,13 @@ corresponda a un cliente listado.
 ### Requirement: normalizacion-determinista-de-nombres-de-cliente
 
 `normalize_client_name` MUST ser una función pura de dominio que aplica, en orden: NFKC → casefold →
-quitar diacríticos → todo carácter no alfanumérico a espacio → `hnos`→`hermanos`, `cia`→`compania`,
-`&`→`y` → quitar sufijos societarios finales (`s a`, `sa`, `s a u`, `srl`, `s r l`, `sas`, `ltda`,
-`inc`, `llc`, `corp`, `ltd`) → colapsar espacios. Una mención **coincide** con un alias si, ya
-normalizados, uno es subsecuencia contigua de tokens del otro (en cualquiera de los dos sentidos).
+quitar diacríticos → `&`→`y` → todo carácter no alfanumérico a espacio → `hnos`→`hermanos`,
+`cia`→`compania` → quitar sufijos societarios finales (`s a`, `sa`, `s a u`, `srl`, `s r l`, `sas`,
+`ltda`, `inc`, `llc`, `corp`, `ltd`) → colapsar espacios. La sustitución de `&` MUST ocurrir antes de
+convertir los no alfanuméricos en espacios: aplicada después sería código muerto, porque `&` ya
+sería un espacio y "Pérez & Cia" perdería la conjunción (el resultado observable es `perez y compania`).
+Una mención **coincide** con un alias si, ya normalizados, uno es subsecuencia contigua de tokens
+del otro (en cualquiera de los dos sentidos).
 
 #### Scenario: variantes de un mismo nombre normalizan igual
 
