@@ -121,8 +121,10 @@ Una respuesta 200 MUST llevar:
   soportados; si no, `application/octet-stream`;
 - `Content-Length` del objeto, `X-Content-Type-Options: nosniff` y `Cache-Control: private, no-store`.
 
-La configuración CORS del API MUST exponer `Content-Disposition` (`Access-Control-Expose-Headers`)
-para que el frontend lea el nombre.
+La configuración CORS del API MUST exponer `Content-Disposition` y `Retry-After`
+(`Access-Control-Expose-Headers`): el primero para que el frontend lea el nombre; el segundo porque el
+aviso del 429 ("reintentá en N segundos", `chat-query`) lee `Retry-After` desde una request
+cross-origin, y un navegador oculta toda cabecera no expuesta.
 
 #### Scenario: nombre UTF-8 y nombre hostil
 
@@ -144,6 +146,13 @@ para que el frontend lea el nombre.
 - **WHEN** se descarga
 - **THEN** `Access-Control-Expose-Headers` incluye `Content-Disposition`
 - _Verificación pytest (integración):_ `test_cors_exposes_content_disposition` — **a crear**
+
+#### Scenario: CORS expone Retry-After
+
+- **GIVEN** una request con `Origin` permitido
+- **WHEN** se descarga
+- **THEN** `Access-Control-Expose-Headers` incluye `Retry-After` (el mismo test afirma ambas cabeceras; quitar `Retry-After` de `expose_headers` en `api/main.py` lo pone en rojo)
+- _Verificación pytest (integración):_ `test_cors_exposes_content_disposition`
 
 ### Requirement: auditoria-al-terminar-sin-ruta-ni-sensibilidad
 
@@ -200,13 +209,49 @@ el límite es defensa en profundidad, no la frontera.
 - **THEN** responde 200, hay un WARNING y el span lleva `source.download.ratelimit_degraded = true`
 - _Verificación pytest (unit):_ `test_download_rate_limit_fails_open_when_valkey_is_down` — **a crear**
 
+### Requirement: storage-no-disponible-tras-autorizar-es-503
+
+Si la autorización ya pasó y storage no está disponible **al abrir el objeto** (antes de enviar
+cabeceras o bytes), la ruta MUST responder 503 `application/problem+json` genérico: sin clave, bucket,
+ruta ni causa (la causa se registra, nunca se devuelve). La respuesta lleva las cabeceras CORS como
+cualquier otro error del API. El span `source.download` MUST cerrarse con `outcome =
+storage_unavailable` y `source.download.denied = false`, sin ids. No se escribe línea de auditoría
+`source_downloaded`: no hubo descarga. `StorageKeyNotFoundError` MUST seguir siendo el mismo 404 de
+toda denegación, y `StoragePermanentError` (configuración rota, no transitorio) MUST seguir siendo 500.
+
+Un fallo de storage **a mitad del stream** no puede cambiar el status (las cabeceras ya salieron): el
+cuerpo se cierra, el span y la línea de auditoría llevan `outcome=aborted` y MUST NOT figurar como
+`complete`.
+
+#### Scenario: storage caído al abrir devuelve un 503 genérico
+
+- **GIVEN** una fuente autorizada y un storage que lanza `StorageUnavailableError` al abrir
+- **WHEN** se pide la descarga
+- **THEN** responde 503 problem+json sin la clave, el bucket ni la causa, sin `Content-Disposition`, y el span lleva `outcome = storage_unavailable`; con storage recuperado la misma request responde 200
+- _Verificación pytest (unit):_ `test_download_storage_unavailable_on_open_is_a_generic_503_problem`
+- _Verificación pytest (integración, MinIO y Postgres reales):_ `test_download_storage_unavailable_is_a_generic_503_with_cors`
+
+#### Scenario: un error permanente de storage sigue siendo 500
+
+- **GIVEN** una fuente autorizada y un storage que lanza `StoragePermanentError` al abrir
+- **WHEN** se pide la descarga
+- **THEN** responde 500 sin filtrar la causa
+- _Verificación pytest (unit):_ `test_download_storage_permanent_error_stays_a_500`
+
+#### Scenario: un fallo a mitad del stream no se audita como éxito
+
+- **GIVEN** una descarga cuyo storage falla después del primer bloque
+- **WHEN** el stream termina
+- **THEN** hay exactamente una línea `source_downloaded` con `outcome=aborted`, ninguna con `outcome=complete`, y el span lleva `outcome = aborted`
+- _Verificación pytest (unit):_ `test_download_storage_failure_mid_stream_never_audits_a_success`
+
 ### Requirement: la-descarga-figura-en-openapi
 
-La ruta MUST figurar en el esquema OpenAPI con sus respuestas 200 (binaria), 401, 404 y 429.
+La ruta MUST figurar en el esquema OpenAPI con sus respuestas 200 (binaria), 401, 404, 429 y 503.
 
 #### Scenario: el esquema publica la ruta y sus respuestas
 
 - **GIVEN** la app de producción
 - **WHEN** se genera `openapi.json`
-- **THEN** existe `GET /sources/{source_id}/download` con respuestas 200, 401, 404 y 429
+- **THEN** existe `GET /sources/{source_id}/download` con respuestas 200, 401, 404, 429 y 503
 - _Verificación pytest (unit):_ `test_openapi_documents_the_source_download_route` — **a crear**

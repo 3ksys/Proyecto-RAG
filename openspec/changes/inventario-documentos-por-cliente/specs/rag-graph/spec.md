@@ -5,6 +5,8 @@
 > `client_mention`; `RAGState` pasa de 25 a 26 campos; el ruteo que sale del `reranker` suma el nodo
 > `client_inventory` (diseño D1: misma barrera que `aggregate_guard`), con kill switch por mapeo de la
 > arista (patrón D6). Lo que el inventario responde lo norma `client-document-inventory`.
+> `query-analyzer-y-embedder-corren-concurrentes` (verify W5) solo ajusta la enumeración de paths:
+> el `inventory` es nuevo y no se compara con el grafo anterior.
 
 ## MODIFIED Requirements
 
@@ -684,6 +686,100 @@ no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 - **WHEN** el analyzer llama a `generate_tool`
 - **THEN** `manual-altas.pdf` aparece dentro del bloque `<conversation_history>` del mensaje de usuario y no en `system`, y `system` contiene textual la instrucción de que `standalone_question` MUST nombrar los documentos de `cited_sources` del turno referido (mencionar la palabra `cited_sources` no alcanza: también figura en la frase descriptiva)
 - _Verificacion pytest (unit, mutaciones: vaciar `cited_sources` en `history_block`; borrar la frase MUST del prompt):_ `test_query_analyzer_shows_the_cited_sources_of_prior_turns`
+
+---
+
+### Requirement: query-analyzer-y-embedder-corren-concurrentes
+
+En una invocacion **sin historial** (`followup=False`), `query_analyzer` y la rama
+`semantic_retrieval` (embedding y búsqueda semántica) MUST estar en curso al mismo tiempo: la rama
+semántica MUST poder empezar y terminar antes de que el analyzer termine, y ninguna de las dos
+espera a la otra para empezar. La búsqueda **léxica** MUST NOT empezar antes de que el analyzer
+termine, en **ninguna** invocación: busca la `lexical_query` que él escribe. En una invocación
+**con historial** (`followup=True`) la rama semántica MUST también esperar al analyzer, porque
+consume su reescritura, y las dos búsquedas MUST correr a la vez después de él; es el costo
+declarado de los seguimientos.
+
+**Costo medido de esta topología (racional de diseño).** Estimación aditiva sobre duraciones de
+spans de SigNoz dev en 14 días, con n=12 primeras preguntas — una muestra chica:
+
+| Medida (primeras preguntas) | p50 | p90 |
+|---|---|---|
+| Pipeline completo hoy | 4,6 s | — |
+| Camino crítico del retrieval hoy | 2,78 s | 3,38 s |
+| Esta topología (léxica después del analyzer) | 3,25 s (+~0,5 s) | 4,20 s |
+| Alternativa rechazada: todo en serie detrás del analyzer | 3,95 s | 4,51 s |
+
+p50 de spans en primeras preguntas: analyzer 0,80 s, embedder 0,69 s, semántica 0,11 s, léxica
+1,46 s (p90 2,67 s). **La rama léxica es la LENTA**: esperar al analyzer la corre en el camino
+crítico, y por eso solo espera ella; la semántica sigue solapándose con el analyzer. Como LangGraph
+ejecuta por supersteps (BSP), en una primera pregunta la léxica arranca cuando terminaron el
+analyzer **y** la rama semántica (el superstep 1 entero), no en el instante en que termina el
+analyzer; con los p50 medidos las dos ramas del superstep 1 duran parecido (0,80 s contra ~0,80 s).
+ Lo que recibe el usuario —el resultado de `QueryKnowledgeUseCase.execute`,
+claves y valores, para los paths `query`, `validate` y `aggregate`— MUST ser identico al del grafo
+anterior con los mismos ports cuando no hay historial. El path `inventory` (intent nuevo, ruteado a
+`client_inventory`) no tiene grafo anterior con el que compararse: lo que responde lo norma
+`client-document-inventory`, pero comparte con los otros paths la entrada concurrente del analyzer y
+del embedder y la regla de que `query_embedding` no viaja en el resultado. El use case MUST NOT devolver
+`query_embedding` (`test_query_use_case_result_never_carries_the_query_embedding`). Si cualquiera de
+las dos ramas falla, la invocacion MUST fallar con **la misma clase de excepcion** que esa rama lanzo
+(así `LLMError` y `EmbeddingAdapterError` siguen llegando a `_service_unavailable_handler` →
+mismo HTTP), y la rama hermana MUST cancelarse en vez de seguir corriendo.
+
+(Previously, `bm25-terminos-de-busqueda`: sin historial, toda la recuperación —embedding, las dos
+búsquedas y el rerank— corría concurrente con el analyzer.)
+
+(Previously, `streaming-e-hilo-de-conversacion`: la concurrencia era incondicional; no existían
+repreguntas con historial.)
+
+(Previously, `paralelo-retrieval-y-conteo-fuentes`: solo el `embedder` corría concurrente con el
+analyzer; el `retriever` hacía join sobre ambos y esperaba al analyzer. Lo verificaba
+`test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder`, que se borra: afirma
+justo el comportamiento que este cambio elimina.)
+
+#### Scenario: el embedding y la búsqueda semántica corren mientras el analyzer sigue en curso
+
+- **GIVEN** `followup=False`, un `embed` falso que espera un `asyncio.Event` que solo `generate_tool` setea al empezar, y un `generate_tool` falso que espera otro evento que solo el `semantic_search` falso setea al ser llamado
+- **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
+- **THEN** la invocacion termina sin `TimeoutError` (en serie, en cualquier orden, seria un deadlock)
+- _Verificacion pytest:_ `test_build_graph_runs_query_analyzer_and_embedder_concurrently` — test EXISTENTE, **cuerpo modificado** (el analyzer espera a la búsqueda semántica, no solo al embedding)
+
+#### Scenario: la búsqueda léxica no empieza antes de que el analyzer termine
+
+- **GIVEN** un `generate_tool` falso que registra su inicio, duerme 50 ms y registra su fin, y un `lexical_search` falso que registra su inicio; con `followup=False` y, en otra parametrización, `followup=True`
+- **WHEN** `await graph.ainvoke(state)`
+- **THEN** el registro es exactamente `[analyzer_start, analyzer_end, lexical_start]`
+- _Verificacion pytest (mutación: cablear `lexical_retrieval` desde `START` en una primera pregunta):_ `test_lexical_search_starts_only_after_the_analyzer_finished`
+- _Se borra_ `test_build_graph_retrieval_runs_while_the_analyzer_is_in_flight`: afirmaba que las dos búsquedas corrían antes de que el analyzer terminara, justo lo que este cambio elimina para la léxica.
+
+#### Scenario: una primera pregunta no paga la reescritura
+
+- **GIVEN** una consulta nueva (sin historial)
+- **WHEN** corre el grafo
+- **THEN** la topología es la de dos entradas (`query_analyzer` y `semantic_retrieval`) y el esquema del tool no incluye `standalone_question`
+- _Verificacion pytest:_ `test_first_question_keeps_the_parallel_topology_and_no_rewrite` — test EXISTENTE, **cuerpo modificado** (aristas)
+
+#### Scenario: una falla en una rama se propaga con su clase
+
+- **GIVEN** el `embed` falso lanza una excepcion de clase local del test y, en otra parametrización, `generate_tool` lanza `LLMUnavailableError`
+- **WHEN** `await graph.ainvoke(state)`
+- **THEN** se propaga esa misma clase de excepcion
+- _Verificacion pytest:_ `test_build_graph_propagates_the_failing_branch_error` — test EXISTENTE, sin cambios
+
+#### Scenario: la falla de una rama cancela a la hermana
+
+- **GIVEN** `followup=False`, una rama de entrada (`query_analyzer` o `semantic_retrieval`) que falla y la otra bloqueada en un `asyncio.Event` que nunca se setea y que registra si recibió `CancelledError` (dos parametrizaciones: falla el `embed` / falla `generate_tool`)
+- **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
+- **THEN** se propaga la excepción de la rama que falló, sin `TimeoutError`, y la rama bloqueada registró `CancelledError`
+- _Verificacion pytest:_ `test_build_graph_cancels_the_sibling_branch_when_one_fails` — test EXISTENTE, **parametrización renombrada** (`retrieval` → `semantic_retrieval`)
+
+#### Scenario: las respuestas no cambian
+
+- **GIVEN** los fakes de los tests existentes de los paths query, validate, aggregate-tabular y aggregate-no-tabular, sin historial (el path `inventory` queda fuera: es nuevo y lo norma `client-document-inventory`)
+- **WHEN** se corren contra el grafo nuevo
+- **THEN** pasan sin editar sus aserciones de resultado
+- _Verificacion pytest:_ `test_build_graph_ainvoke_query_path_returns_answer`, `test_build_graph_ainvoke_validate_path_returns_is_valid`, `test_build_graph_aggregate_over_tabular_source_declines`, `test_build_graph_aggregate_over_non_tabular_source_proceeds_to_generator`, `test_build_graph_aggregate_guard_disabled_bypasses_guard_entirely` — tests EXISTENTES, sin cambios en sus aserciones
 
 ## ADDED Requirements
 

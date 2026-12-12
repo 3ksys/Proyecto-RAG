@@ -133,6 +133,9 @@ _GENERIC_HTTP_DETAIL: dict[int, str] = {
     413: "The request body exceeds the maximum allowed size.",
     415: "Unsupported Media Type.",
     429: "Too many requests. Please retry later.",
+    # 503 for a route that raises ``HTTPException(503)`` itself (the source download, when
+    # storage is down after the authorization). Generic on purpose: never the cause.
+    503: "Service temporarily unavailable. Please retry later.",
 }
 
 _PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -149,6 +152,7 @@ _HTTP_TITLES: dict[int, str] = {
     413: "Payload Too Large",
     415: "Unsupported Media Type",
     429: "Too Many Requests",
+    503: "Service Unavailable",
 }
 
 #: The SAME text for every revoked follow-up: the frontend builds its message

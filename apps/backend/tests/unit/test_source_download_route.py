@@ -44,7 +44,9 @@ from mobeats_kb.ports.rate_limit_port import (
 from mobeats_kb.ports.source_content_reader_port import SourceContentRef
 from mobeats_kb.ports.storage_port import (
     StorageKeyNotFoundError,
+    StoragePermanentError,
     StoragePort,
+    StorageUnavailableError,
     StoredObject,
 )
 from tests.conftest import make_auth_override, make_claims
@@ -73,6 +75,10 @@ class _SpyStorage(StoragePort):
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.open_calls: list[tuple[str, str]] = []
+        # Failure injection: raised when the object is OPENED (before any byte or header is
+        # sent) or after the first block of the body (headers already on the wire).
+        self.open_error: Exception | None = None
+        self.midstream_error: Exception | None = None
 
     async def put_object(
         self, bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream"
@@ -87,6 +93,8 @@ class _SpyStorage(StoragePort):
 
     async def open_object(self, bucket: str, key: str) -> StoredObject:
         self.open_calls.append((bucket, key))
+        if self.open_error is not None:
+            raise self.open_error
         if key not in self.objects:
             raise StorageKeyNotFoundError(f"missing {key}")
         data = self.objects[key]
@@ -94,6 +102,8 @@ class _SpyStorage(StoragePort):
         async def chunks() -> AsyncIterator[bytes]:
             for start in range(0, len(data), 64 * 1024):
                 yield data[start : start + 64 * 1024]
+                if self.midstream_error is not None:
+                    raise self.midstream_error
 
         return StoredObject(chunks=chunks(), content_length=len(data))
 
@@ -577,6 +587,85 @@ def test_source_download_span_has_only_allowed_attributes(
 
 
 # ---------------------------------------------------------------------------
+# Storage failures after the authorization (verify W1, design D18/D19)
+# ---------------------------------------------------------------------------
+
+_STORAGE_LEAKS = ("report.pdf", "s3://", "minio", "bucket", "Connection refused", _ORG)
+
+
+def test_download_storage_unavailable_on_open_is_a_generic_503_problem(
+    harness: _Harness, span_exporter: InMemorySpanExporter
+) -> None:
+    """Storage down AFTER the authorization, detected when opening the object: 503, not 500.
+
+    Nothing has been sent yet, so the status can still be an honest one. The body is the
+    generic problem+json (no key, bucket or cause) and the span outcome says what happened
+    without ids.
+    """
+    source_id = _seed(harness)
+    harness.storage.open_error = StorageUnavailableError(
+        f"Connection refused s3://minio/bucket/{_ORG}/report.pdf"
+    )
+
+    resp = harness.get(source_id)
+
+    assert resp.status_code == 503, resp.text
+    assert "application/problem+json" in resp.headers["content-type"]
+    body = resp.json()
+    assert body["status"] == 503 and body["title"] == "Service Unavailable"
+    for leak in _STORAGE_LEAKS:
+        assert leak not in resp.text, leak
+    assert "content-disposition" not in resp.headers
+    assert len(harness.storage.open_calls) == 1
+
+    attributes = dict(_span(span_exporter).attributes or {})
+    assert attributes["source.download.outcome"] == "storage_unavailable"
+    assert attributes["source.download.denied"] is False
+    assert set(attributes) <= _ALLOWED_SPAN_ATTRIBUTES, attributes
+
+    # Control: the same request with storage back really downloads.
+    harness.storage.open_error = None
+    ok = harness.get(source_id)
+    assert ok.status_code == 200 and ok.content == b"%PDF-1.7 original bytes"
+
+
+def test_download_storage_permanent_error_stays_a_500(harness: _Harness) -> None:
+    source_id = _seed(harness)
+    harness.storage.open_error = StoragePermanentError("AccessDenied")
+
+    resp = harness.get(source_id)
+
+    assert resp.status_code == 500, resp.text
+    assert "AccessDenied" not in resp.text
+
+
+def test_download_storage_failure_mid_stream_never_audits_a_success(
+    harness: _Harness, root_capture: _RootCapture, span_exporter: InMemorySpanExporter
+) -> None:
+    """A failure after the headers cannot change the status: the audit line must not lie."""
+    source_id = _seed(harness, body=b"x" * (200 * 1024))
+    harness.storage.midstream_error = StorageUnavailableError("connection reset")
+
+    try:
+        resp = harness.get(source_id)
+    except Exception:  # noqa: BLE001 - the transport may surface the broken body
+        resp = None
+    if resp is not None:
+        assert resp.status_code == 200, "the status was fixed when the headers were sent"
+
+    lines = [
+        r.getMessage()
+        for r in root_capture.records
+        if r.getMessage().startswith("source_downloaded")
+    ]
+    assert len(lines) == 1, lines
+    assert "outcome=aborted" in lines[0] and "outcome=complete" not in lines[0]
+    attributes = dict(_span(span_exporter).attributes or {})
+    assert attributes["source.download.outcome"] == "aborted"
+    assert not any(leak in lines[0] for leak in ("connection reset", "report.pdf"))
+
+
+# ---------------------------------------------------------------------------
 # Key comes from the row (unit 4.3 + 4.5)
 # ---------------------------------------------------------------------------
 
@@ -621,7 +710,7 @@ def test_openapi_documents_the_source_download_route() -> None:
     schema = app.openapi()
     operation = schema["paths"]["/sources/{source_id}/download"]["get"]
 
-    assert {"200", "401", "404", "429"} <= set(operation["responses"])
+    assert {"200", "401", "404", "429", "503"} <= set(operation["responses"])
     ok = operation["responses"]["200"]["content"]
     assert ok["application/octet-stream"]["schema"] == {"type": "string", "format": "binary"}
     assert "application/json" not in ok, "a download is not a JSON response"

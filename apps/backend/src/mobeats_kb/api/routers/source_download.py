@@ -72,7 +72,12 @@ from mobeats_kb.ports.rate_limit_port import (
     RateWindow,
 )
 from mobeats_kb.ports.source_content_reader_port import SourceContentRef
-from mobeats_kb.ports.storage_port import StorageKeyNotFoundError, StoragePort, StoredObject
+from mobeats_kb.ports.storage_port import (
+    StorageKeyNotFoundError,
+    StoragePort,
+    StorageUnavailableError,
+    StoredObject,
+)
 
 logger = logging.getLogger("mobeats_kb.source_download")
 
@@ -298,6 +303,11 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail=_NOT_FOUND_DETAIL)
 
 
+# Same text as the whitelist entry (``_GENERIC_HTTP_DETAIL[503]``), for the same reason as the
+# two above: any other ``detail`` makes the handler log a WARNING.
+_STORAGE_UNAVAILABLE_DETAIL = "Service temporarily unavailable. Please retry later."
+
+
 def _denied(telemetry: _Telemetry) -> HTTPException:
     telemetry.finish("denied", denied=True)
     return _not_found()
@@ -371,6 +381,11 @@ async def _count_hit(limiter: RateLimitPort, claims: Claims, telemetry: _Telemet
                 }
             },
         },
+        503: {
+            "model": ProblemDetail,
+            "description": "Storage is temporarily unavailable. Generic problem: no key, "
+            "bucket or cause. Retry later.",
+        },
     },
 )
 async def download_source(
@@ -427,6 +442,15 @@ async def download_source(
             stored = await storage.open_object(get_settings().storage_bucket_raw, key)
         except StorageKeyNotFoundError:
             raise _denied(telemetry) from None
+        except StorageUnavailableError:
+            # Storage is down AFTER the authorization and nothing has been sent yet: the
+            # status can still be honest. The generic 503 problem (no key, bucket or
+            # cause; the cause is logged) lets the client say "try again" instead of
+            # reporting an unexpected error. A MID-stream failure cannot get here: the
+            # headers are already on the wire, see `_DownloadStream.finalize`.
+            logger.warning("source_download: storage unavailable when opening the object")
+            telemetry.finish("storage_unavailable")
+            raise HTTPException(status_code=503, detail=_STORAGE_UNAVAILABLE_DETAIL) from None
     except HTTPException:
         raise
     except BaseException:

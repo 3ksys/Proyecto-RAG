@@ -34,7 +34,7 @@ from mobeats_kb.api.settings import get_settings
 from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.rate_limit_port import RateLimitDecision, RateLimitPort
-from mobeats_kb.ports.storage_port import StoragePort, StoredObject
+from mobeats_kb.ports.storage_port import StoragePort, StorageUnavailableError, StoredObject
 from tests.conftest import make_auth_override, make_claims
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
@@ -194,6 +194,7 @@ class _SpyStorage(StoragePort):
         self._real = real
         self.open_calls: list[str] = []
         self.get_calls: list[str] = []
+        self.open_error: Exception | None = None
 
     async def put_object(
         self, bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream"
@@ -209,6 +210,8 @@ class _SpyStorage(StoragePort):
 
     async def open_object(self, bucket: str, key: str) -> StoredObject:
         self.open_calls.append(key)
+        if self.open_error is not None:
+            raise self.open_error
         return await self._real.open_object(bucket, key)
 
 
@@ -705,6 +708,9 @@ async def test_cors_exposes_content_disposition(env: _Env) -> None:
     assert resp.status_code == 200
     exposed = {h.strip().lower() for h in resp.headers["access-control-expose-headers"].split(",")}
     assert "content-disposition" in exposed
+    # The 429 toast ("en N segundos") reads `Retry-After` cross-origin; a browser hides it
+    # unless it is exposed (verify W2).
+    assert "retry-after" in exposed
     assert resp.headers["access-control-allow-origin"] == origin
     assert (
         "filename*=UTF-8''L%C3%ADmite%20de%20cr%C3%A9dito.pdf"
@@ -716,3 +722,29 @@ async def test_cors_exposes_content_disposition(env: _Env) -> None:
     denied = env.get(str(uuid.uuid4()), headers={"Origin": origin})
     assert denied.status_code == 404
     assert denied.headers["access-control-allow-origin"] == origin
+
+
+# ---------------------------------------------------------------------------
+# Storage unavailable after the authorization (verify W1)
+# ---------------------------------------------------------------------------
+
+
+async def test_download_storage_unavailable_is_a_generic_503_with_cors(env: _Env) -> None:
+    sid, payload = await env.seed(collection=_COL_PUBLICO, name="Contrato-ACME.pdf")
+    origin = get_settings().frontend_origin
+    env.storage.open_error = StorageUnavailableError(f"connect failed to {_RAW_BUCKET}/{sid}")
+
+    resp = env.get(sid, headers={"Origin": origin})
+
+    assert resp.status_code == 503, resp.text
+    assert "application/problem+json" in resp.headers["content-type"]
+    for leak in ("Contrato", "ACME", _RAW_BUCKET, sid, _ORG, "connect failed"):
+        assert leak not in resp.text.replace(f"/sources/{sid}/download", ""), leak
+    assert "content-disposition" not in resp.headers
+    # Without CORS headers the browser would show an opaque CORS error, not the 503.
+    assert resp.headers["access-control-allow-origin"] == origin
+
+    # Control: storage back, the same authorized request downloads the object.
+    env.storage.open_error = None
+    ok = env.get(sid)
+    assert ok.status_code == 200 and ok.content == payload
