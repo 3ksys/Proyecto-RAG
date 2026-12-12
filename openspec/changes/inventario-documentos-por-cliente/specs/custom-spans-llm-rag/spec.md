@@ -55,7 +55,7 @@ MUST existir estos spans, abiertos dentro del cuerpo de la función que miden, c
 | Span | Atributos permitidos |
 |---|---|
 | `rag.client_inventory` | conteo de clientes listados, conteo de documentos contados, `partial` (bool), `filtered` (bool), `matched` (conteo de clientes que coincidieron con la mención) |
-| `client_extraction.run` | desenlace (`done`, `retryable`, `failed`, `skipped`), ítems aceptados, ítems rechazados, tokens de entrada y salida |
+| `client_extraction.run` | desenlace (`done`, `retryable`, `failed`, `skipped`), ítems aceptados, ítems rechazados (sin tokens: `LLMPort.generate_tool` no reporta uso; el costo lo informa el backfill como estimación) |
 | `source.download` | `outcome`, bytes, `source.download.denied` (bool), `source.download.ratelimit_degraded` (bool) |
 
 `source.download` MUST NOT llevar ids de actor ni de colección (misma regla que `query_turn.py`), y

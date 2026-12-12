@@ -46,7 +46,9 @@ catálogo: se regenera con el backfill).
 
 Ver `ingestion-pipeline §el-exito-de-la-ingesta-encola-la-extraccion-de-clientes-best-effort`. El
 job de extracción MUST recibir solo `org_id` y `source_id`. Con `CLIENT_EXTRACTION_ENABLED=false`
-el encolado MUST NOT ocurrir y el job MUST terminar sin efectos (no-op).
+el encolado MUST NOT ocurrir y el job MUST terminar sin efectos (no-op). El comando de backfill
+(`§backfill-reanudable-sin-reembedding`) es una orden explícita del operador y **no** consulta
+`CLIENT_EXTRACTION_ENABLED`: ese switch gobierna solo el encolado automático y el job del worker.
 
 #### Scenario: con el switch apagado el job no escribe nada
 
@@ -238,7 +240,8 @@ registrar el costo estimado de las llamadas.
 
 `evidence`, `mention` y la ruta relativa de la fuente MUST NOT viajar en ninguna respuesta HTTP, evento
 SSE, fila de conversación ni atributo de span. El span `client_extraction.run` MUST llevar solo el
-desenlace, la cantidad de ítems aceptados y rechazados y los tokens
+desenlace y la cantidad de ítems aceptados y rechazados, sin tokens (`LLMPort.generate_tool` no
+devuelve uso: el backfill informa un costo estimado, no un conteo medido)
 (`custom-spans-llm-rag §spans-del-catalogo-del-inventario-y-de-la-descarga`).
 
 #### Scenario: ningún atributo del span de extracción contiene evidencia ni ruta
