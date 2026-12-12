@@ -14,6 +14,7 @@ import random
 import pytest
 
 from mobeats_kb.infrastructure.ops.client_attribution_sample import (
+    CSV_COLUMNS,
     LinkRow,
     precision_report,
     read_labels,
@@ -123,3 +124,79 @@ def test_unrecognised_label_is_an_error_not_a_silent_skip() -> None:
     row = "s,c,d,r,m,e,k,v1,quizas\n"
     with pytest.raises(ValueError, match="quizas"):
         read_labels(io.StringIO(header + row))
+
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+@pytest.mark.parametrize("prefix", _FORMULA_PREFIXES)
+def test_the_sample_csv_neutralises_formula_cells(prefix: str) -> None:
+    """Document-derived cells starting with a formula trigger are prefixed with ``'``."""
+    import csv
+
+    row = LinkRow(
+        source_id="00000000-0000-0000-0000-000000000001",
+        client_id="11111111-1111-1111-1111-000000000001",
+        document=f"{prefix}HYPERLINK(1).pdf",
+        path=f"{prefix}path",
+        mention=f"{prefix}mention",
+        evidence=f"{prefix}evidence",
+        canonical=f"{prefix}canonical",
+        extractor_version="v1",
+    )
+    buffer = io.StringIO()
+    write_sample_csv([row], buffer)
+
+    cells = list(csv.reader(io.StringIO(buffer.getvalue(), newline=""), strict=True))[1]
+    exported = dict(zip(CSV_COLUMNS, cells, strict=True))
+    for column, original in (
+        ("documento", row.document),
+        ("ruta", row.path),
+        ("mencion", row.mention),
+        ("evidencia", row.evidence),
+        ("canonico", row.canonical),
+    ):
+        assert exported[column] == "'" + original, column
+    assert exported["extractor_version"] == "v1", "a benign cell is untouched"
+
+
+def test_the_sample_csv_leaves_ordinary_cells_untouched() -> None:
+    import csv
+
+    buffer = io.StringIO()
+    write_sample_csv(_rows(1), buffer)
+    cells = next(csv.reader(io.StringIO(buffer.getvalue().split("\n", 1)[1])))
+    assert cells[2:7] == [
+        "doc-0.pdf",
+        "Clientes/Area/0/doc-0.pdf",
+        "Cliente 0",
+        "BRD de Cliente 0",
+        "Cliente 0",
+    ]
+
+
+def test_neutralised_cells_do_not_corrupt_the_labels_read_back() -> None:
+    """Round trip: the operator labels the exported CSV and ``--score`` still reads it right."""
+    import csv
+
+    row = LinkRow(
+        source_id="s",
+        client_id="c",
+        document="=cmd|' /C calc'!A0",
+        path="+p",
+        mention="-m",
+        evidence="@e",
+        canonical="=c",
+        extractor_version="=v2",
+    )
+    buffer = io.StringIO()
+    write_sample_csv([row, row], buffer)
+    records = list(csv.reader(io.StringIO(buffer.getvalue())))
+    records[1][-1], records[2][-1] = "si", "no"
+    labeled = io.StringIO()
+    csv.writer(labeled, lineterminator="\n").writerows(records)
+
+    labels = read_labels(io.StringIO(labeled.getvalue()))
+
+    assert [label.correct for label in labels] == [True, False]
+    assert {label.extractor_version for label in labels} == {"=v2"}, "the guard prefix is undone"

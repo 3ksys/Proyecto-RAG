@@ -128,20 +128,42 @@ def sample_links(rows: Sequence[LinkRow], n: int, *, seed: int) -> list[LinkRow]
     return rng.sample(population, min(n, len(population)))
 
 
+#: Leading characters a spreadsheet treats as the start of a formula (OWASP CSV injection).
+_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+_GUARD = "'"
+
+
+def _neutralise(cell: str) -> str:
+    """Prefix a cell that a spreadsheet would run as a formula; export only.
+
+    The cells come from documents (name, path, mention, evidence) and are opened by a human
+    in Excel/Sheets to be labeled. The guard is undone by ``_restore`` where a value is
+    read back (``extractor_version``); ``--score`` reads no other exported cell.
+    """
+    return _GUARD + cell if cell.startswith(_FORMULA_TRIGGERS) else cell
+
+
+def _restore(cell: str) -> str:
+    """Undo ``_neutralise``: a guard followed by a trigger is the guard, never real content."""
+    if cell.startswith(_GUARD) and cell[1:].startswith(_FORMULA_TRIGGERS):
+        return cell[1:]
+    return cell
+
+
 def write_sample_csv(rows: Sequence[LinkRow], out: TextIO) -> None:
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(CSV_COLUMNS)
     for row in rows:
         writer.writerow(
             (
-                row.source_id,
-                row.client_id,
-                row.document,
-                row.path,
-                row.mention,
-                row.evidence,
-                row.canonical,
-                row.extractor_version,
+                _neutralise(row.source_id),
+                _neutralise(row.client_id),
+                _neutralise(row.document),
+                _neutralise(row.path),
+                _neutralise(row.mention),
+                _neutralise(row.evidence),
+                _neutralise(row.canonical),
+                _neutralise(row.extractor_version),
                 "",
             )
         )
@@ -160,7 +182,7 @@ def read_labels(source: TextIO) -> list[Label]:
             correct = False
         else:
             raise ValueError(f"unrecognised label {raw!r} for source {record.get('source_id')}")
-        version = record.get("extractor_version") or ""
+        version = _restore(record.get("extractor_version") or "")
         labels.append(Label(correct=correct, extractor_version=version))
     return labels
 
