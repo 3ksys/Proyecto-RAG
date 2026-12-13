@@ -1,0 +1,25 @@
+{
+  "_authoritative": false,
+  "_note": "NON-AUTHORITATIVE MIRROR. This repo's gentle-ai review lineages never advance past genesis, so no content-bound receipt exists; review-start was not run for this change. This file is a human-maintained summary of the 4R review (one correction transaction of 5 work units, 5e904d9c..832d60cf; scoped fix-delta validation: approve; mutation 7.1 gap closed in 7a02e9b5). It is not a receipt, store event or gate-context and must not be used to satisfy a review-validate gate.",
+  "change": "inventario-documentos-por-cliente",
+  "findings": [
+    {"id": "RISK-001", "lens": "risk", "status": "info"},
+    {"id": "RISK-002", "lens": "risk", "status": "fixed+verified"},
+    {"id": "RISK-003", "lens": "risk", "status": "fixed+verified"},
+    {"id": "RISK-004", "lens": "risk", "status": "fixed+verified", "note": "zero-width-space autolink neutralization in client_inventory.py"},
+    {"id": "REL-001", "lens": "reliability", "status": "fixed+verified"},
+    {"id": "REL-002", "lens": "reliability", "status": "info"},
+    {"id": "REL-003", "lens": "reliability", "status": "info"},
+    {"id": "RES-001", "lens": "resilience", "status": "info"},
+    {"id": "RES-002", "lens": "resilience", "status": "info"},
+    {"id": "RES-003", "lens": "resilience", "status": "fixed+verified"},
+    {"id": "RES-004", "lens": "resilience", "status": "info"},
+    {"id": "READ-001", "lens": "readability", "status": "info"},
+    {"id": "READ-002", "lens": "readability", "status": "info"},
+    {"id": "READ-003", "lens": "readability", "status": "info"},
+    {"id": "READ-004", "lens": "readability", "status": "info"},
+    {"id": "READ-005", "lens": "readability", "status": "info"},
+    {"id": "SFV-001", "lens": "scoped-fix-validator", "status": "info"}
+  ],
+  "deferred_pointer": "docs/planning/pendientes.md: P-16, P-17, P-18, I-13, I-14, S-12 (the specific finding-to-item mapping is in the review notes; not re-derived here)"
+}

@@ -16,6 +16,8 @@ into these typed domain exceptions:
 from __future__ import annotations
 
 import abc
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 
 
 class StorageError(Exception):
@@ -64,6 +66,33 @@ class StoragePermanentError(StorageError):
     """
 
 
+async def _noop_close() -> None:
+    return None
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    """An opened object: its size and its bytes as bounded blocks (never the whole object).
+
+    Returned by ``StoragePort.open_object`` (inventario-documentos-por-cliente, D18). The
+    object is NOT read into memory: ``chunks`` pulls from the storage body block by block.
+
+    Attributes:
+        chunks: async iterator of blocks of at most 64 KiB whose concatenation is exactly
+            the object.
+        content_length: the object's size in bytes, as the backend reports it.
+        close: releases the underlying body and connection. MUST be awaited by whoever
+            stops consuming early, and is safe to await more than once. It cannot be
+            left to ``chunks``: an async generator that was never started never runs its
+            ``finally``, so a close tied only to it would leak exactly when the client
+            disappears before the first block.
+    """
+
+    chunks: AsyncIterator[bytes]
+    content_length: int
+    close: Callable[[], Awaitable[None]] = _noop_close
+
+
 class StoragePort(abc.ABC):
     """Abstract interface for object storage operations.
 
@@ -89,4 +118,19 @@ class StoragePort(abc.ABC):
     @abc.abstractmethod
     async def delete_object(self, bucket: str, key: str) -> None:
         """Delete an object from the storage backend."""
+        ...
+
+    @abc.abstractmethod
+    async def open_object(self, bucket: str, key: str) -> StoredObject:
+        """Open an object for streaming, without reading it into memory.
+
+        Raises:
+            StorageKeyNotFoundError: the key does not exist. Raised HERE, before any block
+                is delivered, so a caller can still answer with a clean error status.
+            StorageUnavailableError: the backend is unreachable (also raised mid-stream).
+            StoragePermanentError: a permanent configuration error.
+
+        The caller owns the returned object and MUST await ``StoredObject.close`` when it
+        stops consuming before the end.
+        """
         ...

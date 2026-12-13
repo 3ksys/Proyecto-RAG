@@ -909,9 +909,11 @@ Este requirement no redefine ese gate.
 `QueryKnowledgeUseCase.stream(...)` MUST ser un iterador asíncrono que produce, en orden:
 `Sources(sources)` a lo sumo una vez y sólo en el camino del generador, cero o más `Delta(text)`, y
 exactamente un `Completed(state)` final con el mismo estado que devolvería `execute`. Los caminos
-`aggregate_decline` y validator MUST producir sólo `Completed`. Una excepción del pipeline MUST
-propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin importar
+`aggregate_decline`, `client_inventory` y validator MUST producir sólo `Completed`. Una excepción del
+pipeline MUST propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin importar
 `mobeats_kb.infrastructure`.
+
+(Previously, `inventario-documentos-por-cliente`: no existía el camino `client_inventory`.)
 
 #### Scenario: el camino del generador produce Sources, Deltas y Completed
 
@@ -926,6 +928,13 @@ propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin 
 - **WHEN** se consume `uc.stream(...)`
 - **THEN** el único evento es `Completed` con `sources == []` y `confidence is None`
 - _Verificación pytest (unit):_ `test_use_case_stream_aggregate_decline_yields_only_completed`
+
+#### Scenario: un inventario produce sólo Completed
+
+- **GIVEN** un grafo que resuelve por `client_inventory`
+- **WHEN** se consume `uc.stream(...)`
+- **THEN** el único evento es `Completed` con `sources == []`, `confidence is None` y sin `usage`
+- _Verificación pytest (unit):_ `test_use_case_stream_client_inventory_yields_only_completed`
 
 ---
 
@@ -1058,16 +1067,21 @@ nueva (sin `conversation_id`) MUST NOT leer historial.
 ### Requirement: los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto
 
 `history_turns` (0..10, default 3), `history_answer_max_chars` (200..8000, default 2000),
-`streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15) y
-`turn_max_duration_s` (30..120, default 120; el máximo es el default por decisión del usuario, porque dimensiona el presupuesto de apagado) MUST obtenerse de un único puerto asíncrono indexado
-por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por request** en el
-handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los **dos** transportes
-(`/query` y `/query/stream`): el nombre es neutro porque el techo no es del streaming
-(`TURN_MAX_DURATION_S` / `turnMaxDurationS` en el chart). El tope de su rango dimensiona el
+`streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15),
+`turn_max_duration_s` (30..120, default 120; el máximo es el default por decisión del usuario, porque
+dimensiona el presupuesto de apagado) e `inventory_enabled` (default `true`; env
+`INVENTORY_INTENT_ENABLED`, expuesto en el ConfigMap del chart) MUST obtenerse de un único puerto
+asíncrono indexado por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por
+request** en el handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los
+**dos** transportes (`/query` y `/query/stream`): el nombre es neutro porque el techo no es del
+streaming (`TURN_MAX_DURATION_S` / `turnMaxDurationS` en el chart). El tope de su rango dimensiona el
 presupuesto de apagado del pod (`query-streaming §una-desconexion-del-cliente-no-pierde-el-turno`):
 subirlo obliga a redimensionar ese presupuesto. Ningún nodo del grafo ni adaptador MUST leer settings por su cuenta. Un
 valor fuera de rango MUST rechazarse al construir la configuración, no recortarse en silencio.
-La implementación inicial MAY leer variables de entorno.
+La implementación inicial MAY leer variables de entorno. `inventory_enabled` MUST llegar a
+`build_graph` como valor; `ValidateTestCaseUseCase` MUST pasar `False` sin consultar el puerto.
+
+(Previously, `inventario-documentos-por-cliente`: el puerto no exponía `inventory_enabled`.)
 
 #### Scenario: un valor fuera de rango falla al construir
 
@@ -1089,6 +1103,20 @@ La implementación inicial MAY leer variables de entorno.
 - **WHEN** corre una repregunta por `/query/stream`
 - **THEN** `for_org` se llamó exactamente una vez, con el `org_id` de los claims
 - _Verificación pytest (integración):_ `test_query_tuning_is_resolved_once_per_request_from_claims_org`
+
+#### Scenario: inventory_enabled tiene default verdadero y se lee del entorno
+
+- **GIVEN** el entorno sin `INVENTORY_INTENT_ENABLED`, y luego con `INVENTORY_INTENT_ENABLED=false`
+- **WHEN** se resuelve `QueryTuning`
+- **THEN** `inventory_enabled` es `True` y luego `False`
+- _Verificación pytest (unit):_ `test_query_tuning_inventory_enabled_defaults_true_and_reads_env`
+
+#### Scenario: validate_test_case nunca habilita el inventario
+
+- **GIVEN** un `build_graph` espiado
+- **WHEN** corre `ValidateTestCaseUseCase`
+- **THEN** `build_graph` recibió `inventory_enabled=False`
+- _Verificación pytest (unit):_ `test_validate_test_case_builds_the_graph_without_inventory`
 
 ---
 
@@ -1123,3 +1151,30 @@ persistirse en `conversation_messages`. La prohibición de llevar la reescritura
 - **THEN** ningún evento contiene la clave `retrieval_question` ni el literal `REESCRITURA-CENTINELA`
 - **AND** la fila del turno en `conversation_messages` tampoco contiene el literal
 - _Verificación pytest:_ `test_query_stream_events_never_carry_the_retrieval_question`
+
+### Requirement: el-reader-del-inventario-corre-sobre-la-conexion-de-t1
+
+El composition root de T1 (`api/query_turn.py`) MUST construir el `ClientInventoryReaderPort` sobre la
+**misma** conexión de T1, **después** de `set_tenant_guc`, igual que los adaptadores de retrieval. El
+reader MUST NOT abrir otra conexión ni otra transacción, y MUST NOT ejecutar escrituras.
+
+#### Scenario: el GUC se arma antes de la primera consulta del inventario
+
+- **GIVEN** espías de `set_tenant_guc` y del reader de inventario
+- **WHEN** corre un turno clasificado `inventory`
+- **THEN** `set_tenant_guc` se llamó antes que el reader, sobre la misma conexión
+- _Verificación pytest (unit):_ `test_inventory_reader_runs_on_the_t1_connection_after_the_guc`
+
+### Requirement: inventory-response-has-a-distinct-shape
+
+Cuando el grafo resuelve por `client_inventory`, `QueryKnowledgeUseCase.execute` MUST retornar el
+`answer` determinístico, `sources: []`, `confidence: None` y sin `usage`. Como en el rechazo por
+agregación, `confidence: None` mantiene la respuesta distinguible del caso sin hits (`0.0`), que es
+el que dispara el aviso "Sin contexto de fuentes" en el frontend.
+
+#### Scenario: execute retorna la forma del inventario
+
+- **GIVEN** un grafo falso que resuelve por `client_inventory`
+- **WHEN** `await uc.execute(...)`
+- **THEN** el resultado tiene `sources == []`, `confidence is None`, ninguna clave `usage` con valor, y `answer` es el del nodo
+- _Verificación pytest (unit):_ `test_execute_returns_the_inventory_shape`

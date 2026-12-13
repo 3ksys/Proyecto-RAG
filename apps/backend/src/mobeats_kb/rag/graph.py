@@ -15,7 +15,7 @@ Design §5/§6 (B5 F5):
     There is no route_by_intent: a route function that always answered
     "retriever" decided nothing (query-latency-baseline).
   - route_after_rerank (from the reranker): "query" -> generator, "validate" ->
-    validator, "aggregate" -> aggregate_guard.
+    validator, "aggregate" -> aggregate_guard, "inventory" -> client_inventory.
 
 LangGraph 1.0 API (langgraph>=1.0,<2.0):
   from langgraph.graph import END, StateGraph, START
@@ -31,13 +31,15 @@ allowed here — it is rag's own orchestration framework.
 from __future__ import annotations
 
 import logging
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from mobeats_kb.ports.client_inventory_port import ClientInventoryReaderPort, InventoryResult
 from mobeats_kb.rag.nodes.aggregate_decline import make_aggregate_decline
 from mobeats_kb.rag.nodes.aggregate_guard import make_aggregate_guard
+from mobeats_kb.rag.nodes.client_inventory import make_client_inventory
 from mobeats_kb.rag.nodes.generator import make_generator
 from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
 from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
@@ -49,6 +51,17 @@ from mobeats_kb.rag.state import RAGState
 _logger = logging.getLogger(__name__)
 
 
+class _MissingInventoryReader(ClientInventoryReaderPort):
+    """Stands in for the reader when the inventory is off: the node is then unreachable
+    (the edge mapping sends its routing value to the generator), so this never runs. If
+    it ever does, it fails loudly instead of answering an empty inventory."""
+
+    async def read(
+        self, collection_ids: Sequence[str], client_mention: str | None
+    ) -> InventoryResult:
+        raise RuntimeError("client_inventory ran without a ClientInventoryReaderPort")
+
+
 def route_after_rerank(state: RAGState) -> str:
     """Route after reranker based on intent.
 
@@ -57,16 +70,19 @@ def route_after_rerank(state: RAGState) -> str:
     - "aggregate" -> "aggregate_guard" (tabular-aggregation-guard D2/D3 — tabularity
       is only knowable AFTER a DB lookup, which this PURE function cannot perform;
       the guard node resolves it and route_after_guard decides decline/proceed)
+    - "inventory" -> "client_inventory" (inventario-documentos-por-cliente D1: SQL over
+      the turn's scope, no generator). UNCONDITIONAL: the ``inventory_enabled`` kill
+      switch is applied by the edge MAPPING in ``build_graph``, like the aggregate one.
     - anything else -> ValueError (fail-closed; unknown intent is a logic error)
 
     Args:
         state: Current RAGState (must contain "intent" key).
 
     Returns:
-        "generator", "validator", or "aggregate_guard".
+        "generator", "validator", "aggregate_guard", or "client_inventory".
 
     Raises:
-        ValueError: If intent is not "query", "validate", or "aggregate".
+        ValueError: If intent is not "query", "validate", "aggregate", or "inventory".
     """
     intent: str = state["intent"]
     if intent == "query":
@@ -75,8 +91,10 @@ def route_after_rerank(state: RAGState) -> str:
         return "validator"
     if intent == "aggregate":
         return "aggregate_guard"
+    if intent == "inventory":
+        return "client_inventory"
     raise ValueError(
-        f"Unknown intent '{intent}': expected 'query', 'validate', or 'aggregate'. "
+        f"Unknown intent '{intent}': expected 'query', 'validate', 'aggregate', or 'inventory'. "
         "This is a logic error — check the query_analyzer node output."
     )
 
@@ -124,11 +142,13 @@ def build_graph(
     validator_llm: Any | None = None,
     source_format_reader: Any | None = None,
     aggregate_guard_enabled: bool = True,
+    client_inventory_reader: ClientInventoryReaderPort | None = None,
+    inventory_enabled: bool = False,
     followup: bool = False,
 ) -> Any:
     """Build and compile the RAG LangGraph StateGraph.
 
-    Eight nodes:
+    Nine nodes:
       query_analyzer    — classify intent + extract filters + guarded search terms
                           (one LLM tool call)
       semantic_retrieval — composite node: embedder (question vector) -> semantic
@@ -142,6 +162,8 @@ def build_graph(
       aggregate_guard   — tabular-aggregation-guard D2/D3: resolves source
                           content types and decides decline/proceed
       aggregate_decline — static refusal response (tabular-aggregation-guard D3)
+      client_inventory  — inventario-documentos-por-cliente D1: SQL listing of the client
+                          documents of the turn's scope, no LLM
 
     Edges:
       START -> query_analyzer
@@ -150,15 +172,18 @@ def build_graph(
       query_analyzer -> lexical_retrieval   (always: BM25 searches the analyzer's terms)
       [semantic_retrieval, lexical_retrieval] -> reranker   (runs once, after BOTH)
       reranker --(conditional: route_after_rerank)-->
-          generator | validator | aggregate_guard*
+          generator | validator | aggregate_guard* | client_inventory**
       aggregate_guard --(conditional: route_after_guard)--> aggregate_decline | generator
       generator -> END
       validator -> END
       aggregate_decline -> END
+      client_inventory -> END
 
       * D6 kill switch: the conditional-edge MAPPING (not the pure route function)
         sends "aggregate_guard" straight to "generator" when aggregate_guard_enabled
         is False — route_after_rerank always returns the same string either way.
+      ** Same pattern for ``inventory_enabled``: False maps "client_inventory" to
+        "generator", so an ``inventory`` classification is answered as it was before.
 
     Args:
         llm:       LLMPort implementation (injected by composition root). Used for any
@@ -182,6 +207,13 @@ def build_graph(
             never observes the new value without restarting. "No redeploy" was the
             wrong claim; "no code change / no rebuild, restart required" is the true
             one.
+        client_inventory_reader: Optional ClientInventoryReaderPort for the client_inventory
+            node. REQUIRED when ``inventory_enabled`` is True: the combination without a
+            reader raises ``ValueError`` here, never when a question is routed.
+        inventory_enabled: Kill switch of the inventory intent (``QueryTuning.inventory_enabled``,
+            resolved once per request by the caller). Defaults to False so every caller that
+            does not know the inventory (validate_test_case, older tests) keeps today's
+            behavior. False routes an ``inventory`` classification to the generator.
         followup: True for a follow-up WITH history (the caller decides, from the
             history it loaded): the analyzer runs first and may rewrite the question
             into ``retrieval_question``, which both legs then use. False (default):
@@ -191,6 +223,12 @@ def build_graph(
     Returns:
         A compiled LangGraph CompiledStateGraph ready for ainvoke.
     """
+    if inventory_enabled and client_inventory_reader is None:
+        raise ValueError(
+            "inventory_enabled=True requires a client_inventory_reader: without it an "
+            "'inventory' question would fail only when it is routed."
+        )
+
     # Per-node LLM (cost optimization): a node without an explicit llm falls back to
     # `llm`. Backward-compatible — a single injected model still drives every node.
     # Enables e.g. a cheaper "fast" model for query_analyzer + generator while the
@@ -203,6 +241,7 @@ def build_graph(
     # operator can grep pod logs to confirm which mode a given pod is actually running
     # — this is also the verification signal for "did my restart pick up the env change".
     _logger.info("aggregate_guard_enabled=%s", aggregate_guard_enabled)
+    _logger.info("inventory_enabled=%s", inventory_enabled)
 
     g: StateGraph[RAGState, None, RAGState, RAGState] = StateGraph(RAGState)
 
@@ -234,6 +273,10 @@ def build_graph(
         "aggregate_guard", make_aggregate_guard(source_format_reader)
     )
     g.add_node("aggregate_decline", make_aggregate_decline())  # type: ignore[call-overload]
+    g.add_node(  # type: ignore[call-overload]
+        "client_inventory",
+        make_client_inventory(client_inventory_reader or _MissingInventoryReader()),
+    )
 
     # Fan-out / fan-in. LangGraph is BSP: a superstep ends when all its tasks ended,
     # and a node sees only the writes of earlier supersteps.
@@ -269,6 +312,7 @@ def build_graph(
         "generator": "generator",
         "validator": "validator",
         "aggregate_guard": "aggregate_guard" if aggregate_guard_enabled else "generator",
+        "client_inventory": "client_inventory" if inventory_enabled else "generator",
     }
     g.add_conditional_edges("reranker", route_after_rerank, _after_rerank_mapping)
     g.add_conditional_edges(
@@ -279,5 +323,6 @@ def build_graph(
     g.add_edge("generator", END)
     g.add_edge("validator", END)
     g.add_edge("aggregate_decline", END)
+    g.add_edge("client_inventory", END)
 
     return g.compile()

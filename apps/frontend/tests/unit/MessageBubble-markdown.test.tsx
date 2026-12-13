@@ -13,8 +13,10 @@
  * read the classes that produce it (jsdom computes no styles).
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import ReactMarkdown from "react-markdown";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 import type { QuerySource } from "@/types/api";
 
@@ -119,5 +121,102 @@ describe("MessageBubble — markdown hierarchy (chat-markdown-y-desborde)", () =
     expect(Array.from(answer.classList).filter((c) => c.startsWith("prose"))).toEqual([]);
     // The bubble root is a flex column child of the transcript: it must shrink too.
     expect(answer.parentElement).toHaveClass("min-w-0");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// inventario-documentos-por-cliente — token de descarga `#kb-source/<uuid>`
+// (chat-query §render-answer-y-sources-como-citaciones, única excepción de enlace)
+// ---------------------------------------------------------------------------
+
+const UUID = "3f2c1a9e-0b1d-4c2e-9f00-123456789abc";
+const TOKEN_ANSWER = `- [BRD Ripio.pdf](#kb-source/${UUID})`;
+
+describe("MessageBubble — kb-source download token", () => {
+  it("test_kb_source_link_renders_a_download_button_with_the_prop", async () => {
+    const onDownloadSource = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(
+      <MessageBubble
+        answer={TOKEN_ANSWER}
+        sources={[]}
+        confidence={null}
+        onDownloadSource={onDownloadSource}
+      />
+    );
+    const button = screen.getByRole("button", { name: "Descargar BRD Ripio.pdf" });
+    expect(button).toHaveAttribute("type", "button");
+    expect(button).not.toHaveAttribute("href");
+    expect(button).toHaveTextContent("BRD Ripio.pdf");
+    expect(button).toHaveClass("text-primary", "underline");
+    expect(container.querySelector("a")).toBeNull();
+
+    await user.click(button);
+    button.focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    expect(onDownloadSource).toHaveBeenCalledTimes(3);
+    for (const call of onDownloadSource.mock.calls) expect(call).toEqual([UUID]);
+  });
+
+  it("test_kb_source_link_is_inert_text_without_the_prop", () => {
+    const { container } = render(
+      <MessageBubble answer={TOKEN_ANSWER} sources={[]} confidence={null} />
+    );
+    const span = screen.getByText("BRD Ripio.pdf");
+    expect(span.tagName).toBe("SPAN");
+    expect(span).not.toHaveAttribute("href");
+    expect(span).not.toHaveAttribute("tabindex");
+    expect(container.querySelector("a")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("test_only_the_exact_kb_source_pattern_is_intercepted", async () => {
+    const onDownloadSource = vi.fn();
+    const user = userEvent.setup();
+    const hrefs = [
+      "https://ejemplo.com",
+      "#seccion",
+      "#kb-source/no-es-uuid",
+      `#kb-source/${UUID}/extra`,
+      `x#kb-source/${UUID}`,
+    ];
+    // The anchored `$` is what rejects `/extra`; the anchored `^` is what rejects the
+    // `x#` prefix. An unanchored pattern would turn those two into buttons.
+    const answer = hrefs.map((h, i) => `[enlace${i}](${h})`).join(" ");
+    const { container } = render(
+      <MessageBubble
+        answer={answer}
+        sources={[]}
+        confidence={null}
+        onDownloadSource={onDownloadSource}
+      />
+    );
+    const links = Array.from(container.querySelectorAll("a")) as HTMLAnchorElement[];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(hrefs);
+    for (const a of links) expect(a).toHaveClass("text-primary", "underline");
+    expect(screen.queryByRole("button")).toBeNull();
+    for (const a of links) await user.click(a);
+    expect(onDownloadSource).not.toHaveBeenCalled();
+  });
+
+  it("test_default_url_transform_keeps_the_kb_source_fragment", () => {
+    // Spied `a` renderer: the href react-markdown hands over after its default
+    // urlTransform, with no MessageBubble in between.
+    const seen: Array<string | undefined> = [];
+    render(
+      <ReactMarkdown
+        components={{
+          a: ({ href, children }) => {
+            seen.push(href);
+            return <span>{children}</span>;
+          },
+        }}
+      >
+        {`[x](#kb-source/${UUID})`}
+      </ReactMarkdown>
+    );
+    expect(seen).toEqual([`#kb-source/${UUID}`]);
   });
 });

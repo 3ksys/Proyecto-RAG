@@ -84,7 +84,12 @@ async def test_query_analyzer_classifies_query_intent():
     # `required: [intent]` is what makes the node's direct result["intent"] access safe.
     # Untested, these could silently break (lose the enum, drop required) and ship green.
     schema = tool["input_schema"]
-    assert schema["properties"]["intent"]["enum"] == ["query", "validate", "aggregate"]
+    assert schema["properties"]["intent"]["enum"] == [
+        "query",
+        "validate",
+        "aggregate",
+        "inventory",
+    ]
     assert schema["properties"]["filters"]["type"] == "object"
     assert schema["required"] == ["intent"]
 

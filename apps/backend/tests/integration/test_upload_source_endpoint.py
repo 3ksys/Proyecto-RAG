@@ -47,7 +47,7 @@ from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
 )
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
-from mobeats_kb.ports.storage_port import StorageError, StoragePort
+from mobeats_kb.ports.storage_port import StorageError, StoragePort, StoredObject
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -182,6 +182,9 @@ class _RecordingStorage(StoragePort):
 
     async def get_object(self, bucket: str, key: str) -> bytes:
         return self.objects[(bucket, key)]
+
+    async def open_object(self, bucket: str, key: str) -> StoredObject:
+        raise NotImplementedError("open_object is not used by this test double")
 
     async def delete_object(self, bucket: str, key: str) -> None:
         self.delete_calls.append((bucket, key))

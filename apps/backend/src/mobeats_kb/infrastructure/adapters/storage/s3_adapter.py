@@ -25,17 +25,24 @@ used (EC2 instance profile, EKS IRSA, environment variables). No override is inj
 
 from __future__ import annotations
 
-from typing import cast
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
+from typing import Any, cast
 
 import aioboto3
-from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError
 
 from mobeats_kb.ports.storage_port import (
     StorageKeyNotFoundError,
     StoragePermanentError,
     StoragePort,
     StorageUnavailableError,
+    StoredObject,
 )
+
+# Block size of ``open_object`` (design D18): small enough that the pod's 1 Gi limit never
+# sees a whole object, large enough that the per-block overhead is negligible.
+_STREAM_CHUNK_BYTES = 64 * 1024
 
 # Error codes that indicate permanent configuration failures (should NOT be retried).
 _PERMANENT_ERROR_CODES = frozenset(
@@ -181,6 +188,73 @@ class S3StorageAdapter(StoragePort):
             raise StorageUnavailableError(
                 f"Storage backend unreachable for get_object(bucket={bucket!r}, key={key!r}): {exc}"
             ) from exc
+
+    async def open_object(self, bucket: str, key: str) -> StoredObject:
+        """Open an object and hand back its bytes as 64 KiB blocks (design D18).
+
+        The ``GetObject`` request is issued HERE, not on the first iteration, so a missing
+        key raises before any block exists. The client context stays open for as long as
+        the object is being consumed and is closed by ``StoredObject.close`` (idempotent),
+        by exhausting the iteration, or by a mid-stream failure.
+
+        Raises:
+            StorageKeyNotFoundError: the key does not exist.
+            StoragePermanentError: permanent config errors (AccessDenied, NoSuchBucket, ...).
+            StorageUnavailableError: the backend is unreachable, here or mid-stream.
+        """
+        stack = AsyncExitStack()
+        try:
+            s3 = await stack.enter_async_context(self._session.client("s3", **self._client_kwargs))
+            response = await s3.get_object(Bucket=bucket, Key=key)
+            body: Any = response["Body"]
+            stack.callback(body.close)
+            content_length = int(response["ContentLength"])
+        except ClientError as exc:
+            await stack.aclose()
+            error_code = exc.response.get("Error", {}).get("Code", "")
+            if error_code in _NOT_FOUND_ERROR_CODES:
+                raise StorageKeyNotFoundError(
+                    f"Object not found: bucket={bucket!r}, key={key!r}"
+                ) from exc
+            if error_code in _PERMANENT_ERROR_CODES:
+                raise StoragePermanentError(
+                    f"Permanent storage error on open_object(bucket={bucket!r}, key={key!r}): "
+                    f"[{error_code}] {exc}"
+                ) from exc
+            raise StorageUnavailableError(
+                f"Storage error on open_object(bucket={bucket!r}, key={key!r}): {exc}"
+            ) from exc
+        except EndpointConnectionError as exc:
+            await stack.aclose()
+            raise StorageUnavailableError(
+                f"Storage backend unreachable for open_object(bucket={bucket!r}, "
+                f"key={key!r}): {exc}"
+            ) from exc
+        except BaseException:
+            await stack.aclose()
+            raise
+
+        closed = False
+
+        async def close() -> None:
+            nonlocal closed
+            if closed:
+                return
+            closed = True
+            await stack.aclose()
+
+        async def blocks() -> AsyncIterator[bytes]:
+            try:
+                async for block in body.iter_chunks(_STREAM_CHUNK_BYTES):
+                    yield block
+            except BotoCoreError as exc:
+                raise StorageUnavailableError(
+                    f"Storage stream failed for open_object(bucket={bucket!r}, key={key!r}): {exc}"
+                ) from exc
+            finally:
+                await close()
+
+        return StoredObject(chunks=blocks(), content_length=content_length, close=close)
 
     async def delete_object(self, bucket: str, key: str) -> None:
         """Delete an object from the storage backend.

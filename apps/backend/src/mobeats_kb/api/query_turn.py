@@ -108,6 +108,9 @@ from mobeats_kb.domain.value_objects.ids import (
     OrgId,
 )
 from mobeats_kb.domain.value_objects.scope import ConversationScope
+from mobeats_kb.infrastructure.persistence.postgres.client_inventory_reader import (
+    PostgresClientInventoryReader,
+)
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
 )
@@ -435,6 +438,10 @@ class QueryTurn:
                 # tabular-aggregation-guard D2: built AFTER set_tenant_guc.
                 source_format_reader=PostgresSourceFormatReader(conn),
                 aggregate_guard_enabled=get_settings().aggregate_guard_enabled,
+                # inventario-documentos-por-cliente: the reader runs on THIS connection,
+                # built after the GUC like the adapters above; it opens no transaction.
+                client_inventory_reader=PostgresClientInventoryReader(conn),
+                inventory_enabled=self.tuning.inventory_enabled,
             )
             events = uc.stream(
                 question=plan.question,

@@ -52,7 +52,7 @@ from mobeats_kb.ports.drive_sync_repository_port import (
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.ports.source_repository_port import ActiveSourceRef
-from mobeats_kb.ports.storage_port import StoragePort
+from mobeats_kb.ports.storage_port import StoragePort, StoredObject
 
 ORG = "11111111-1111-1111-1111-111111111111"
 DRIVE = "0ADriveUnit"
@@ -440,6 +440,9 @@ class FakeStorage(StoragePort):
 
     async def get_object(self, bucket: str, key: str) -> bytes:
         return self.objects[key]
+
+    async def open_object(self, bucket: str, key: str) -> StoredObject:
+        raise NotImplementedError("open_object is not used by this test double")
 
     async def delete_object(self, bucket: str, key: str) -> None:
         self.deleted.append(key)

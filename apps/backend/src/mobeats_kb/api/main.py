@@ -142,6 +142,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # inventario-documentos-por-cliente D19: a cross-origin `fetch` can only read the
+    # CORS-safelisted response headers. The download's file name travels in
+    # `Content-Disposition`, and the 429 tells the client when to retry in `Retry-After`.
+    expose_headers=["Content-Disposition", "Retry-After"],
 )
 
 # Bootstrap de logging estándar (Fase 1, logging-bootstrap). A NIVEL DE MÓDULO,
@@ -193,6 +197,7 @@ from mobeats_kb.api.routers import (  # noqa: E402
     projects,
     query,
     roles_permissions,
+    source_download,
     sources,
     users,
     validate,
@@ -221,6 +226,15 @@ app.include_router(
 )
 app.include_router(
     sources.router,
+    tags=["sources"],
+)
+# inventario-documentos-por-cliente D16: GET /sources/{source_id}/download — the original file of a
+# source, streamed. BARE on purpose, and NOT under /collections/{collection_id}/sources: that
+# prefix is the Admin-only surface (test_sources_routes_require_admin_subject), and a collection in
+# the path would make "not granted" a 403 distinguishable from "no such source". Gated by
+# `require_content_reader()` (any authorized reader, no Admin) + a single 404 for every denial.
+app.include_router(
+    source_download.router,
     tags=["sources"],
 )
 app.include_router(

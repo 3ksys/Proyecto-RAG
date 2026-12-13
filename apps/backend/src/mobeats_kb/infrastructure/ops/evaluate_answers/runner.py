@@ -9,9 +9,10 @@ COMPOSED LIKE T1, WITHOUT TOUCHING IT
 Each turn runs ``QueryKnowledgeUseCase.stream(...)`` built the way T1 of
 ``api/query_turn.py`` (``QueryTurn._retrieve_and_generate``) builds it: own session
 and transaction -> ``set_tenant_guc`` BEFORE any SQL -> ``PgVectorRetrievalAdapter``
-and ``PostgresSourceFormatReader`` on that connection -> the use case with the
-API's ``embedding``/``search``/``llm``/``fast_llm`` and ``aggregate_guard_enabled``
-from settings. ``query_turn.py`` is the request chokepoint, so the ~15 lines are
+``PostgresSourceFormatReader`` and ``PostgresClientInventoryReader`` on that
+connection -> the use case with the API's ``embedding``/``search``/``llm``/``fast_llm``,
+``aggregate_guard_enabled`` from settings and ``inventory_enabled`` from the resolved
+``QueryTuning``. ``query_turn.py`` is the request chokepoint, so the ~15 lines are
 DUPLICATED rather than extracted; the drift risk is pinned by
 ``test_evaluate_answers_builds_the_use_case_like_the_query_turn``, which compares
 the constructor kwargs of both. Change one, and that test tells you to change the
@@ -75,6 +76,9 @@ from mobeats_kb.infrastructure.ops.evaluate_answers.dataset import (
     EvalCase,
     EvalDataset,
     EvalTurn,
+)
+from mobeats_kb.infrastructure.persistence.postgres.client_inventory_reader import (
+    PostgresClientInventoryReader,
 )
 from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
     PgVectorRetrievalAdapter,
@@ -203,7 +207,7 @@ class EvaluationRunner:
             # ``answered[-0:]`` is the WHOLE list: 0 has to be its own branch.
             window = answered[-tuning.history_turns :] if tuning.history_turns > 0 else []
             history = build_history(window, answer_max_chars=tuning.history_answer_max_chars)
-            outcome = await self._run_turn(turn, history, tuning.turn_max_duration_s)
+            outcome = await self._run_turn(turn, history, tuning)
             outcomes.append(outcome)
             if outcome.error is None and outcome.answer:
                 answered.append(
@@ -217,19 +221,22 @@ class EvaluationRunner:
         return CaseOutcome(case_id=case.id, turns=tuple(outcomes))
 
     async def _run_turn(
-        self, turn: EvalTurn, history: Sequence[HistoryTurn], ceiling_s: float
+        self, turn: EvalTurn, history: Sequence[HistoryTurn], tuning: QueryTuning
     ) -> TurnOutcome:
+        ceiling_s = tuning.turn_max_duration_s
         ceiling = asyncio.timeout(ceiling_s)
         try:
             async with ceiling:
-                return await self._stream_turn(turn, history)
+                return await self._stream_turn(turn, history, tuning.inventory_enabled)
         except Exception as exc:  # noqa: BLE001 — recorded on the turn; the run goes on
             if isinstance(exc, TimeoutError) and ceiling.expired():
                 message = f"the turn exceeded turn_max_duration_s ({ceiling_s:g} s)"
                 return TurnOutcome(turn=turn, error=f"TimeoutError: {message}")
             return TurnOutcome(turn=turn, error=f"{type(exc).__name__}: {exc}")
 
-    async def _stream_turn(self, turn: EvalTurn, history: Sequence[HistoryTurn]) -> TurnOutcome:
+    async def _stream_turn(
+        self, turn: EvalTurn, history: Sequence[HistoryTurn], inventory_enabled: bool
+    ) -> TurnOutcome:
         first_delta_at: float | None = None
         async with AsyncExitStack() as t1:
             session = await t1.enter_async_context(self._ports.sessionmaker())
@@ -246,6 +253,8 @@ class EvaluationRunner:
                 fast_llm=self._ports.fast_llm,
                 source_format_reader=PostgresSourceFormatReader(conn),
                 aggregate_guard_enabled=get_settings().aggregate_guard_enabled,
+                client_inventory_reader=PostgresClientInventoryReader(conn),
+                inventory_enabled=inventory_enabled,
             )
             # Timings run from the stream's invocation (not from the session):
             # NOT comparable with rag.stream.ttft_ms, timed from the HTTP turn.

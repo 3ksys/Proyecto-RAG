@@ -148,6 +148,34 @@ def build_raw_storage_key(org_id: str, source_id: str, filename: str) -> str:
     return f"{org_id}/{source_id}/{filename}"
 
 
+def resolve_raw_storage_key(
+    *,
+    org_id: str,
+    source_id: str,
+    storage_key: str | None,
+    legacy_filename: str | None,
+) -> str | None:
+    """Return the effective raw-object key of an AUTHORIZED source row, or ``None``.
+
+    The single derivation shared by ``DELETE /collections/{cid}/sources/{sid}`` (purge) and
+    ``GET /sources/{sid}/download`` (serve): the persisted ``storage_key`` when the row has
+    one, else the legacy key built from the RAW ``config->>'filename'`` (MF-01: never
+    sanitized, byte-identical to the ingest worker's derivation) through
+    ``build_raw_storage_key``. ``None`` when the row has neither, which the delete logs
+    and the download treats as "no raw object".
+
+    Every input is a field of the ROW the caller already authorized (or of the token's org,
+    for ``org_id``); nothing from the request path, query or headers may reach this
+    function except the ``source_id`` already resolved to that row (design RISK-001 /
+    source-download §la-clave-de-storage-sale-de-la-fila-autorizada).
+    """
+    if storage_key is not None:
+        return storage_key
+    if legacy_filename:
+        return build_raw_storage_key(org_id, source_id, legacy_filename)
+    return None
+
+
 def assert_within_limit(read_so_far: int, limit: int) -> None:
     """Raise UploadTooLargeError once ``read_so_far`` exceeds ``limit``.
 

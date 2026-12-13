@@ -847,14 +847,20 @@ The response items of `GET /collections/{collection_id}/sources` MUST include a 
 MUST existir `require_org(permission: str)`, que autoriza contra el grant de alcance `org` del
 llamante y MUST NOT resolver ni exigir un identificador de colección.
 
-Todo endpoint protegido MUST llevar una decisión de autorización de una de las **cinco** factories
-—`require()`, `require_org()`, `require_admin_subject()`, `require_scope()` y
-`require_admin_subject_many()`—, salvo las rutas razonadas en `_NO_AUTHORIZATION_DECISION`. Ninguna es
-obligatoria por sí sola; lo prohibido es un endpoint protegido que no use **ninguna**. El guardián
-MUST reconocer las cinco, cada una por su propio prefijo de nombre, de modo que
-`require_admin_subject_many` no se confunda con `require_admin_subject`. El piso de sanidad del
-guardián de colección obligatoria (rutas con `require()` o `require_admin_subject()`) MUST bajar a
-`>= 7`, porque la bitácora deja `require_admin_subject()`.
+Todo endpoint protegido MUST llevar una decisión de autorización de una de las **seis** factories
+—`require()`, `require_org()`, `require_admin_subject()`, `require_scope()`,
+`require_admin_subject_many()` y `require_content_reader()`—, salvo las rutas razonadas en
+`_NO_AUTHORIZATION_DECISION`. Ninguna es obligatoria por sí sola; lo prohibido es un endpoint
+protegido que no use **ninguna**. El guardián MUST reconocer las seis, cada una por su propio prefijo
+de nombre, de modo que `require_admin_subject_many` no se confunda con `require_admin_subject`. El piso
+de sanidad del guardián de colección obligatoria (rutas con `require()` o `require_admin_subject()`)
+MUST bajar a `>= 7`, porque la bitácora deja `require_admin_subject()`. `require_content_reader()` no
+exige `collection_id` (la colección sale de la fila autorizada), así que sus rutas MUST NOT contar
+para ese guardián.
+
+(Previously, `inventario-documentos-por-cliente`: eran **cinco** factories, sin
+`require_content_reader()`.)
+
 (Previously: *"Todo endpoint protegido de este cambio MUST usar `require()` **o** `require_org()`; el
 guardián existente se generaliza a ese invariante y su piso de sanidad (`>= 4`) sube"*. El vocabulario
 real ya eran cuatro factories (`_is_protected`) y el piso era `>= 8`; este cambio agrega la quinta.)
@@ -883,6 +889,13 @@ real ya eran cuatro factories (`_is_protected`) y el piso era `>= 8`; este cambi
 - **WHEN** corre el guardián de "toda ruta lleva una decisión de autorización"
 - **THEN** pasa; y sin la quinta factory en el reconocimiento, la reporta
 - _Verificación pytest:_ `test_every_route_carries_an_authorization_decision` — test EXISTENTE, cambia (es la primera señal RED del cambio)
+
+#### Scenario: el guardián reconoce la sexta factory
+
+- **GIVEN** la app de producción con `GET /sources/{source_id}/download` gateada por `require_content_reader()`
+- **WHEN** corre el guardián de "toda ruta lleva una decisión de autorización"
+- **THEN** pasa; y sin `require_content_reader` en el reconocimiento, reporta esa ruta
+- _Verificación pytest:_ `test_every_route_carries_an_authorization_decision` — test EXISTENTE, **cambia** (reconoce la sexta factory)
 
 #### Scenario: el piso del guardián de colección obligatoria es siete
 
@@ -4178,3 +4191,27 @@ los re-especifica.
 - **WHEN** el reintento se acepta
 - **THEN** el logger raíz real recibe exactamente un registro `INFO` con `org_id`, `collection_id`, `source_id` y el código previo, y ninguno de los dos textos aparece en él
 - _Verificación pytest:_ `test_an_accepted_retry_logs_ids_and_previous_code_without_customer_content` (`tests/unit/test_retry_failed_source_use_case.py`; MUST aseverar el nivel contra el logger raíz real, no solo con `caplog`, que deja pasar la mutación `.info`→`.debug`)
+
+### Requirement: get-sources-download-esta-fuera-de-la-superficie-de-gestion-de-fuentes
+
+`GET /sources/{source_id}/download` MUST autorizar con `require_content_reader()` y MUST NOT exigir el
+sujeto Admin: la descarga es lectura de contenido para cualquier usuario autorizado a ver la fuente
+(decisión de producto 5), no gestión de fuentes. Su contrato completo (autorización, 404 único,
+cabeceras, auditoría, límite de tasa) es `source-download`. La ruta MUST NOT registrarse bajo
+`/collections/{collection_id}/sources`: hacerlo la metería en el guard del sujeto Admin y además
+distinguiría 403 (colección no concedida) de 404 (fuente inexistente), lo que reintroduce el oráculo
+que `source-download §toda-denegacion-es-el-mismo-404` prohíbe.
+
+#### Scenario: un Miembro con grant descarga; el guard del sujeto Admin no ve la ruta
+
+- **GIVEN** un sujeto Área+Nivel con la colección de la fuente en su conjunto resuelto y sin ser Admin
+- **WHEN** pide `GET /sources/{source_id}/download`, y por separado corre el guard de la superficie de fuentes
+- **THEN** la descarga responde 200, y el guard no incluye la ruta entre las que exigen el sujeto Admin
+- _Verificación pytest (integración):_ `test_a_member_with_the_grant_downloads_outside_the_admin_sources_surface`
+
+#### Scenario: la ruta usa require_content_reader
+
+- **GIVEN** la app de producción
+- **WHEN** se inspecciona la dependencia de autorización de `GET /sources/{source_id}/download`
+- **THEN** es `require_content_reader()` y no `require()`, `require_admin_subject()` ni `require_scope()`
+- _Verificación pytest (unit):_ `test_source_download_route_is_gated_by_require_content_reader`

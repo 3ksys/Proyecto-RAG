@@ -1136,6 +1136,30 @@ class Settings(BaseSettings):
     # (`confidence` never stops being emitted regardless of this flag).
     aggregate_guard_enabled: bool = True
 
+    # Kill switch of the client extraction (inventario-documentos-por-cliente, D11). Off: the
+    # ingest hook enqueues nothing and an already-queued ``extract_source_clients`` job is a
+    # no-op. Read by the WORKER (env var + pod restart), like the flag above.
+    client_extraction_enabled: bool = True
+
+    # Wall-clock bound of ONE extraction LLM call (inventario-documentos-por-cliente, RES-003).
+    # Past it the call is cancelled and handled as ``LLMUnavailableError`` (retryable), so a hung
+    # Bedrock call cannot hold the single worker slot until arq's ``job_timeout``. Read by the
+    # WORKER (env var + pod restart).
+    client_extraction_llm_timeout_s: float = Field(default=60.0, gt=0)
+
+    # Kill switch of the ``inventory`` intent (inventario-documentos-por-cliente, D3). Served to
+    # the handlers through ``QueryTuning.inventory_enabled`` like the tunables below, NOT read
+    # by any node. Off (INVENTORY_INTENT_ENABLED=false + pod restart): a question the analyzer
+    # classifies ``inventory`` is answered by the generator, as before the intent existed.
+    inventory_intent_enabled: bool = True
+
+    # Rate limit of ``GET /sources/{id}/download`` (inventario-documentos-por-cliente, D21): fixed
+    # windows in Valkey per (org, user). 30/min and 300/h are a PROPOSAL, not a measurement (see
+    # docs/planning/pendientes.md); the ConfigMap can retune them with a pod restart. ``ge=1``: a 0
+    # would refuse every download of every user, so it stops the boot instead of the users.
+    source_download_limit_per_minute: int = Field(default=30, ge=1)
+    source_download_limit_per_hour: int = Field(default=300, ge=1)
+
     # --- Tunables of a query turn (streaming-e-hilo-de-conversacion, design D7) --- #
     # Served to the handlers ONLY through ``QueryTuningPort`` (``get_query_tuning``):
     # ``EnvQueryTuningProvider`` copies these five once and every request resolves
@@ -1183,6 +1207,7 @@ class Settings(BaseSettings):
             streaming_enabled=self.streaming_enabled,
             heartbeat_interval_s=self.heartbeat_interval_s,
             turn_max_duration_s=self.turn_max_duration_s,
+            inventory_enabled=self.inventory_intent_enabled,
         )
         return self
 

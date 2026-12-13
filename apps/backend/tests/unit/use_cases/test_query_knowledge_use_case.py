@@ -683,3 +683,137 @@ async def test_use_case_result_carries_the_retrieval_question():
     assert followup[-1].state["retrieval_question"] == "segundo paso del alta"
     assert isinstance(first[-1], Completed)
     assert first[-1].state["retrieval_question"] == "q"
+
+
+# ---------------------------------------------------------------------------
+# inventario-documentos-por-cliente: the client_inventory path (design D13)
+# ---------------------------------------------------------------------------
+
+
+class _InventoryReader:
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[str, ...], str | None]] = []
+
+    async def read(self, collection_ids: Any, client_mention: str | None) -> Any:
+        from mobeats_kb.ports.client_inventory_port import (
+            InventoryClient,
+            InventoryDocument,
+            InventoryResult,
+        )
+
+        self.calls.append((tuple(collection_ids), client_mention))
+        doc = InventoryDocument(source_id="s-1", name="BRD.pdf", collection_id="p")
+        return InventoryResult(
+            clients=(InventoryClient(client_id="k", canonical_name="Ripio", documents=(doc,)),),
+            catalog_incomplete=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_use_case_stream_client_inventory_yields_only_completed():
+    """An inventory never reaches the generator: only Completed, and no LLM write."""
+    from mobeats_kb.application.use_cases.query_knowledge import Completed, QueryKnowledgeUseCase
+
+    reader = _InventoryReader()
+    ports = _real_graph_ports(intent="inventory")
+    uc = QueryKnowledgeUseCase(**ports, client_inventory_reader=reader, inventory_enabled=True)
+
+    events = await _collect(uc)
+
+    assert [type(e) for e in events] == [Completed]
+    state = events[0].state
+    assert state["sources"] == []
+    assert state["confidence"] is None
+    assert state["usage"] is None
+    assert state["source_collection_ids"] == ("p",)
+    assert "[BRD.pdf](#kb-source/s-1)" in state["answer"]
+    ports["llm"].stream_with_usage.assert_not_called()
+    assert reader.calls == [(("p",), None)]
+
+
+@pytest.mark.asyncio
+async def test_execute_returns_the_inventory_shape():
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    final = {
+        "answer": "inventory answer",
+        "sources": [],
+        "confidence": None,
+        "source_collection_ids": ("c-1",),
+    }
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        return_value=_graph_streaming(final),
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        result = await uc.execute(question="q", collection_ids=("c-1",), org_id="o")
+
+    assert result["answer"] == "inventory answer"
+    assert result["sources"] == []
+    assert result["confidence"] is None
+    assert result["usage"] is None
+    assert result["source_collection_ids"] == ("c-1",)
+
+
+@pytest.mark.asyncio
+async def test_execute_passes_the_inventory_reader_and_flag_to_build_graph():
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    reader = MagicMock()
+    captured: dict = {}
+
+    def _fake_build_graph(**kwargs):
+        captured.update(kwargs)
+        return _graph_streaming({"answer": "x", "sources": [], "confidence": 0.5})
+
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(),
+            search=MagicMock(),
+            llm=MagicMock(),
+            retrieval=MagicMock(),
+            client_inventory_reader=reader,
+            inventory_enabled=True,
+        )
+        await uc.execute(question="q", collection_ids=("p",), org_id="o")
+        default = QueryKnowledgeUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        first = dict(captured)
+        await default.execute(question="q", collection_ids=("p",), org_id="o")
+
+    assert first["client_inventory_reader"] is reader
+    assert first["inventory_enabled"] is True
+    # A caller that knows nothing about the inventory keeps today's behavior.
+    assert captured["client_inventory_reader"] is None
+    assert captured["inventory_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_inventory_state_never_leaks_the_client_mention_into_the_result():
+    """The result is an explicit whitelist: ``client_mention`` stays graph-internal."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    final = {
+        "answer": "a",
+        "sources": [],
+        "confidence": None,
+        "client_mention": "Ripio",
+        "source_collection_ids": (),
+    }
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        return_value=_graph_streaming(final),
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        result = await uc.execute(question="q", collection_ids=("p",), org_id="o")
+
+    assert "client_mention" not in result
+    assert "Ripio" not in repr(result)

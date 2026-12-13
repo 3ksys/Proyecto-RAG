@@ -81,6 +81,7 @@ import { useQueryKnowledge, type QueryInput } from "@/lib/api/useQueryKnowledge"
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useAnswerFeedback } from "@/lib/api/useAnswerFeedback";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { downloadSource } from "@/lib/api/sourceDownload";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 import { Spinner } from "@/components/atoms/Spinner";
@@ -547,6 +548,32 @@ function isTurnKeptByTheServer(error: Error): boolean {
 const STREAM_INTERRUPTED_MESSAGE =
   "La respuesta se sigue generando y aparecerá en la conversación en unos instantes.";
 
+/**
+ * inventario-documentos-por-cliente: the toast copy of a failed document download
+ * (voseo). Every denial is the SAME 404 (no existence oracle), so ONE message covers
+ * "does not exist", "deleted" and "no access". A 429 words the wait from `Retry-After`
+ * (surfaced by `downloadSource` as `problem.retry_after_s`) when the server sent it.
+ */
+const DOWNLOAD_NOT_AVAILABLE_MESSAGE = "No tenés acceso a este documento o ya no está disponible.";
+/** A 503 is storage failing AFTER the access check passed: retryable, and the server `detail` is English. */
+const DOWNLOAD_UNAVAILABLE_MESSAGE =
+  "No pudimos traer el documento ahora. Probá de nuevo en unos minutos.";
+
+function resolveDownloadErrorMessage(error: Error): string {
+  const apiErr = error as Error & { status?: number; problem?: { retry_after_s?: unknown } };
+  if (apiErr.status === 404) return DOWNLOAD_NOT_AVAILABLE_MESSAGE;
+  if (apiErr.status === 503) return DOWNLOAD_UNAVAILABLE_MESSAGE;
+  if (apiErr.status === 429) {
+    const seconds = apiErr.problem?.retry_after_s;
+    const wait =
+      typeof seconds === "number" && seconds > 0
+        ? `en ${seconds} ${seconds === 1 ? "segundo" : "segundos"}`
+        : "en un rato";
+    return `Hiciste muchas descargas seguidas. Probá de nuevo ${wait}.`;
+  }
+  return resolveErrorMessage(error);
+}
+
 function resolveErrorMessage(error: Error): string {
   if (isTurnKeptByTheServer(error)) return STREAM_INTERRUPTED_MESSAGE;
   if (error.name === "ApiError") {
@@ -683,6 +710,38 @@ export function ChatPanel({
       isMountedRef.current = false;
     };
   }, []);
+
+  // inventario-documentos-por-cliente: one AbortController PER download, all aborted when
+  // the panel unmounts (la-descarga-desde-el-chat-se-cancela-al-desmontar). Deliberately
+  // not `useMutation`: its hook-level `onSuccess` outlives the component and its per-call
+  // callbacks are dropped by the next `mutate`. `downloadSource` re-checks `signal.aborted`
+  // before it creates the object URL, so a body that arrives after unmount saves nothing.
+  const downloadControllersRef = useRef<Set<AbortController>>(new Set());
+  useEffect(() => {
+    const controllers = downloadControllersRef.current;
+    return () => {
+      controllers.forEach((controller) => controller.abort());
+      controllers.clear();
+    };
+  }, []);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  function handleDownloadSource(sourceId: string) {
+    const controller = new AbortController();
+    downloadControllersRef.current.add(controller);
+    setDownloadError(null);
+    downloadSource(sourceId, controller.signal)
+      .catch((err: unknown) => {
+        // An abort is the panel going away, never a failure to show; a 401 already
+        // cleared the session (AuthGuard redirects).
+        const error = err instanceof Error ? err : new Error(String(err));
+        if (controller.signal.aborted || isAbortError(error) || is401(error)) return;
+        setDownloadError(resolveDownloadErrorMessage(error));
+      })
+      .finally(() => {
+        downloadControllersRef.current.delete(controller);
+      });
+  }
 
   // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4). The vote is
   // not state of this component: it lives on the server turn (`useAnswerFeedback`).
@@ -1309,6 +1368,7 @@ export function ChatPanel({
                 confidence={confidence}
                 usage={msg.response.usage}
                 onOpenSources={(group) => setOpenSources({ messageId: msg.id, group })}
+                onDownloadSource={handleDownloadSource}
                 actions={
                   <AnswerFeedbackControls
                     confidence={confidence}
@@ -1350,6 +1410,16 @@ export function ChatPanel({
         {/* P4: the follow-up was rejected because no part of the persisted selection
             is available any more — its own message, not the server detail. */}
         {error && !isPending && isScopeRevoked(error) && <NoAvailableScopeMessage asAlert />}
+
+        {/* A document download that failed (voseo; the same 404 for every denial). */}
+        {downloadError && (
+          <div
+            role="alert"
+            className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
+          >
+            {downloadError}
+          </div>
+        )}
 
         {/* A vote that could not be saved: read IN RENDER from the feedback mutation,
             so a panel that unmounted before the PUT failed shows nothing. */}

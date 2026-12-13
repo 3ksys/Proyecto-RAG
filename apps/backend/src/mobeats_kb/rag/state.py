@@ -64,6 +64,14 @@ class RAGState(TypedDict, total=False):
                         question would silently bypass a follow-up's rewrite. Only
                         the lexical branch reads it; the embedding never does. Like
                         ``retrieval_question``, it MUST NOT influence any filter.
+        client_mention: The client name an ``inventory`` question asked about, after the
+                        query_analyzer's guard kept only the words present in the retrieved
+                        text (inventario-documentos-por-cliente). Written ONLY for intent
+                        ``inventory``; ABSENT means "list every client". The caller does NOT
+                        initialise it, and only ``client_inventory`` reads it. MUST be declared
+                        here: langgraph silently drops an undeclared key, and the inventory
+                        would then list every client instead of the asked one. Never in a
+                        span, response or persisted row.
         history:        Prior visible turns (ascending), each a ``HistoryTurn``;
                         ``[]`` on a new question. Graph-internal: MUST NOT travel in
                         any response nor be persisted.
@@ -134,6 +142,7 @@ class RAGState(TypedDict, total=False):
     question: str
     retrieval_question: str
     lexical_query: str
+    client_mention: str
     history: list[HistoryTurn]
     collection_ids: tuple[str, ...]
     org_id: str

@@ -73,13 +73,16 @@ El cuerpo MUST seguir la gramática `meta (sources)? delta* (final | error)`, co
 | `final` | cuerpo idéntico a `QueryResponse` | ver `§el-evento-final-es-el-query-response-autoritativo` |
 | `error` | cuerpo idéntico al `ProblemDetail` | ver `§los-errores-antes-del-200-son-status-http-y-despues-del-200-viajan-en-banda` |
 
-Los caminos que no generan texto incremental (rechazo por agregación, validator) MUST emitir
-`meta` y luego directamente el terminal, sin `sources` ni `delta`. Las citas de `sources` MUST
-cumplir `rag-graph §generator-grounding-estricto-cita-fuentes` (exactamente tres claves, sin ids
-internos).
+Los caminos que no generan texto incremental (rechazo por agregación, inventario de clientes,
+validator) MUST emitir `meta` y luego directamente el terminal, sin `sources` ni `delta`. Las citas de
+`sources` MUST cumplir `rag-graph §generator-grounding-estricto-cita-fuentes` (exactamente tres claves,
+sin ids internos).
 
 `meta.conversation_id` existe para que un cliente cuyo stream se corta pueda reencontrar el turno;
 MUST NOT interpretarse como la identidad canónica del turno (eso lo fija `final`).
+
+(Previously, `inventario-documentos-por-cliente`: la enumeración de caminos sin texto incremental
+no incluía el inventario de clientes.)
 
 #### Scenario: un turno exitoso emite meta, sources, deltas y un final
 
@@ -94,6 +97,13 @@ MUST NOT interpretarse como la identidad canónica del turno (eso lo fija `final
 - **WHEN** se consume el stream
 - **THEN** la secuencia es exactamente `meta, final` y `final.sources == []`
 - _Verificación pytest (integración):_ `test_query_stream_aggregate_decline_emits_meta_then_final`
+
+#### Scenario: un inventario emite meta y final sin deltas
+
+- **GIVEN** un turno clasificado `inventory` con el inventario habilitado
+- **WHEN** se consume el stream
+- **THEN** la secuencia es exactamente `meta, final`, `final.sources == []`, `final.confidence` es `null` y `final.answer` es el inventario persistido
+- _Verificación pytest (integración):_ `test_query_stream_inventory_emits_meta_then_final`
 
 #### Scenario: el codificador nunca emite dos terminales
 

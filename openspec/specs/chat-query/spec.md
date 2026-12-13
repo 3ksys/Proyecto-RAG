@@ -440,11 +440,19 @@ fragmentos"/"1 fragmento"), no el literal "Fuente #N", seguido del texto de sus 
 (la ingesta lo puebla con el nombre del archivo), así que ni el chip ni la tarjeta MUST ser un `<a>`,
 llevar `href` ni `target="_blank"`, y ningún elemento renderizado por `MessageBubble`,
 `SourceGroupList` o `SourcesDrawer` MUST tener un `href` igual a un `source_url` de la respuesta. Los
-enlaces que el propio markdown de `answer` contenga no son citas y no cambian.
+enlaces que el propio markdown de `answer` contenga no son citas y no cambian, **salvo una única
+forma**: un enlace cuyo `href` coincide **completo** con `^#kb-source/[0-9a-f-]{36}$` (el token de
+descarga de `client-document-inventory`). Ese enlace MUST NOT renderizarse como `<a>`: con la prop
+`onDownloadSource` presente MUST renderizarse como `<button type="button">` con el mismo estilo de
+enlace, el texto del enlace como contenido y `aria-label="Descargar {texto}"`, y activarlo MUST llamar
+a `onDownloadSource(sourceId)` con el id del token; sin la prop MUST renderizarse como texto inerte
+(`<span>`, sin `href`, fuera del orden de tabulación). Cualquier otro `href` —incluido un fragmento
+`#kb-source/` que no cumpla el patrón completo— MUST renderizarse exactamente como hoy.
 
 `MessageBubble` y `SourceGroupList` son PUROS: reciben datos por props, no leen store ni llaman
 API. `MessageBubble` recibe `answer: string | null`, `sources: QuerySource[]`, `confidence:
-number | null`, `usage?`, `onOpenSources?`, `actions?`.
+number | null`, `usage?`, `onOpenSources?`, `onDownloadSource?: (sourceId: string) => void`,
+`actions?`.
 
 **Jerarquía tipográfica del markdown.** La respuesta MUST conservar la jerarquía del markdown sin
 depender de `@tailwindcss/typography` (no instalado: `prose` era un no-op y el preflight de Tailwind
@@ -455,7 +463,8 @@ del cuerpo, Inter) con margen superior salvo el primero; párrafos con margen in
 `strong` en negrita y `em` en itálica; código en línea con fondo `bg-muted`; bloques `pre` con
 `overflow-x-auto`; tablas envueltas en un contenedor `overflow-x-auto` con celdas `border-border`;
 `blockquote` con regla izquierda y texto `text-muted-foreground`; enlaces con `text-primary underline`,
-conservando el `urlTransform` por defecto (un `javascript:` sigue vaciado). Sólo tokens del sistema,
+conservando el `urlTransform` por defecto (un `javascript:` sigue vaciado; el `href` de fragmento
+`#kb-source/<uuid>` MUST llegar intacto al renderer `a`). Sólo tokens del sistema,
 sin colores literales. Las citas inline MUST seguir resolviéndose dentro de cualquiera de esos
 elementos (título, ítem de lista, celda, cita, negrita, itálica, texto de un enlace, código en
 línea y bloque de código).
@@ -498,6 +507,9 @@ guiones bajos se consumían y la cita se veía como texto crudo con fragmentos e
 `MessageBubble` MUST llevar `min-w-0`, y el contenedor `break-words`, de modo que un nombre de archivo
 sin espacios se parta en vez de empujar el ancho; el código largo y las tablas anchas scrollean dentro
 de su propio contenedor (`frontend-app-shell §el-documento-nunca-desborda-en-horizontal`).
+
+(Previously, `inventario-documentos-por-cliente`: todo enlace del markdown de `answer` se renderizaba
+como `<a>` sin excepción y `MessageBubble` no recibía `onDownloadSource`.)
 
 (Previously, `citas-antes-del-markdown`: las citas se resolvían DESPUÉS del markdown, sobre cada nodo
 de texto ya renderizado; un `X` con un par `_…_` quedaba partido por el énfasis y no se volvía chip.)
@@ -655,6 +667,34 @@ respuesta. Antes de eso nombraba `SourceCitation` con label "Fuente #N".)
 - **THEN** el panel de fuentes se abre con foco en el grupo 2, cuyo nombre es el del segundo documento
 - _Verificación vitest:_ `test_persisted_turn_with_drive_filenames_opens_the_right_group`
   (`ChatPanel.test.tsx`)
+
+#### Scenario: el token de descarga se vuelve un botón con onDownloadSource
+
+- **GIVEN** `answer = "- [BRD Ripio.pdf](#kb-source/3f2c1a9e-0b1d-4c2e-9f00-123456789abc)"` y `onDownloadSource = fn`
+- **WHEN** se renderiza `MessageBubble` y se activa el control con click, con Enter y con Espacio
+- **THEN** es un `<button type="button">` sin `href`, con `aria-label="Descargar BRD Ripio.pdf"`, no hay ningún `<a>` en el DOM, y `fn` se llamó tres veces con `"3f2c1a9e-0b1d-4c2e-9f00-123456789abc"`
+- _Verificación vitest:_ `test_kb_source_link_renders_a_download_button_with_the_prop` (`MessageBubble-markdown.test.tsx`)
+
+#### Scenario: sin onDownloadSource el token es texto inerte
+
+- **GIVEN** el mismo `answer` sin `onDownloadSource`
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** el nombre se ve como texto en un `<span>`, sin `href`, no es `<a>` ni `<button>` y no está en el orden de tabulación
+- _Verificación vitest:_ `test_kb_source_link_is_inert_text_without_the_prop`
+
+#### Scenario: cualquier otro href queda como hoy
+
+- **GIVEN** enlaces `https://ejemplo.com`, `#seccion`, `#kb-source/no-es-uuid` y `#kb-source/<uuid>/extra`, con `onDownloadSource` presente
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** los cuatro son `<a>` con su `href` original y el estilo de enlace, y `onDownloadSource` nunca se llama
+- _Verificación vitest (mutación obligatoria del anclaje `^…$` del patrón):_ `test_only_the_exact_kb_source_pattern_is_intercepted`
+
+#### Scenario: el urlTransform por defecto conserva el href de fragmento
+
+- **GIVEN** react-markdown con el `urlTransform` por defecto
+- **WHEN** se renderiza `[x](#kb-source/<uuid>)` con un renderer `a` espía
+- **THEN** el renderer recibe `href === "#kb-source/<uuid>"` sin alteraciones
+- _Verificación vitest:_ `test_default_url_transform_keeps_the_kb_source_fragment`
 
 ---
 
@@ -3331,3 +3371,52 @@ vuelo, sus controles MUST estar deshabilitados (evita que dos votos lleguen en o
 - **WHEN** se renderiza el turno
 - **THEN** los pulgares de ese turno están deshabilitados y los de otros turnos no
 - _Verificación vitest:_ `test_vote_controls_are_disabled_while_that_turns_put_is_in_flight`
+
+### Requirement: la-descarga-desde-el-chat-se-cancela-al-desmontar
+
+`ChatPanel` MUST cablear `onDownloadSource` de cada `MessageBubble` (mismo patrón que `onOpenSources`).
+La descarga MUST vivir en `lib/api` (`downloadSource`): `authorizedFetch` a
+`GET /sources/{source_id}/download`, lectura del cuerpo como blob, nombre tomado de
+`Content-Disposition` (`filename*` con preferencia sobre `filename`), object URL y un `<a download>`
+efímero que se activa y se descarta, y `revokeObjectURL` después. MUST NOT usar `useMutation`: cada
+descarga MUST tener su propio `AbortController`, guardado en un `ref` y abortado en el cleanup del
+efecto al desmontar; antes de crear el object URL MUST chequearse `signal.aborted`, y si está abortada
+no se crea el object URL ni se dispara la descarga. Errores (voseo):
+
+| Status | Mensaje |
+|---|---|
+| 404 | "No tenés acceso a este documento o ya no está disponible." |
+| 429 | "Hiciste muchas descargas seguidas. Probá de nuevo en N segundos." (con `Retry-After`; sin la cabecera, "…en un rato.") |
+| 503 | "No pudimos traer el documento ahora. Probá de nuevo en unos minutos." (el almacenamiento falló después de autorizar; el `detail` del servidor está en inglés y no se muestra) |
+| otro | toast RFC 7807 existente (`§api-error-rfc7807-dispara-toast`) |
+
+> Supuesto de spec: los textos de 404, 429 y 503 son propuesta de diseño en voseo, sin confirmación de
+> producto; se pueden ajustar sin cambiar el comportamiento.
+
+#### Scenario: una descarga exitosa usa el nombre del servidor y libera el object URL
+
+- **GIVEN** un `fetch` falso que responde 200 con `Content-Disposition: attachment; filename="BRD.pdf"; filename*=UTF-8''BRD%20L%C3%B3pez.pdf`
+- **WHEN** se activa la descarga desde un `MessageBubble` dentro de `ChatPanel`
+- **THEN** se creó un `<a download="BRD López.pdf">`, se activó una vez y se llamó a `revokeObjectURL` con el mismo URL
+- _Verificación vitest:_ `test_download_source_uses_the_server_filename_and_revokes_the_object_url`
+
+#### Scenario: desmontar durante la descarga no crea el object URL
+
+- **GIVEN** un `fetch` falso que resuelve después de que `ChatPanel` se desmonta
+- **WHEN** la promesa resuelve
+- **THEN** `createObjectURL` nunca se llamó, no se activó ningún `<a download>` y la señal quedó abortada
+- _Verificación vitest (mutación obligatoria: quitar el chequeo de `signal.aborted`):_ `test_unmount_during_download_never_creates_the_object_url`
+
+#### Scenario: 404 y 429 muestran su mensaje en voseo
+
+- **GIVEN** un `fetch` falso que responde 404, y en otra corrida 429
+- **WHEN** se activa la descarga
+- **THEN** el toast muestra "No tenés acceso a este documento o ya no está disponible." y "Hiciste muchas descargas seguidas. Probá de nuevo en N segundos." respectivamente, sin crear object URL
+- _Verificación vitest:_ `test_download_errors_show_voseo_toasts_for_404_and_429`
+
+#### Scenario: una respuesta de inventario llegada solo por final se renderiza
+
+- **GIVEN** un stream `meta, final` cuyo `final.answer` es un inventario con un token de descarga
+- **WHEN** `ChatPanel` lo consume
+- **THEN** el inventario se ve con su botón de descarga, sin chips ni tarjetas de fuentes
+- _Verificación vitest:_ `test_final_only_inventory_answer_renders_with_download_buttons`
