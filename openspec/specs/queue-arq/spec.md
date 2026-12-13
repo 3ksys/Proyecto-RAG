@@ -67,12 +67,18 @@ MUST existir `ArqQueueAdapter` que implementa `QueuePort` (`enqueue`, `get_statu
 
 MUST existir un worker base Arq que procese jobs con retry con espera, gatillado por la señal de
 reintento de arq. El número máximo de intentos MUST ser configurable (`WorkerSettings.max_tries`,
-vigente: 4). El reintento es **opt-in por clase de fallo**: hoy lo usa únicamente el job de ingesta
+vigente: 4). El reintento es **opt-in por clase de fallo**: hoy lo usan únicamente el job de ingesta
 ante la saturación de embeddings (ver `ingestion-pipeline`
-§saturacion-de-embeddings-reintenta-el-job-con-espera-creciente). Toda otra excepción de un job
-MUST conservar su comportamiento actual de **un solo intento**. La señal de reintento MUST
-construirse solo dentro de `infrastructure/adapters/queue/` (requirement `queueport-adaptador-arq`).
-El reintento MUST quedar registrado en logs y en el span del job (ver `auto-instrumentation`).
+§saturacion-de-embeddings-reintenta-el-job-con-espera-creciente) y el job `extract_source_clients`
+ante la indisponibilidad del LLM (`LLMUnavailableError`; ver `client-catalog-extraction`
+§fallas-de-extraccion-reintentables-y-terminales). Toda otra excepción de un job MUST conservar su
+comportamiento actual de **un solo intento**. La señal de reintento MUST construirse solo dentro de
+`infrastructure/adapters/queue/` (requirement `queueport-adaptador-arq`). El reintento MUST quedar
+registrado en logs y en el span del job (ver `auto-instrumentation`). El worker MUST registrar
+`extract_source_clients` y MUST poner el `fast_llm` a disposición de los jobs.
+
+(Previously, `inventario-documentos-por-cliente`: el único usuario del reintento era el job de
+ingesta; no existía `extract_source_clients`.)
 
 (Previously: "retry automático con backoff exponencial", default 3, y "registrar el error en logs en
 cada retry" — afirmado para cualquier fallo, sin que ningún job de producción lo ejerciera.)
@@ -111,9 +117,23 @@ cada retry" — afirmado para cualquier fallo, sin que ningún job de producció
 - **THEN** el handler se ejecuta exactamente una vez y la fuente queda `failed`
 - _Verificación pytest:_ `test_non_throttling_ingest_failure_runs_exactly_once` (`tests/unit/test_run_ingest_source_throttling_retry.py`)
 
+#### Scenario: la extracción solo reintenta ante indisponibilidad del LLM
+
+- **GIVEN** el job `extract_source_clients` y, por separado, un `LLMUnavailableError` y una excepción genérica
+- **WHEN** el worker lo procesa
+- **THEN** el primero se reintenta con espera creciente y el segundo se ejecuta exactamente una vez
+- _Verificación pytest (unit):_ `test_client_extraction_retries_only_on_llm_unavailable`
+
+#### Scenario: el worker registra el job de extracción
+
+- **GIVEN** `WorkerSettings`
+- **WHEN** se inspeccionan sus funciones
+- **THEN** incluyen `extract_source_clients`
+- _Verificación pytest (unit):_ `test_worker_settings_register_extract_source_clients`
+
 #### Scenario: la frontera de arq sigue cerrada
 
-- **GIVEN** el código del reintento por saturación
+- **GIVEN** el código del reintento por saturación y el de la extracción
 - **WHEN** se buscan imports de `arq` fuera de `infrastructure/adapters/queue/`
 - **THEN** no hay ninguno
 - _Verificación pytest:_ `test_arq_not_imported_outside_adapter` (existente, `tests/unit/test_arq_adapter.py:128`)
