@@ -673,7 +673,7 @@ describe("ChatPanel — inventory download", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
-        new Response(new Blob(["x"]), {
+        new Response("x", {
           status: 200,
           headers: { "Content-Disposition": "attachment; filename*=UTF-8''BRD%20L%C3%B3pez.pdf" },
         })
@@ -774,7 +774,7 @@ describe("ChatPanel — inventory download", () => {
     unmount();
     expect(init.signal?.aborted).toBe(true);
     await act(async () => {
-      release(new Response(new Blob(["x"]), { status: 200 }));
+      release(new Response("x", { status: 200 }));
     });
 
     expect(createObjectURL).not.toHaveBeenCalled();

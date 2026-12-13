@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 function fileResponse(headers: Record<string, string>): Response {
-  return new Response(new Blob(["contenido"]), { status: 200, headers });
+  return new Response("contenido", { status: 200, headers });
 }
 
 describe("downloadSource", () => {
