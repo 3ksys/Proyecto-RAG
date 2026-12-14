@@ -352,8 +352,19 @@ async def test_the_tool_schema_requires_a_main_subject_or_mention_role() -> None
         "enum": ["main_subject", "mention"],
     }
     assert "role" in item_schema["required"]
-    system = llm.calls[0]["system"]
-    assert "main_subject" in system and "mention" in system
+    # The bare words "main_subject"/"mention" prove nothing ("mention" was already a field of
+    # the v1 prompt): assert the distinction and the examples of the product decision.
+    system = " ".join(llm.calls[0]["system"].split())
+    for fragment in (
+        "`role` is `main_subject` only when the document is ABOUT that client",
+        "a proposal, BRD, contract, statement of work or project document for that client",
+        "It is `mention` when the client is only named in passing",
+        "a status meeting, a report or a spreadsheet that lists several companies",
+        "only when it is genuinely about each of them (for example a joint proposal), "
+        "never because it lists them",
+        "When in doubt, use `mention`",
+    ):
+        assert fragment in system, fragment
 
 
 def test_the_extractor_version_is_bumped_for_main_subject_attribution() -> None:
