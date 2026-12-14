@@ -32,13 +32,44 @@ def _item(
     evidence: str = "Contrato con Ripio para la conciliacion",
     location: str | None = "content",
     catalog_client_id: str | None = None,
+    role: str | None = "main_subject",
 ) -> ExtractedClientItem:
     return ExtractedClientItem(
         mention=mention,
         evidence=evidence,
         location=location,
         catalog_client_id=catalog_client_id,
+        role=role,
     )
+
+
+def test_attribution_guard_drops_a_client_that_is_only_mentioned() -> None:
+    # Checks 1-3 all pass: only the role can be what drops it.
+    item = _item(role="mention")
+    result = guard_attributions([item], extractor_input=INPUT, candidate_client_ids=())
+    assert result.accepted == ()
+    assert result.rejected == 1
+
+
+@pytest.mark.parametrize("role", [None, "", "other", "Main_Subject", "main subject"])
+def test_attribution_guard_drops_an_item_without_a_known_main_subject_role(
+    role: str | None,
+) -> None:
+    # Fail closed: only the exact ``main_subject`` attributes a document to a client.
+    item = _item(role=role)
+    result = guard_attributions([item], extractor_input=INPUT, candidate_client_ids=())
+    assert result.accepted == ()
+    assert result.rejected == 1
+
+
+def test_attribution_guard_keeps_only_the_main_subjects_of_a_mixed_list() -> None:
+    main = _item(mention="Ripio", role="main_subject")
+    passing = _item(
+        mention="Lopez Hermanos", evidence="Tekiio - Lopez Hermanos - BRD", role="mention"
+    )
+    result = guard_attributions([passing, main], extractor_input=INPUT, candidate_client_ids=())
+    assert [item.mention for item in result.accepted] == ["Ripio"]
+    assert result.rejected == 1
 
 
 def test_attribution_guard_rejects_evidence_absent_from_input() -> None:

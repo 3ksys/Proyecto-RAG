@@ -58,7 +58,7 @@ async def test_non_final_llm_unavailable_asks_for_a_deferred_retry(
 
     assert excinfo.value.defer_score == expected_defer_s * 1000
     assert len(llm.calls) == 1
-    assert catalog.statuses == [(_SOURCE_ID, 1, "retryable", "llm_unavailable", "v1")]
+    assert catalog.statuses == [(_SOURCE_ID, 1, "retryable", "llm_unavailable", "v2")]
 
 
 async def test_extraction_retries_llm_unavailable_then_fails() -> None:
@@ -103,7 +103,7 @@ async def test_extraction_fails_once_on_llm_response_error() -> None:
 
     assert result["status"] == "failed"
     assert len(llm.calls) == 1
-    assert catalog.statuses == [(_SOURCE_ID, 1, "failed", "llm_response", "v1")]
+    assert catalog.statuses == [(_SOURCE_ID, 1, "failed", "llm_response", "v2")]
     ctx["redis"].rpush.assert_not_awaited()
 
 
@@ -136,6 +136,7 @@ async def test_a_successful_extraction_returns_the_counts() -> None:
                     "mention": "Ripio",
                     "evidence": "Contrato con Ripio para la conciliacion bancaria",
                     "location": "content",
+                    "role": "main_subject",
                 }
             ]
         }
@@ -218,4 +219,4 @@ async def test_a_hung_llm_is_cut_by_the_configured_timeout_and_retried(
     with pytest.raises(Retry):
         await asyncio.wait_for(_wrapped_job()(_ctx(llm, catalog, 1), **_JOB_KWARGS), timeout=5)
 
-    assert catalog.statuses == [(_SOURCE_ID, 1, "retryable", "llm_unavailable", "v1")]
+    assert catalog.statuses == [(_SOURCE_ID, 1, "retryable", "llm_unavailable", "v2")]

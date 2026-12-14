@@ -21,6 +21,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from mobeats_kb.application.use_cases.extract_source_clients import (
+    EXTRACTOR_VERSION,
     MAX_CONTENT_CHARS,
     MAX_INPUT_CHUNKS,
     ExtractSourceClientsUseCase,
@@ -28,7 +29,11 @@ from mobeats_kb.application.use_cases.extract_source_clients import (
     build_extractor_input,
 )
 from mobeats_kb.domain.value_objects.client_name import normalize_client_name
-from mobeats_kb.ports.client_catalog_port import MAX_CANDIDATES, ClientCandidate
+from mobeats_kb.ports.client_catalog_port import (
+    MAX_CANDIDATES,
+    ClientCandidate,
+    SourceClientLink,
+)
 from mobeats_kb.ports.llm_port import LLMResponseError, LLMUnavailableError
 from tests.support.client_catalog_doubles import FakeClientCatalog, ScriptedLLM, source_input
 
@@ -58,8 +63,11 @@ def _item(
     evidence: str = "Contrato con Ripio para la conciliacion bancaria",
     location: str = "content",
     catalog_client_id: str | None = None,
+    role: str | None = "main_subject",
 ) -> dict[str, Any]:
     item: dict[str, Any] = {"mention": mention, "evidence": evidence, "location": location}
+    if role is not None:
+        item["role"] = role
     if catalog_client_id is not None:
         item["catalog_client_id"] = catalog_client_id
     return item
@@ -247,7 +255,7 @@ async def test_extract_source_clients_writes_guarded_links_and_marks_done() -> N
     version, links = catalog.links[_SRC]
     assert version == 3
     assert [(link.mention, link.evidence_location) for link in links] == [("Ripio", "content")]
-    assert catalog.statuses == [(_SRC, 3, "done", None, "v1")]
+    assert catalog.statuses == [(_SRC, 3, "done", None, "v2")]
     assert "ripio" in catalog.aliases, "a new mention must create its alias in the write session"
 
 
@@ -261,6 +269,96 @@ async def test_extract_source_clients_with_no_valid_item_is_done_with_zero_links
     assert catalog.links[_SRC][1] == (), "the previous links must be replaced by NOTHING"
     assert catalog.statuses[-1][2] == "done"
     assert catalog.created_aliases == []
+
+
+async def test_an_extraction_of_only_mentions_replaces_previous_links_with_nothing() -> None:
+    """A re-extraction whose items are all passing mentions erases the old (v1) links."""
+    catalog = FakeClientCatalog(
+        source=source_input(
+            name="20261214 - Tecnologia Status Meeting.pdf",
+            relative_path="Tecnologia/status.pdf",
+            chunks=["Avances: Ripio en pruebas, Lopez Hermanos en relevamiento."],
+        )
+    )
+    stale = SourceClientLink(
+        client_id="C-old", mention="Ripio", evidence="Ripio", evidence_location="content"
+    )
+    catalog.links[_SRC] = (1, (stale,))
+    llm = ScriptedLLM(
+        {
+            "clients": [
+                _item(mention="Ripio", evidence="Ripio en pruebas", role="mention"),
+                _item(
+                    mention="Lopez Hermanos",
+                    evidence="Lopez Hermanos en relevamiento",
+                    role="mention",
+                ),
+            ]
+        }
+    )
+
+    result = await _use_case(catalog, llm).execute(org_id=_ORG, source_id=_SRC)
+
+    assert (result.outcome, result.accepted, result.rejected) == ("done", 0, 2)
+    assert "replace_links" in catalog.events, "the old links must be replaced even by nothing"
+    assert catalog.links[_SRC] == (1, ()), "a passing mention must leave the source unlinked"
+    assert catalog.statuses == [(_SRC, 1, "done", None, EXTRACTOR_VERSION)]
+    assert catalog.created_aliases == [], "a passing mention must never create a client"
+
+
+async def test_only_the_main_subject_is_linked_and_a_mention_creates_no_client() -> None:
+    catalog = FakeClientCatalog(
+        source=source_input(chunks=["Propuesta para Ripio. Referencia: Lopez Hermanos."])
+    )
+    llm = ScriptedLLM(
+        {
+            "clients": [
+                _item(mention="Ripio", evidence="Propuesta para Ripio"),
+                _item(
+                    mention="Lopez Hermanos",
+                    evidence="Referencia: Lopez Hermanos",
+                    role="mention",
+                ),
+            ]
+        }
+    )
+
+    result = await _use_case(catalog, llm).execute(org_id=_ORG, source_id=_SRC)
+
+    assert (result.accepted, result.rejected) == (1, 1)
+    assert [link.mention for link in catalog.links[_SRC][1]] == ["Ripio"]
+    assert catalog.created_aliases == ["ripio"]
+
+
+async def test_an_item_without_role_is_not_attributed() -> None:
+    catalog = FakeClientCatalog(source=source_input())
+    llm = ScriptedLLM({"clients": [_item(role=None)]})
+
+    result = await _use_case(catalog, llm).execute(org_id=_ORG, source_id=_SRC)
+
+    assert (result.outcome, result.accepted, result.rejected) == ("done", 0, 1)
+    assert catalog.links[_SRC][1] == ()
+
+
+async def test_the_tool_schema_requires_a_main_subject_or_mention_role() -> None:
+    catalog = FakeClientCatalog(source=source_input())
+    llm = ScriptedLLM()
+
+    await _use_case(catalog, llm).execute(org_id=_ORG, source_id=_SRC)
+
+    item_schema = llm.calls[0]["tools"][0]["input_schema"]["properties"]["clients"]["items"]
+    assert item_schema["properties"]["role"] == {
+        "type": "string",
+        "enum": ["main_subject", "mention"],
+    }
+    assert "role" in item_schema["required"]
+    system = llm.calls[0]["system"]
+    assert "main_subject" in system and "mention" in system
+
+
+def test_the_extractor_version_is_bumped_for_main_subject_attribution() -> None:
+    # v1 attributed every client named in the document; v2 only the main subject.
+    assert EXTRACTOR_VERSION == "v2"
 
 
 async def test_extraction_writes_nothing_when_the_write_fence_is_closed() -> None:
@@ -325,7 +423,7 @@ async def test_llm_unavailable_on_a_non_final_try_is_retryable_with_a_defer() ->
 
     assert result.outcome == "retryable"
     assert result.retry_defer_seconds is not None and result.retry_defer_seconds > 0
-    assert catalog.statuses == [(_SRC, 1, "retryable", "llm_unavailable", "v1")]
+    assert catalog.statuses == [(_SRC, 1, "retryable", "llm_unavailable", "v2")]
     assert catalog.links == {}, "a failed attempt must not touch the links"
 
 
@@ -339,7 +437,7 @@ async def test_llm_unavailable_on_the_final_try_is_failed() -> None:
 
     assert result.outcome == "failed"
     assert result.retry_defer_seconds is None
-    assert catalog.statuses == [(_SRC, 1, "failed", "llm_unavailable", "v1")]
+    assert catalog.statuses == [(_SRC, 1, "failed", "llm_unavailable", "v2")]
 
 
 async def _never() -> None:
@@ -360,7 +458,7 @@ async def test_a_hung_llm_call_times_out_into_the_retryable_outcome_with_a_statu
 
     assert result.outcome == "retryable"
     assert result.retry_defer_seconds is not None and result.retry_defer_seconds > 0
-    assert catalog.statuses == [(_SRC, 1, "retryable", "llm_unavailable", "v1")]
+    assert catalog.statuses == [(_SRC, 1, "retryable", "llm_unavailable", "v2")]
     assert catalog.links == {}
 
 
@@ -376,7 +474,7 @@ async def test_a_hung_llm_call_on_the_final_try_is_failed_with_a_status_row() ->
     )
 
     assert result.outcome == "failed"
-    assert catalog.statuses == [(_SRC, 1, "failed", "llm_unavailable", "v1")]
+    assert catalog.statuses == [(_SRC, 1, "failed", "llm_unavailable", "v2")]
 
 
 def test_the_default_llm_timeout_is_well_below_the_job_timeout() -> None:
@@ -395,7 +493,7 @@ async def test_llm_response_error_is_failed_without_a_retry_even_on_the_first_tr
 
     assert result.outcome == "failed"
     assert result.retry_defer_seconds is None
-    assert catalog.statuses == [(_SRC, 1, "failed", "llm_response", "v1")]
+    assert catalog.statuses == [(_SRC, 1, "failed", "llm_response", "v2")]
 
 
 @pytest.mark.parametrize("payload", [{}, {"clients": "nope"}, {"clients": None}, {"clients": [1]}])
@@ -406,7 +504,7 @@ async def test_a_malformed_tool_payload_is_an_llm_response_failure(payload: dict
     result = await _use_case(catalog, llm).execute(org_id=_ORG, source_id=_SRC)
 
     assert result.outcome == "failed"
-    assert catalog.statuses == [(_SRC, 1, "failed", "llm_response", "v1")]
+    assert catalog.statuses == [(_SRC, 1, "failed", "llm_response", "v2")]
 
 
 async def test_a_failure_status_is_not_written_when_the_fence_is_closed() -> None:

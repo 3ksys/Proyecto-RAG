@@ -29,6 +29,7 @@ _OK = {
             "mention": "Ripio",
             "evidence": "Contrato con Ripio para la conciliacion bancaria",
             "location": "content",
+            "role": "main_subject",
         }
     ]
 }

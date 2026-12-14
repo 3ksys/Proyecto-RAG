@@ -282,6 +282,7 @@ def _ripio_payload(catalog_client_id: str | None = None) -> dict[str, Any]:
         "mention": "Ripio",
         "evidence": "Contrato con Ripio para la conciliacion bancaria",
         "location": "content",
+        "role": "main_subject",
     }
     if catalog_client_id:
         item["catalog_client_id"] = catalog_client_id
