@@ -79,6 +79,13 @@ verificó que siguiera abierto.
   Archives de `ingest-csv-source-type` y `tabular-aggregation-guard`, 2026-08-18.
 - [ ] **Q-05** Validar la calidad de Haiku en español (modelo rápido del generador en dev). Se hace
   con Q-01. CHANGELOG, 2026-07.
+- [ ] **Q-06** RELI-002: `generate_tool` ahora lanza `LLMResponseError` al truncarse por `max_tokens`, y
+  eso cambia dos nodos del grafo RAG que ningún delta documenta: `rag/nodes/validator.py` antes
+  degradaba un `{}` truncado a `is_valid=None` y ahora propaga el error, y `query_analyzer.py` antes
+  fallaba con un `KeyError` crudo en `result["intent"]` y ahora con un error tipado. Es coherente con
+  la propagación fail-closed de `openspec/specs/rag-graph/spec.md:970`, pero falta el escenario en el
+  spec y un test del camino de truncamiento del validator. **Chico**. `extraccion-solo-tema-principal`
+  (review 1 lente), 2026-12-14.
 
 ## Rendimiento
 
@@ -168,6 +175,12 @@ verificó que siguiera abierto.
   throttling ni timeout (por ejemplo 5xx o fallas de conexión transitorias) se mapea a
   `LLMResponseError` y deja la extracción en `failed` terminal sin reintento. Probar cada clase de
   error contra la SDK instalada y decidir cuáles son reintentables. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **I-15** RELI-003: `generate_tool` de `vertex_gemini_adapter.py` no tiene el chequeo de
+  truncamiento que sí tienen Claude, Bedrock y Ollama (`finish_reason == MAX_TOKENS` debería lanzar
+  `LLMResponseError`, ver `openspec/specs/llm-generation/spec.md`, requirement
+  `generate-tool-retorna-dict-del-tool-use-input`). Hoy un `generate_tool` truncado devuelve un dict
+  parcial o vacío sin error. Verificar el campo contra la SDK instalada y agregar el test. **Chico**.
+  `extraccion-solo-tema-principal` (review 1 lente), 2026-12-14.
 
 ## Seguridad y permisos
 

@@ -197,8 +197,10 @@ fuente y dejar su estado en `done` con esa versión.
 Una indisponibilidad del LLM (throttling o timeout) MUST reintentar el job con espera creciente hasta
 el máximo de intentos del worker (4); en el último intento el estado MUST quedar `failed` con
 `last_error_code = 'llm_unavailable'`. Una respuesta inválida del LLM MUST dejar `failed` con
-`llm_response` sin reintentar. Ninguna falla de extracción MUST cambiar el estado de la fuente ni
-afectar su ingesta.
+`llm_response` sin reintentar; esto incluye una respuesta truncada por `max_tokens`, que el adaptador
+del LLM reporta como `LLMResponseError` (`llm-generation` §`generate-tool-retorna-dict-del-tool-use-input`)
+y que MUST NOT confundirse con un payload vacío válido. Ninguna falla de extracción MUST cambiar el
+estado de la fuente ni afectar su ingesta.
 
 #### Scenario: throttling agota los reintentos y queda failed
 
@@ -213,6 +215,13 @@ afectar su ingesta.
 - **WHEN** corre el job
 - **THEN** se ejecutó una vez y el estado es `failed` con `llm_response`
 - _Verificación pytest (unit):_ `test_extraction_fails_once_on_llm_response_error`
+
+#### Scenario: una respuesta truncada por max_tokens deja failed con llm_response
+
+- **GIVEN** un LLM cuyo adaptador lanza `LLMResponseError` por truncamiento a `max_tokens`
+- **WHEN** corre la extracción
+- **THEN** el estado es `failed` con `last_error_code = 'llm_response'`, sin reintento y sin vínculos escritos, y la fuente sigue elegible para `--include-failed`
+- _Verificación pytest (unit):_ `test_llm_response_error_is_failed_without_a_retry_even_on_the_first_try`
 
 ### Requirement: backfill-reanudable-sin-reembedding
 
@@ -321,10 +330,14 @@ Los dos scenarios previos se conservan literales.
 
 La llamada forzada al LLM (`record_clients`) MUST exigir en cada ítem un campo `role` con valores
 `main_subject | mention`, y el prompt MUST explicar la distinción con los ejemplos de la decisión de
-producto. Solo un ítem con `role` exactamente igual a `main_subject` MUST poder atribuir el documento a
-un cliente. Un ítem con `role = mention`, sin `role` o con cualquier otro valor MUST descartarse
-(falla cerrada) en la guarda determinística, **antes** de la consolidación de alias: no crea cliente,
-no crea alias y no crea vínculo. Los ítems descartados por rol cuentan como rechazados en el span.
+producto. El prompt MUST instruir al modelo a informar **solo** los clientes que son el tema principal
+del documento y a **omitir** los que apenas se nombran al pasar (una reunión de estado, un reporte o una
+planilla que enumera empresas no lista ninguna); si ningún cliente es el tema principal, MUST pedir una
+lista vacía. Solo un ítem con `role` exactamente igual a `main_subject` MUST poder atribuir el
+documento a un cliente. Un ítem con `role = mention`, sin `role` o con cualquier otro valor MUST
+descartarse (falla cerrada) en la guarda determinística, **antes** de la consolidación de alias: no
+crea cliente, no crea alias y no crea vínculo. Los ítems descartados por rol cuentan como rechazados en
+el span.
 
 #### Scenario: un cliente mencionado al pasar no se atribuye
 
@@ -351,8 +364,15 @@ no crea alias y no crea vínculo. Los ítems descartados por rol cuentan como re
 
 - **GIVEN** cualquier extracción
 - **WHEN** se llama al LLM
-- **THEN** el ítem del esquema declara `role` con `enum = ["main_subject", "mention"]` como requerido, y el prompt explica la distinción con los ejemplos de la decisión de producto: propuesta, BRD o contrato del cliente como `main_subject`; reunión de estado, reporte o planilla que enumera empresas como `mention`; propuesta conjunta como único caso de varios temas principales; ante la duda, `mention`
+- **THEN** el ítem del esquema declara `role` con `enum = ["main_subject", "mention"]` como requerido, y el prompt explica la distinción con los ejemplos de la decisión de producto: propuesta, BRD o contrato del cliente como `main_subject`; reunión de estado, reporte o planilla que enumera empresas como mención; propuesta conjunta como único caso de varios temas principales; ante la duda, no es tema principal
 - _Verificación pytest (unit):_ `test_the_tool_schema_requires_a_main_subject_or_mention_role`
+
+#### Scenario: un documento que nombra a muchos clientes no pide listarlos
+
+- **GIVEN** cualquier extracción, en particular la de una reunión de estado que nombra a 25 clientes del catálogo
+- **WHEN** se llama al LLM
+- **THEN** el prompt instruye informar solo los clientes que son el tema principal, no listar los que apenas se nombran al pasar, y devolver una lista vacía si ninguno lo es; la descripción de la herramienta dice que registra los clientes que son el tema principal (posiblemente ninguno); el `role` sigue siendo requerido
+- _Verificación pytest (unit, mutación: revertir la instrucción de omitir las menciones):_ `test_the_prompt_asks_for_main_subjects_only_and_omits_mentions`
 
 ### Requirement: la-atribucion-por-tema-principal-es-el-extractor-v2
 

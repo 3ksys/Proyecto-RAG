@@ -296,6 +296,31 @@ async def test_generate_tool_raises_on_missing_tool_use_block(adapter_and_mock):
 
 
 @pytest.mark.asyncio
+async def test_generate_tool_raises_when_the_output_is_truncated_at_max_tokens(adapter_and_mock):
+    """Con stop_reason=max_tokens el SDK entrega input={}: debe fallar nombrando el truncamiento."""
+    adapter, mock_create, *_ = adapter_and_mock
+    response = _fake_response(_tool_use_block("record_clients", {}, "c1"))
+    response.stop_reason = "max_tokens"
+    mock_create.return_value = response
+
+    with pytest.raises(LLMResponseError, match="truncated at max_tokens"):
+        await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})
+
+
+@pytest.mark.asyncio
+async def test_generate_tool_returns_the_input_when_the_stop_reason_is_tool_use(adapter_and_mock):
+    """Un tool_use completo (stop_reason=tool_use) sigue retornando el input, aun vacio."""
+    adapter, mock_create, *_ = adapter_and_mock
+    response = _fake_response(_tool_use_block("record_clients", {"clients": []}, "c1"))
+    response.stop_reason = "tool_use"
+    mock_create.return_value = response
+
+    result = await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})
+
+    assert result == {"clients": []}
+
+
+@pytest.mark.asyncio
 async def test_generate_tool_passes_tools_and_tool_choice_to_sdk(adapter_and_mock):
     """generate_tool pasa tools y tool_choice al SDK exactamente."""
     adapter, mock_create, _ = adapter_and_mock
