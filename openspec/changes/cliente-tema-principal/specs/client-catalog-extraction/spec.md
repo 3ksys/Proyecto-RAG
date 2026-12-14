@@ -16,8 +16,13 @@ porque los enumere.
 
 Barrido de specs principales: ningún otro requirement (`client-document-inventory`, `reingestion`,
 `ingestion-pipeline`, `queue-arq`) norma "todo cliente nombrado en el documento"; la regla implícita
-vivía solo en la guarda de esta capability. `client-document-inventory` lista clientes únicamente a
-través de vínculos vivos de `source_clients`, así que no requiere delta.
+vivía solo en la guarda de esta capability.
+
+**Corrección del barrido (review RELI-001/RELI-002):** decía que `client-document-inventory` no requería
+delta porque lista clientes a través de vínculos vivos de `source_clients`. Era falso: tras subir el
+extractor, esos vínculos siguen siendo los de `v1` hasta que el backfill llega a cada fuente. El cambio
+lleva deltas de `client-document-inventory` y `reingestion`, y el requirement de medición de este delta
+acota la muestra a la misma población.
 
 ## ADDED Requirements
 
@@ -55,7 +60,7 @@ no crea alias y no crea vínculo. Los ítems descartados por rol cuentan como re
 
 - **GIVEN** cualquier extracción
 - **WHEN** se llama al LLM
-- **THEN** el ítem del esquema declara `role` con `enum = ["main_subject", "mention"]` como requerido, y el prompt nombra ambos valores
+- **THEN** el ítem del esquema declara `role` con `enum = ["main_subject", "mention"]` como requerido, y el prompt explica la distinción con los ejemplos de la decisión de producto: propuesta, BRD o contrato del cliente como `main_subject`; reunión de estado, reporte o planilla que enumera empresas como `mention`; propuesta conjunta como único caso de varios temas principales; ante la duda, `mention`
 - _Verificación pytest (unit):_ `test_the_tool_schema_requires_a_main_subject_or_mention_role`
 
 ### Requirement: la-atribucion-por-tema-principal-es-el-extractor-v2
@@ -175,3 +180,45 @@ registrar el costo estimado de las llamadas.
 - **WHEN** se seleccionan fuentes con el extractor vigente y sin `--include-failed`
 - **THEN** se seleccionan las dos de `v1` y no la del extractor vigente
 - _Verificación pytest (integración, mutación: quitar la condición de `extractor_version`):_ `test_backfill_reselects_sources_extracted_by_an_older_extractor_version`
+
+### Requirement: medicion-de-precision-antes-de-cerrar
+
+MUST existir una herramienta de operador (`ops/client_attribution_sample --org-id --n 100 --seed`) que
+exporta una muestra aleatoria reproducible de vínculos (documento, ruta, mención, evidencia, canónico)
+para etiquetado humano y calcula la precisión y su intervalo de Wilson 95% a partir de las etiquetas.
+**Criterio de cierre (decisión 6):** estimación puntual de precisión **≥ 0,90** sobre una muestra de
+**100** vínculos, reportando el intervalo, ligada al `extractor_version` medido. Incorrecto = Tekiio,
+proveedor, placeholder o documento ajeno al cliente.
+
+La población muestreada MUST ser exactamente la que lista el inventario
+(`client-document-inventory §el-inventario-solo-ve-fuentes-vivas-del-alcance-autorizado-del-turno`):
+solo vínculos de fuentes vivas cuya fila de `client_extractions` está en `done`, escrita por el
+`EXTRACTOR_VERSION` vigente y en la misma `source_version` que el vínculo. Así el `extractor_version`
+exportado es el que escribió cada vínculo muestreado.
+
+(Antes: se muestreaba todo vínculo de una fuente viva y se le adjuntaba el `extractor_version` de la
+fila de estado, aunque esa fila fuera de un intento fallido que no escribió el vínculo: un vínculo de
+`v1` salía rotulado `v2`.)
+
+Los dos scenarios previos se conservan literales.
+
+#### Scenario: misma semilla, misma muestra
+
+- **GIVEN** un catálogo fijo
+- **WHEN** se exporta dos veces con `--seed 7 --n 100`
+- **THEN** las dos exportaciones son idénticas
+- _Verificación pytest (unit):_ `test_attribution_sample_is_reproducible_by_seed`
+
+#### Scenario: el cálculo de precisión reporta el intervalo de Wilson
+
+- **GIVEN** 90 etiquetas correctas sobre 100
+- **WHEN** se calcula
+- **THEN** precisión = 0,90 e intervalo ≈ [0,83; 0,94], y el reporte nombra el `extractor_version`
+- _Verificación pytest (unit):_ `test_attribution_precision_reports_wilson_interval`
+
+#### Scenario: la muestra excluye los vínculos que el inventario no lista
+
+- **GIVEN** una fuente con vínculos de `v1`, otra con vínculos de `v1` cuya re-extracción vigente terminó `failed`, y otra con extracción `done` del extractor vigente
+- **WHEN** se exporta la muestra
+- **THEN** la población es solo el vínculo de la tercera, rotulado con el extractor vigente, e igual al conjunto que lista el inventario
+- _Verificación pytest (integración, mutación: quitar la condición de `extractor_version` de la consulta):_ `test_attribution_sample_population_is_exactly_what_the_inventory_lists`

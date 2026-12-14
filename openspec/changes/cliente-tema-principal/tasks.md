@@ -1,7 +1,8 @@
 # Tareas: cliente-tema-principal
 
 Carril **Chico**: sin migración, sin capability nueva, sin auth/RLS, sin cambios de frontend ni de
-chart. Strict TDD. Rutas relativas a `apps/backend/`. Delta: `specs/client-catalog-extraction/spec.md`.
+chart. Strict TDD. Rutas relativas a `apps/backend/`. Deltas: `specs/client-catalog-extraction/spec.md`,
+`specs/client-document-inventory/spec.md` y `specs/reingestion/spec.md` (estos dos, por la corrección 5).
 
 ## 1. Atribución solo por tema principal
 
@@ -45,3 +46,25 @@ chart. Strict TDD. Rutas relativas a `apps/backend/`. Delta: `specs/client-catal
 - [x] 4.3 Integración dirigida con `KB_REQUIRE_INTEGRATION=1` (catálogo, extracción, inventario,
   migración): 44 passed, 0 skipped.
 - [ ] 4.4 Suite completa (fase de gates).
+
+## 5. Corrección del review (RELI-001, RELI-002, RELI-003)
+
+- [x] 5.1 RED: integración en `tests/integration/test_client_inventory_reader.py`:
+  `test_inventory_does_not_list_links_written_by_an_older_extractor`,
+  `test_a_source_extracted_by_an_older_extractor_keeps_the_catalog_incomplete` (`done`/`failed` de `v1`),
+  `test_a_failed_current_extraction_hides_the_links_it_could_not_replace` y
+  `test_attribution_sample_population_is_exactly_what_the_inventory_lists`; el helper `Org.source` y la
+  siembra de `test_inventory_query.py` escriben el `EXTRACTOR_VERSION` vigente. 5 rojos por aserción.
+- [x] 5.2 GREEN: `_LINKS` (`client_inventory_reader.py`) y `_FETCH_LINKS` (`client_attribution_sample.py`)
+  exigen una fila `done` del extractor vigente en la misma `source_version` del vínculo; `_INCOMPLETE`
+  exige `ce.extractor_version` vigente para que una fila sea terminal. La versión se importa de
+  `extract_source_clients.EXTRACTOR_VERSION` (infrastructure puede depender de application; ningún
+  contrato de `lint-imports` lo prohíbe). Se compara contra `sc.source_version` y no contra
+  `s.version` para conservar `reingestion §la-reingesta-recalcula-la-atribucion-de-clientes`
+  (`test_inventory_keeps_previous_links_and_notes_during_reextraction`).
+- [x] 5.3 RELI-003: `test_the_tool_schema_requires_a_main_subject_or_mention_role` afirma la distinción y
+  los ejemplos del prompt; quitar "a status meeting" del prompt lo pone rojo por aserción.
+- [x] 5.4 Mutación (restaurada desde backup tomado justo antes, verificada por hash): quitar la condición
+  de `extractor_version` del listado (2 rojos), de `_INCOMPLETE` (3 rojos) y de la muestra (1 rojo).
+- [x] 5.5 Deltas de `client-document-inventory` y `reingestion`; requirement de medición en el delta de
+  `client-catalog-extraction`.
