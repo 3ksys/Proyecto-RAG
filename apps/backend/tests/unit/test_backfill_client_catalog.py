@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import io
 
-from mobeats_kb.application.use_cases.extract_source_clients import ExtractSourceClientsUseCase
+from mobeats_kb.application.use_cases.extract_source_clients import (
+    EXTRACTOR_VERSION,
+    ExtractSourceClientsUseCase,
+)
 from mobeats_kb.infrastructure.ops.backfill_client_catalog import (
     build_parser,
     run_backfill,
@@ -185,6 +188,7 @@ async def test_backfill_passes_the_selection_flags_to_the_catalog() -> None:
             "collection_id": "22222222-2222-2222-2222-222222222222",
             "limit": 2,
             "include_failed": True,
+            "extractor_version": EXTRACTOR_VERSION,
         }
     ]
     assert report.selected == 2

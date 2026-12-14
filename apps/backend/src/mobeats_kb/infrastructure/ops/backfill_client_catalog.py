@@ -15,10 +15,11 @@ backoff on an unavailable LLM.
 
 IDEMPOTENT AND RESUMABLE BY CONSTRUCTION
 ----------------------------------------
-It selects live, completed sources with no ``done`` extraction at their CURRENT version
-(``failed`` ones only with ``--include-failed``). A source whose extraction wrote ``done``
-— even with zero links — is never selected again, so re-running it after an interruption,
-or twice, costs nothing and calls the LLM for nothing.
+It selects live, completed sources with no ``done`` extraction at their CURRENT version BY
+the CURRENT ``EXTRACTOR_VERSION`` (``failed`` ones only with ``--include-failed``). A source
+whose extraction wrote ``done`` — even with zero links — is never selected again by the same
+extractor, so re-running it after an interruption, or twice, costs nothing and calls the LLM
+for nothing. Bumping ``EXTRACTOR_VERSION`` makes every source selectable again.
 
 IT NEVER RE-EMBEDS OR RE-INDEXES
 --------------------------------
@@ -50,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from mobeats_kb.application.services.pricing import estimate_generation_cost_usd
 from mobeats_kb.application.use_cases.extract_source_clients import (
+    EXTRACTOR_VERSION,
     OUTCOME_DONE,
     OUTCOME_FAILED,
     OUTCOME_RETRYABLE,
@@ -101,7 +103,11 @@ async def run_backfill(
 ) -> BackfillReport:
     report = BackfillReport()
     source_ids = await catalog.list_sources_needing_extraction(
-        org_id, collection_id=collection_id, limit=limit, include_failed=include_failed
+        org_id,
+        collection_id=collection_id,
+        limit=limit,
+        include_failed=include_failed,
+        extractor_version=EXTRACTOR_VERSION,
     )
     report.selected = len(source_ids)
     if dry_run:

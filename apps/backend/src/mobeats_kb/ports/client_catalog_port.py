@@ -140,10 +140,15 @@ class ClientCatalogRepositoryPort(abc.ABC):
         collection_id: str | None,
         limit: int | None,
         include_failed: bool,
+        extractor_version: str,
     ) -> tuple[str, ...]:
         """Ids of live, completed sources with no ``done`` extraction at their current version.
 
-        ``failed`` ones are skipped unless ``include_failed``. Deterministic order.
+        Only a row written by ``extractor_version`` counts: a row from an older extractor
+        (``done`` or ``failed``) never blocks a re-extraction by the current one. ``failed``
+        ones at the current extractor are skipped unless ``include_failed``. Deterministic
+        order. Required on purpose: a caller cannot forget it and silently select by source
+        version alone.
         """
 
     @abc.abstractmethod
