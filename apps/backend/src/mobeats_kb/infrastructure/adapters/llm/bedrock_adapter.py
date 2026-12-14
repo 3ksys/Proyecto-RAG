@@ -211,7 +211,8 @@ class BedrockAdapter(LLMPort):
         """Generate structured output via Anthropic tool use.
 
         Returns the ``input`` dict of the first ``tool_use`` block.
-        Raises ``LLMResponseError`` if the response contains no ``tool_use`` block.
+        Raises ``LLMResponseError`` if the response contains no ``tool_use`` block, or if
+        it was truncated at ``max_tokens`` (the SDK then yields an empty ``input``).
         """
         with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
             span.set_attribute("llm.model", self._model)
@@ -246,6 +247,14 @@ class BedrockAdapter(LLMPort):
                 span.record_exception(exc)
                 span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
                 raise LLMResponseError(str(exc)) from exc
+
+            if getattr(resp, "stop_reason", None) == "max_tokens":
+                # The SDK drops the partial tool JSON and hands back ``input = {}``; returning
+                # it would look like a valid empty result and hide the real cause.
+                raise LLMResponseError(
+                    "generate_tool: output truncated at max_tokens "
+                    f"({self._max_tokens}); the tool input is incomplete"
+                )
 
             for block in resp.content:
                 if block.type == "tool_use":
