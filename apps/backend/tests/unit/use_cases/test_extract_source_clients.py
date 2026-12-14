@@ -358,13 +358,35 @@ async def test_the_tool_schema_requires_a_main_subject_or_mention_role() -> None
     for fragment in (
         "`role` is `main_subject` only when the document is ABOUT that client",
         "a proposal, BRD, contract, statement of work or project document for that client",
-        "It is `mention` when the client is only named in passing",
+        "A client only named in passing (a `mention`)",
         "a status meeting, a report or a spreadsheet that lists several companies",
         "only when it is genuinely about each of them (for example a joint proposal), "
         "never because it lists them",
-        "When in doubt, use `mention`",
+        "When in doubt, it is not a main subject: omit it",
     ):
         assert fragment in system, fragment
+
+
+async def test_the_prompt_asks_for_main_subjects_only_and_omits_mentions() -> None:
+    # A document that names many clients in passing (a status meeting naming 25) exhausted
+    # max_tokens listing `mention` items the guard discards anyway: the model must not list them.
+    catalog = FakeClientCatalog(source=source_input())
+    llm = ScriptedLLM()
+
+    await _use_case(catalog, llm).execute(org_id=_ORG, source_id=_SRC)
+
+    system = " ".join(llm.calls[0]["system"].split())
+    for fragment in (
+        "Report ONLY the clients that are the main subject of the document",
+        "MUST NOT be listed: omit it",
+        "If no client is the main subject, return an empty list",
+    ):
+        assert fragment in system, fragment
+    tool = llm.calls[0]["tools"][0]
+    assert "main subject" in tool["description"]
+    assert "possibly none" in tool["description"]
+    # The role stays required: the guard is defense in depth against a stray `mention` item.
+    assert "role" in tool["input_schema"]["properties"]["clients"]["items"]["required"]
 
 
 def test_the_extractor_version_is_bumped_for_main_subject_attribution() -> None:
