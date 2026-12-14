@@ -34,6 +34,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from mobeats_kb.application.use_cases.extract_source_clients import (
+    EXTRACTOR_VERSION,
     MAX_INPUT_CHUNKS,
     ExtractSourceClientsUseCase,
 )
@@ -234,7 +235,14 @@ class Org:
                 )
         return cid
 
-    async def link(self, source_id: str, client_id: str, version: int) -> None:
+    async def link(
+        self,
+        source_id: str,
+        client_id: str,
+        version: int,
+        *,
+        extractor_version: str = EXTRACTOR_VERSION,
+    ) -> None:
         async with self.engine.begin() as conn:
             await conn.execute(
                 sa.text(
@@ -247,10 +255,10 @@ class Org:
             await conn.execute(
                 sa.text(
                     "INSERT INTO client_extractions (org_id, source_id, source_version, status, "
-                    "attempts, extractor_version) VALUES (:o, :s, :v, 'done', 1, 'v1') "
+                    "attempts, extractor_version) VALUES (:o, :s, :v, 'done', 1, :x) "
                     "ON CONFLICT (source_id) DO NOTHING"
                 ),
-                {"o": self.id, "s": source_id, "v": version},
+                {"o": self.id, "s": source_id, "v": version, "x": extractor_version},
             )
 
     async def rows(self, sql: str, **params: Any) -> list[Any]:
@@ -282,6 +290,7 @@ def _ripio_payload(catalog_client_id: str | None = None) -> dict[str, Any]:
         "mention": "Ripio",
         "evidence": "Contrato con Ripio para la conciliacion bancaria",
         "location": "content",
+        "role": "main_subject",
     }
     if catalog_client_id:
         item["catalog_client_id"] = catalog_client_id
@@ -686,17 +695,25 @@ async def test_backfill_selects_only_live_completed_sources_without_a_done_curre
         await conn.execute(
             sa.text(
                 "INSERT INTO client_extractions (org_id, source_id, source_version, status, "
-                "attempts, extractor_version) VALUES (:o, :s, 1, 'failed', 4, 'v1')"
+                "attempts, extractor_version) VALUES (:o, :s, 1, 'failed', 4, :x)"
             ),
-            {"o": org.id, "s": failed},
+            {"o": org.id, "s": failed, "x": EXTRACTOR_VERSION},
         )
     repo = PostgresClientCatalogRepository(app_engine)
 
     default = await repo.list_sources_needing_extraction(
-        org.id, collection_id=None, limit=None, include_failed=False
+        org.id,
+        collection_id=None,
+        limit=None,
+        include_failed=False,
+        extractor_version=EXTRACTOR_VERSION,
     )
     with_failed = await repo.list_sources_needing_extraction(
-        org.id, collection_id=None, limit=None, include_failed=True
+        org.id,
+        collection_id=None,
+        limit=None,
+        include_failed=True,
+        extractor_version=EXTRACTOR_VERSION,
     )
 
     assert set(default) == {pending, done_stale}, (
@@ -706,17 +723,58 @@ async def test_backfill_selects_only_live_completed_sources_without_a_done_curre
     other_collection = str(uuid.uuid4())
     assert (
         await repo.list_sources_needing_extraction(
-            org.id, collection_id=other_collection, limit=None, include_failed=True
+            org.id,
+            collection_id=other_collection,
+            limit=None,
+            include_failed=True,
+            extractor_version=EXTRACTOR_VERSION,
         )
         == ()
     )
     assert (
         len(
             await repo.list_sources_needing_extraction(
-                org.id, collection_id=None, limit=1, include_failed=True
+                org.id,
+                collection_id=None,
+                limit=1,
+                include_failed=True,
+                extractor_version=EXTRACTOR_VERSION,
             )
         )
         == 1
+    )
+
+
+async def test_backfill_reselects_sources_extracted_by_an_older_extractor_version(
+    org: Org, app_engine: AsyncEngine
+) -> None:
+    """A row from an older extractor (done OR failed) never blocks the current one."""
+    old_done = await org.source()
+    await org.link(old_done, await org.client("Ripio"), 1, extractor_version="v1")
+    current_done = await org.source()
+    await org.link(current_done, await org.client("Lopez Hermanos"), 1)
+    old_failed = await org.source()
+    async with org.engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO client_extractions (org_id, source_id, source_version, status, "
+                "attempts, extractor_version) VALUES (:o, :s, 1, 'failed', 4, 'v1')"
+            ),
+            {"o": org.id, "s": old_failed},
+        )
+    repo = PostgresClientCatalogRepository(app_engine)
+    assert EXTRACTOR_VERSION != "v1"
+
+    selected = await repo.list_sources_needing_extraction(
+        org.id,
+        collection_id=None,
+        limit=None,
+        include_failed=False,
+        extractor_version=EXTRACTOR_VERSION,
+    )
+
+    assert set(selected) == {old_done, old_failed}, (
+        "a v1 row (done or failed) must not block a v2 re-extraction; a current done must"
     )
 
 

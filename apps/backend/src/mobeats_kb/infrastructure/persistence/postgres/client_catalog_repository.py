@@ -189,8 +189,10 @@ _UPSERT_STATUS = sa.text(
     """
 )
 
-#: Live, completed sources whose CURRENT version has no terminal extraction. ``pending`` and
-#: ``retryable`` always qualify; ``failed`` only on request.
+#: Live, completed sources whose CURRENT version has no terminal extraction BY THE CURRENT
+#: EXTRACTOR. ``pending`` and ``retryable`` always qualify; ``failed`` only on request. A row
+#: from an older ``extractor_version`` (done or failed) never blocks: bumping the extractor is
+#: how the backfill re-extracts the whole corpus.
 _SELECT_PENDING_SOURCES = sa.text(
     """
     SELECT s.id::text
@@ -203,6 +205,7 @@ _SELECT_PENDING_SOURCES = sa.text(
            SELECT 1 FROM client_extractions ce
             WHERE ce.source_id = s.id AND ce.org_id = s.org_id
               AND ce.source_version = s.version
+              AND ce.extractor_version = :extractor_version
               AND (ce.status = 'done' OR (ce.status = 'failed' AND NOT :include_failed))
        )
      ORDER BY s.id
@@ -364,6 +367,7 @@ class PostgresClientCatalogRepository(ClientCatalogRepositoryPort):
         collection_id: str | None,
         limit: int | None,
         include_failed: bool,
+        extractor_version: str,
     ) -> tuple[str, ...]:
         async with self._engine.begin() as conn:
             await conn.execute(_SET_ORG, {"org": org_id})
@@ -374,6 +378,7 @@ class PostgresClientCatalogRepository(ClientCatalogRepositoryPort):
                         "org": org_id,
                         "collection": collection_id,
                         "include_failed": include_failed,
+                        "extractor_version": extractor_version,
                         "limit": limit,
                     },
                 )

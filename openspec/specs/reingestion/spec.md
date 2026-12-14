@@ -188,12 +188,21 @@ sync MUST NOT borrar físicamente ningún chunk ni purgar la copia cruda anterio
 Una reingesta exitosa MUST encolar la extracción de clientes de la fuente por el mismo camino que una
 ingesta (`ingestion-pipeline §el-exito-de-la-ingesta-encola-la-extraccion-de-clientes-best-effort`).
 Hasta que la extracción de la versión nueva escriba, los vínculos de la versión anterior MUST seguir
-vigentes para el inventario, y el turno MUST mostrar la aclaración de catálogo incompleto si esa fuente
-está en su alcance (`client-document-inventory §aclaracion-de-catalogo-incompleto-acotada-al-alcance`).
+vigentes para el inventario si los escribió una extracción `done` del `EXTRACTOR_VERSION` vigente
+(`client-document-inventory §el-inventario-solo-ve-fuentes-vivas-del-alcance-autorizado-del-turno`),
+y el turno MUST mostrar la aclaración de catálogo incompleto si esa fuente está en su alcance (`client-document-inventory §aclaracion-de-catalogo-incompleto-acotada-al-alcance`).
 Una extracción en vuelo de la versión anterior MUST NOT escribir
 (`client-catalog-extraction §la-escritura-respeta-la-valla-de-version-y-borrado`).
+Si la extracción de la versión nueva queda `retryable` o `failed`, su fila deja de respaldar esos
+vínculos y MUST NOT listarse.
 `no-delete-fisico-en-reingesta` sigue rigiendo solo sobre `chunks`: el reemplazo de vínculos
 fuente↔cliente no es un borrado de chunks.
+
+(Antes: los vínculos de la versión anterior seguían vigentes cualquiera fuera el extractor que los
+escribió y aunque la extracción de la versión nueva estuviera reintentando o hubiera fallado.)
+
+Los dos scenarios previos se conservan literales; el vínculo de la versión 1 lo escribe el extractor
+vigente.
 
 #### Scenario: tras una sobrescritura los vínculos se reemplazan con la versión nueva
 

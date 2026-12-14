@@ -2,6 +2,7 @@
 
 Spec: client-catalog-extraction
   §la-guarda-de-atribucion-solo-puede-quitar
+  §solo-el-tema-principal-atribuye-un-documento-a-un-cliente
   §consolidacion-de-alias-determinista-primero
 
 No I/O, no clock, no randomness: the same inputs give the same output, which is
@@ -13,7 +14,11 @@ THE GUARD CAN ONLY REMOVE
 also lose its ``catalog_client_id`` or have an unknown ``location`` blanked, but
 no item is ever created). An item is REJECTED when:
 
-1. its normalized ``evidence`` is not a token sequence of the normalized input;
+0. its ``role`` is not exactly ``main_subject``. A client the document only
+   mentions in passing (a status meeting, a report naming several companies) is
+   not an attribution; a missing or unknown role fails closed the same way. This
+   runs before alias resolution, so a mention can never create a catalog client;
+ its normalized ``evidence`` is not a token sequence of the normalized input;
 2. its normalized ``mention`` is not a token sequence of its normalized evidence;
 3. its normalized mention is on the denylist, or it looks like a placeholder;
 4. (extra, protects the DB CHECK, not in the spec) its evidence exceeds 300
@@ -59,6 +64,9 @@ _PLACEHOLDER_CHARS = ("[", "<", "{")
 _PLACEHOLDER_TEXT = "xxx"
 _PLACEHOLDER_NAME = "cliente"
 
+#: The only role that attributes a document to a client (check 0).
+ROLE_MAIN_SUBJECT = "main_subject"
+
 
 @dataclass(frozen=True)
 class ExtractedClientItem:
@@ -68,6 +76,8 @@ class ExtractedClientItem:
     evidence: str
     location: str | None = None
     catalog_client_id: str | None = None
+    #: ``main_subject`` or ``mention``; anything else (including ``None``) is dropped.
+    role: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,7 +127,8 @@ def guard_attributions(
         mention_normalized = normalize_client_name(item.mention)
         evidence_normalized = normalize_client_name(item.evidence)
         if (
-            len(item.evidence) > EVIDENCE_MAX_LENGTH
+            item.role != ROLE_MAIN_SUBJECT  # check 0: a passing mention is no attribution
+            or len(item.evidence) > EVIDENCE_MAX_LENGTH
             or not contains_token_sequence(normalized_input, evidence_normalized)  # check 1
             or not contains_token_sequence(evidence_normalized, mention_normalized)  # check 2
             or mention_normalized in DENYLIST  # check 3

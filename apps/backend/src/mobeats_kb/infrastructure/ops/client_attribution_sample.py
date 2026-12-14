@@ -24,6 +24,14 @@ over the same catalog gives the same sample whatever order the database returned
 in. The CSV carries evidence, mention and the folder path: it is an operator artifact and
 never an HTTP response, an SSE event or a span attribute.
 
+THE POPULATION IS WHAT THE INVENTORY LISTS
+------------------------------------------
+Only links whose source has a ``done`` extraction written by the current
+``EXTRACTOR_VERSION`` at the same ``source_version`` as the link are sampled — the same
+condition as ``PostgresClientInventoryReader``. Links left by an older extractor, or kept
+after the current extractor failed on the source, are neither shown nor measured, and the
+exported ``extractor_version`` is the one that actually wrote each sampled link.
+
 ISOLATION. Runs with the app role (``get_engine``: ``mobeats_app``, NOBYPASSRLS); the
 transaction arms ``app.current_org_id`` and every query also filters by ``org_id``
 explicitly. Only live sources are sampled (``deleted_at IS NULL``).
@@ -44,6 +52,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 import sqlalchemy as sa
+
+from mobeats_kb.application.use_cases.extract_source_clients import EXTRACTOR_VERSION
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -81,11 +91,14 @@ _FETCH_LINKS = sa.text(
                       WHERE d.source_id = s.id AND d.org_id = s.org_id
                       ORDER BY d.relative_path LIMIT 1), '') AS path,
            sc.mention, sc.evidence, c.canonical_name,
-           COALESCE(ce.extractor_version, '') AS extractor_version
+           ce.extractor_version
       FROM source_clients sc
       JOIN sources s ON s.id = sc.source_id AND s.org_id = sc.org_id
       JOIN clients c ON c.id = sc.client_id AND c.org_id = sc.org_id
-      LEFT JOIN client_extractions ce ON ce.source_id = sc.source_id AND ce.org_id = sc.org_id
+      JOIN client_extractions ce ON ce.source_id = sc.source_id AND ce.org_id = sc.org_id
+                                AND ce.source_version = sc.source_version
+                                AND ce.status = 'done'
+                                AND ce.extractor_version = :extractor_version
      WHERE sc.org_id = CAST(:org AS uuid) AND s.deleted_at IS NULL
      ORDER BY sc.source_id, sc.client_id
     """
@@ -243,7 +256,11 @@ def render_report(report: PrecisionReport) -> str:
 async def fetch_links(engine: AsyncEngine, org_id: str) -> list[LinkRow]:
     async with engine.begin() as conn:
         await conn.execute(_SET_ORG, {"org": org_id})
-        rows = (await conn.execute(_FETCH_LINKS, {"org": org_id})).fetchall()
+        rows = (
+            await conn.execute(
+                _FETCH_LINKS, {"org": org_id, "extractor_version": EXTRACTOR_VERSION}
+            )
+        ).fetchall()
     return [
         LinkRow(
             source_id=str(r.source_id),

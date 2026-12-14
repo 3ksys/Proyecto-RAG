@@ -160,10 +160,16 @@ class FakeClientCatalog(ClientCatalogRepositoryPort):
         collection_id: str | None,
         limit: int | None,
         include_failed: bool,
+        extractor_version: str,
     ) -> tuple[str, ...]:
         self.events.append("select")
         self.selection_calls.append(
-            {"collection_id": collection_id, "limit": limit, "include_failed": include_failed}
+            {
+                "collection_id": collection_id,
+                "limit": limit,
+                "include_failed": include_failed,
+                "extractor_version": extractor_version,
+            }
         )
         return self.pending if limit is None else self.pending[:limit]
 
