@@ -51,6 +51,7 @@ from mobeats_kb.api.dependencies import (
 )
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.application.use_cases.extract_source_clients import EXTRACTOR_VERSION
 from mobeats_kb.domain.value_objects.client_name import normalize_client_name
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.llm_port import LLMPort
@@ -195,11 +196,11 @@ async def _seed_inventory(owner_url: str) -> None:
             sa.text(
                 "INSERT INTO client_extractions (org_id, source_id, source_version, status, "
                 "attempts, extractor_version) "
-                "SELECT s.org_id, s.id, s.version, 'done', 1, 'v1' FROM sources s "
+                "SELECT s.org_id, s.id, s.version, 'done', 1, :x FROM sources s "
                 "WHERE s.org_id = :o AND NOT EXISTS (SELECT 1 FROM client_extractions e "
                 "WHERE e.source_id = s.id AND e.org_id = s.org_id)"
             ),
-            {"o": _ORG_ID},
+            {"o": _ORG_ID, "x": EXTRACTOR_VERSION},
         )
     await engine.dispose()
 

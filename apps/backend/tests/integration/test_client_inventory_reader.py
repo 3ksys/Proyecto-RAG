@@ -25,6 +25,8 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
+from mobeats_kb.application.use_cases.extract_source_clients import EXTRACTOR_VERSION
+from mobeats_kb.infrastructure.ops.client_attribution_sample import fetch_links
 from mobeats_kb.infrastructure.persistence.postgres.client_inventory_reader import (
     PostgresClientInventoryReader,
 )
@@ -124,6 +126,7 @@ class Org:
         mentions: dict[str, str] | None = None,
         extraction: str | None = "done",
         extraction_version: int | None = None,
+        extractor_version: str = EXTRACTOR_VERSION,
         version: int = 1,
         deleted: bool = False,
         status: str = "completed",
@@ -168,9 +171,15 @@ class Org:
                 await conn.execute(
                     sa.text(
                         "INSERT INTO client_extractions (org_id, source_id, source_version, "
-                        "status, attempts, extractor_version) VALUES (:o, :s, :v, :st, 1, 'v1')"
+                        "status, attempts, extractor_version) VALUES (:o, :s, :v, :st, 1, :x)"
                     ),
-                    {"o": self.id, "s": sid, "v": extraction_version or version, "st": extraction},
+                    {
+                        "o": self.id,
+                        "s": sid,
+                        "v": extraction_version or version,
+                        "st": extraction,
+                        "x": extractor_version,
+                    },
                 )
         return sid
 
@@ -377,3 +386,76 @@ async def test_mention_ignores_the_alias_table_of_a_soft_deleted_source(
     )
 
     assert (await _read(app_engine, org.id, [coll], "Proyecto Zorro")).clients == ()
+
+
+# ---------------------------------------------------------------------------
+# Only links written by a ``done`` extraction of the CURRENT extractor count (cliente-tema-principal).
+# ---------------------------------------------------------------------------
+
+_OLDER_EXTRACTOR = "v1"
+
+
+async def test_inventory_does_not_list_links_written_by_an_older_extractor(
+    app_engine: AsyncEngine, org: Org
+) -> None:
+    assert _OLDER_EXTRACTOR != EXTRACTOR_VERSION
+    coll = await org.collection()
+    ripio, acme = await org.client("Ripio"), await org.client("Acme Corp S.A.")
+    # v1 attributed every company a status meeting named; the backfill has not reached it yet.
+    await org.source(
+        coll, "status-meeting.pdf", clients=(ripio, acme), extractor_version=_OLDER_EXTRACTOR
+    )
+    await org.source(coll, "ripio-brd.pdf", clients=(ripio,))
+
+    result = await _read(app_engine, org.id, [coll])
+
+    assert _names(result) == {"Ripio": ["ripio-brd.pdf"]}
+    assert result.catalog_incomplete is True
+
+
+@pytest.mark.parametrize("state", ["done", "failed"])
+async def test_a_source_extracted_by_an_older_extractor_keeps_the_catalog_incomplete(
+    app_engine: AsyncEngine, org: Org, state: str
+) -> None:
+    coll = await org.collection()
+    await org.source(coll, "current.pdf", extraction="done")
+    assert (await _read(app_engine, org.id, [coll])).catalog_incomplete is False
+
+    await org.source(coll, "old.pdf", extraction=state, extractor_version=_OLDER_EXTRACTOR)
+    assert (await _read(app_engine, org.id, [coll])).catalog_incomplete is True
+
+
+async def test_a_failed_current_extraction_hides_the_links_it_could_not_replace(
+    app_engine: AsyncEngine, org: Org
+) -> None:
+    coll = await org.collection()
+    ripio = await org.client("Ripio")
+    # Links left by v1; the v2 re-extraction failed (a failure never touches the links).
+    await org.source(coll, "status-meeting.pdf", clients=(ripio,), extraction="failed")
+
+    result = await _read(app_engine, org.id, [coll])
+
+    assert result.clients == ()
+    assert result.catalog_incomplete is False, "a current-version failure is terminal"
+
+
+async def test_attribution_sample_population_is_exactly_what_the_inventory_lists(
+    app_engine: AsyncEngine, org: Org
+) -> None:
+    coll = await org.collection()
+    ripio, acme = await org.client("Ripio"), await org.client("Acme Corp S.A.")
+    await org.source(
+        coll, "status-meeting.pdf", clients=(ripio, acme), extractor_version=_OLDER_EXTRACTOR
+    )
+    await org.source(coll, "acme-report.pdf", clients=(acme,), extraction="failed")
+    current = await org.source(coll, "ripio-brd.pdf", clients=(ripio,))
+
+    links = await fetch_links(app_engine, org.id)
+    listed = await _read(app_engine, org.id, [coll])
+
+    assert [(r.source_id, r.client_id, r.extractor_version) for r in links] == [
+        (current, ripio, EXTRACTOR_VERSION)
+    ]
+    assert {(r.source_id, r.client_id) for r in links} == {
+        (d.source_id, c.client_id) for c in listed.clients for d in c.documents
+    }
