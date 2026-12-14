@@ -66,10 +66,8 @@ la extracción. Una re-extracción vigente de una fuente cuyos ítems son todos 
 `v1`— y MUST dejar el estado `done`. Esta versión no borra filas de `clients` que queden sin vínculos:
 el inventario no las muestra porque solo lista clientes a través de vínculos vivos.
 
-> **Pendiente (decisión del orquestador):** el backfill (`backfill-reanudable-sin-reembedding`)
-> selecciona fuentes sin `done` en su **versión de fuente** vigente, no en el `extractor_version`
-> vigente. Por lo tanto subir a `v2` **no** hace que el backfill reprocese por sí solo las fuentes ya
-> extraídas por `v1`; solo las reprocesan una reingesta o un job nuevo. Ver `tasks.md` §3.
+Subir la versión vuelve a seleccionar en el backfill las fuentes ya extraídas por `v1`
+(`§backfill-reanudable-sin-reembedding`).
 
 #### Scenario: una re-extracción con solo menciones borra los vínculos de v1
 
@@ -131,3 +129,49 @@ rechazarlos.
 - **WHEN** pasa la guarda y la consolidación
 - **THEN** el ítem no se asigna a ese cliente: se resuelve como si no trajera id
 - _Verificación pytest (unit):_ `test_attribution_guard_ignores_a_catalog_id_outside_the_candidates`
+
+### Requirement: backfill-reanudable-sin-reembedding
+
+MUST existir un comando de operador
+(`python -m mobeats_kb.infrastructure.ops.backfill_client_catalog --org-id <uuid> [--collection-id]
+[--limit] [--max-rpm 20] [--include-failed] [--dry-run]`) que ejecuta en su propio proceso el **mismo**
+caso de uso que el job, con el rol de app y el GUC de la org por transacción. MUST elegir solo fuentes
+vivas sin estado `done` en su versión de fuente vigente **escrito por el `EXTRACTOR_VERSION` vigente**
+(y las `failed` del extractor vigente solo con `--include-failed`), de modo que re-ejecutarlo sea
+idempotente y reanudable. Una fila de `client_extractions` escrita por un extractor anterior (`done` o
+`failed`) MUST NOT bloquear la selección: subir `EXTRACTOR_VERSION` vuelve a seleccionar todo el corpus.
+La versión del extractor MUST pasarse explícitamente a la selección (parámetro requerido del puerto, sin
+valor por defecto en el adaptador). MUST NOT re-embeber ni re-indexar nada. MUST respetar
+`--max-rpm` y retroceder ante indisponibilidad del LLM. `--dry-run` MUST NOT escribir nada. MUST
+registrar el costo estimado de las llamadas.
+
+(Antes: "sin estado `done` en su versión vigente", que solo miraba la versión de la fuente; subir
+`EXTRACTOR_VERSION` no reprocesaba nada de lo ya extraído.)
+
+#### Scenario: una segunda corrida no reprocesa lo hecho
+
+- **GIVEN** un backfill completo sobre 5 fuentes
+- **WHEN** se corre otra vez con los mismos argumentos
+- **THEN** el LLM no se llama y no hay escrituras
+- _Verificación pytest (integración):_ `test_backfill_is_idempotent_and_resumable`
+
+#### Scenario: el backfill no toca chunks, embeddings ni el índice
+
+- **GIVEN** un backfill sobre fuentes ya ingeridas
+- **WHEN** termina
+- **THEN** no se llamó al `EmbeddingPort` ni al `SearchPort`, y ninguna fila de `chunks` cambió
+- _Verificación pytest (integración):_ `test_backfill_never_reembeds_or_reindexes`
+
+#### Scenario: dry-run no escribe
+
+- **GIVEN** fuentes pendientes
+- **WHEN** se corre con `--dry-run`
+- **THEN** ninguna de las cuatro tablas cambia
+- _Verificación pytest (unit):_ `test_backfill_dry_run_writes_nothing`
+
+#### Scenario: una fila de un extractor anterior no bloquea la re-extracción
+
+- **GIVEN** una fuente con `done` de `v1`, otra con `failed` de `v1` y otra con `done` del extractor vigente, todas en su versión de fuente vigente
+- **WHEN** se seleccionan fuentes con el extractor vigente y sin `--include-failed`
+- **THEN** se seleccionan las dos de `v1` y no la del extractor vigente
+- _Verificación pytest (integración, mutación: quitar la condición de `extractor_version`):_ `test_backfill_reselects_sources_extracted_by_an_older_extractor_version`

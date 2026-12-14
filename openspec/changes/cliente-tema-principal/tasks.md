@@ -25,18 +25,23 @@ chart. Strict TDD. Rutas relativas a `apps/backend/`. Delta: `specs/client-catal
 - [x] 2.2 Una re-extracción con solo menciones llama a `replace_links([])` y registra `done`
   (`test_an_extraction_of_only_mentions_replaces_previous_links_with_nothing`).
 
-## 3. Reproceso del corpus — PENDIENTE de decisión
+## 3. Reproceso del corpus (opción (a), decidida por el orquestador)
 
-- [ ] 3.1 El backfill **no** reprocesa por `extractor_version`: `_SELECT_PENDING_SOURCES`
-  (`infrastructure/persistence/postgres/client_catalog_repository.py`) excluye toda fuente con
-  `status = 'done'` en `ce.source_version = s.version`, sin mirar `ce.extractor_version`. Opciones:
-  (a) agregar `AND ce.extractor_version = :extractor_version` a esa subconsulta, pasando la versión
-  vigente por el puerto, con test de integración (requiere Docker); (b) reprocesar en dev por otro
-  camino (reingesta). Decide el orquestador.
+- [x] 3.1 `_SELECT_PENDING_SOURCES` exige `ce.extractor_version = :extractor_version` dentro del
+  `NOT EXISTS`: una fila de un extractor anterior (`done` o `failed`) no bloquea. Parámetro
+  `extractor_version` requerido en `ClientCatalogRepositoryPort.list_sources_needing_extraction`
+  y en el adaptador; `backfill_client_catalog.py` pasa `EXTRACTOR_VERSION` del módulo del caso de uso.
+  `client_extractions` tiene PK `source_id` y `record_status` hace `ON CONFLICT (source_id) DO
+  UPDATE`, así que la escritura en `v2` sobrescribe la fila `v1` (no conflicto, no dos filas).
+- [x] 3.2 Integración: `test_backfill_reselects_sources_extracted_by_an_older_extractor_version`;
+  el helper `Org.link` y la fila `failed` de la prueba de selección siembran el extractor vigente.
+- [x] 3.3 Mutación: quitar la condición de `extractor_version` pone rojo el test de 3.2 por aserción.
 
 ## 4. Verificación
 
 - [x] 4.1 Tests dirigidos, `ruff check`, `ruff format --check`, `mypy src`, `lint-imports`.
 - [x] 4.2 Mutación del chequeo 0: conservar `mention` (4 rojos) y descartar solo `mention` (6 rojos);
   restaurado desde backup y verificado por hash.
-- [ ] 4.3 Suite completa (fase de gates, con Docker).
+- [x] 4.3 Integración dirigida con `KB_REQUIRE_INTEGRATION=1` (catálogo, extracción, inventario,
+  migración): 44 passed, 0 skipped.
+- [ ] 4.4 Suite completa (fase de gates).
