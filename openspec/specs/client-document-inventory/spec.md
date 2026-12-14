@@ -23,6 +23,23 @@ persistido). Todo nombre de cliente que la respuesta muestre MUST provenir de un
 un vínculo a una fuente que cumpla esa condición. Ninguna otra consulta del nodo MUST ampliar ese
 conjunto.
 
+Un vínculo de `source_clients` MUST contar solo si la fila de `client_extractions` de su fuente está
+en `done`, fue escrita por el `EXTRACTOR_VERSION` vigente y tiene la misma `source_version` que el
+vínculo. Una extracción exitosa reemplaza los vínculos y escribe esa fila de forma atómica, así que la
+fila respalda exactamente los vínculos que escribió. Los vínculos que dejó un extractor anterior (fuente
+que el backfill todavía no re-extrajo) o que quedaron porque la extracción del extractor vigente falló o
+se está reintentando (una falla nunca toca los vínculos) MUST NOT listarse. La versión vigente MUST
+tomarse de `EXTRACTOR_VERSION` del módulo del caso de uso, su única fuente de verdad; el literal no se
+duplica.
+
+(Antes: se listaba todo vínculo de una fuente viva del alcance sin mirar qué extractor lo escribió. Tras
+el paso a `v2`, las sobreatribuciones de `v1` —una reunión de estado vinculada a 25 clientes— seguían
+listadas hasta que el backfill llegara a la fuente, y una re-extracción `v2` fallida las dejaba
+visibles.)
+
+Los seis scenarios previos se conservan literales; sus fuentes se siembran con una extracción `done` del
+extractor vigente.
+
 #### Scenario: un cliente que solo existe en una colección no autorizada no se nombra
 
 - **GIVEN** una org con la colección A (documentos de "Ripio") y B (solo "Acme Corp S.A."), y un usuario con acceso solo a A
@@ -64,6 +81,27 @@ conjunto.
 - **WHEN** corre el nodo
 - **THEN** el reader recibió exactamente `("c1","c2")`
 - _Verificación pytest (unit):_ `test_client_inventory_node_reads_exactly_the_turn_collections`
+
+#### Scenario: un vínculo escrito por un extractor anterior no se lista
+
+- **GIVEN** una reunión de estado vinculada por `v1` a Ripio y a Acme, y un BRD de Ripio con extracción `done` del extractor vigente, en el mismo alcance
+- **WHEN** se pide el inventario
+- **THEN** solo se lista el BRD bajo Ripio, Acme no aparece, y el catálogo es incompleto
+- _Verificación pytest (integración, mutación: quitar la condición de `extractor_version` del listado):_ `test_inventory_does_not_list_links_written_by_an_older_extractor`
+
+#### Scenario: una re-extracción vigente fallida oculta los vínculos que no pudo reemplazar
+
+- **GIVEN** una fuente con vínculos de `v1` cuya re-extracción con el extractor vigente terminó `failed`
+- **WHEN** se pide el inventario
+- **THEN** la fuente no se lista, y no hay aclaración porque la falla es terminal
+- _Verificación pytest (integración):_ `test_a_failed_current_extraction_hides_the_links_it_could_not_replace`
+
+#### Scenario: tras una reingesta siguen listados los vínculos del extractor vigente de la versión anterior
+
+- **GIVEN** una fuente vinculada en su versión 1 por una extracción `done` del extractor vigente, reingerida a la versión 2 cuya extracción todavía no corrió
+- **WHEN** se pide el inventario
+- **THEN** la fuente sigue listada con sus vínculos de la versión 1 y el catálogo es incompleto (`reingestion §la-reingesta-recalcula-la-atribucion-de-clientes`)
+- _Verificación pytest (integración):_ `test_inventory_keeps_previous_links_and_notes_during_reextraction`
 
 ### Requirement: formato-deterministico-del-inventario
 
@@ -201,10 +239,15 @@ un cliente inexistente (incluida la aclaración de catálogo incompleto, si corr
 
 El catálogo es **incompleto** para el turno si existe al menos una fuente viva con `status =
 'completed'` **dentro de `state["collection_ids"]`** sin estado de extracción `done` o `failed` para su
-versión vigente. En ese caso la respuesta —incluidas las vacías— MUST terminar con la línea
+versión vigente **escrito por el `EXTRACTOR_VERSION` vigente**. En ese caso la respuesta —incluidas las vacías— MUST terminar con la línea
 "_El catálogo de clientes todavía se está completando: puede haber documentos que aún no aparezcan._".
 El cálculo MUST NOT considerar fuentes fuera del alcance. Tras una reingesta la aclaración vuelve a
 aparecer hasta que la extracción de la versión nueva termina.
+
+(Antes: una fila `done` o `failed` de cualquier extractor era terminal, así que tras el paso a `v2` una
+fuente todavía en `v1` contaba como completa y la aclaración no aparecía.)
+
+Los tres scenarios previos se conservan literales; sus extracciones son del extractor vigente.
 
 > Supuesto de spec: la aclaración acompaña también a las respuestas vacías. Deriva de la decisión 4
 > ("responder con lo disponible y una aclaración"); `design.md` no lo dice explícitamente.
@@ -229,6 +272,13 @@ aparecer hasta que la extracción de la versión nueva termina.
 - **WHEN** se pide el inventario
 - **THEN** no hay aclaración
 - _Verificación pytest (unit):_ `test_failed_extraction_does_not_mark_the_catalog_incomplete`
+
+#### Scenario: una fuente extraída por un extractor anterior mantiene el catálogo incompleto
+
+- **GIVEN** las fuentes del alcance con extracción `done` del extractor vigente salvo una con `done` o `failed` de `v1`
+- **WHEN** se pide el inventario
+- **THEN** la respuesta termina con la aclaración, hasta que el backfill re-extraiga esa fuente
+- _Verificación pytest (integración, `parametrize`, mutación: quitar la condición de `extractor_version` del chequeo):_ `test_a_source_extracted_by_an_older_extractor_keeps_the_catalog_incomplete`
 
 ### Requirement: forma-de-la-respuesta-del-inventario
 

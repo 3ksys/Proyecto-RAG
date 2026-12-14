@@ -45,7 +45,10 @@ chart. Strict TDD. Rutas relativas a `apps/backend/`. Deltas: `specs/client-cata
   restaurado desde backup y verificado por hash.
 - [x] 4.3 Integración dirigida con `KB_REQUIRE_INTEGRATION=1` (catálogo, extracción, inventario,
   migración): 44 passed, 0 skipped.
-- [ ] 4.4 Suite completa (fase de gates).
+- [x] 4.4 Suite completa (fase de gates): backend completo sobre `4336efc3`, 4721 passed y 1 skip
+  exento declarado; tras la corrección (`7a8320b7`, `af382601`, `ccbdf89d`), integración de todo archivo
+  que toca las tablas cambiadas con `KB_REQUIRE_INTEGRATION=1`: 50 passed, 0 skipped. No se re-corrió la
+  suite completa tras la corrección (reconciliado en el archivado por indicación del orquestador).
 
 ## 5. Corrección del review (RELI-001, RELI-002, RELI-003)
 
