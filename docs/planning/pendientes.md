@@ -25,7 +25,7 @@ verificó que siguiera abierto.
   la RLS por dueño de `conversation_messages`. **Grande**, agrupar con P-01. Engram #3260, 2026-10-21.
 - [ ] **P-03** Largo de las respuestas. **Decisión de producto**: el generador es ~73% del tiempo
   total (P50 3,55 s). Engram #3292, 2026-10-22.
-- [ ] **P-04** Generación de documentos: `POST /generate` encola `generate_document_stub`, sin worker
+- [ ] **P-04** Generación de documentos: `POST /documents/generate` encola `generate_document_stub`, sin worker
   ni UI (`api/routers/generate.py:65`). **Grande**. Engram #1728, 2026-07-29.
 - [ ] **P-05** No se puede borrar un Área con carpeta de Drive vinculada o con documentos: no existe
   la acción de desvincular ni de purgar. **Medio**. VERIFY-W3 de `areas-eliminar-y-ordenar`, 2026-09-26.
@@ -321,6 +321,17 @@ verificó que siguiera abierto.
   para su dueño por RLS. No hay un registro inmutable de quién preguntó qué ni qué fuentes recibió.
   Hay que decidir retención y tratamiento de PII. **Grande** (migración). Relevamiento contra
   lineamientos de RAG corporativo, 2026-11-26.
+- [ ] **S-14** La password del rol `mobeats_app` está commiteada y es la vigente en el RDS de dev en
+  AWS. Aparece en: `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/versions/20260603_0001_a1b2c3d4e5f6_rls_multitenant.py`
+  (`_APP_PASSWORD`), `infra/secrets/40-external-secret-app.yaml`, `apps/backend/src/mobeats_kb/api/settings.py`
+  (DSN por defecto de `APP_DATABASE_URL`), `charts/mobeats-kb/templates/secrets.yaml` e `infra/secrets/README.md`;
+  además la citan los runbooks de `docs/setup/` y `scripts/demo-*.ps1` para el cluster local. Hay que
+  rotarla en RDS **antes de dar acceso al repo** a terceros. El historial de git la conserva, así que el
+  arreglo es la rotación, no reescribir el historial. Después, sacar el valor por defecto del código
+  (que llegue solo por Secret). La migración necesita cuidado: las migraciones son inmutables, así que
+  el literal no se edita en la que ya corrió; la rotación se hace con `ALTER ROLE` fuera de Alembic o en
+  una migración nueva que no lleve el valor. **Chico** (operativo). Preparación del traspaso a Tekiio,
+  2026-12-15.
 
 ## Deuda técnica y tooling
 
