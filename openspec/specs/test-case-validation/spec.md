@@ -104,7 +104,9 @@ compilado via `graph.ainvoke`. MUST retornar un `dict` con al menos las claves
 - **GIVEN** el modulo `mobeats_kb.application.use_cases.validate_test_case`
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0; el modulo NO importa ningun simbolo de `mobeats_kb.infrastructure` ni del paquete `anthropic`
-- _Verificacion pytest:_ `test_lint_imports_validate_use_case_no_infrastructure` (o como parte del gate CI)
+- _Verificacion:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` (job de `.gitlab/ci/lint.yml` y `task backend:lint`), contratos
+  *Only adapters touch infrastructure SDKs* (prohíbe `mobeats_kb.infrastructure`) y *Domain/application/ports/rag are pure (no external SDKs)*
+  (prohíbe `anthropic`) (`apps/backend/pyproject.toml`, `[tool.importlinter]`); los dos incluyen `mobeats_kb.application` en `source_modules`. Antes citaba `test_lint_imports_validate_use_case_no_infrastructure`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 
@@ -167,7 +169,8 @@ como contexto de specs de referencia. El test_case a validar MUST tomarse de
 - **GIVEN** el modulo `mobeats_kb.rag.nodes.validator`
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0; el modulo NO importa ningun simbolo de `mobeats_kb.infrastructure`
-- _Verificacion pytest:_ `test_lint_imports_validator_node_no_infrastructure` (gate CI)
+- _Verificacion:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` (job de `.gitlab/ci/lint.yml` y `task backend:lint`), contrato
+  *Only adapters touch infrastructure SDKs* (`apps/backend/pyproject.toml`, `[tool.importlinter]`): `mobeats_kb.rag` está en `source_modules`. Antes citaba `test_lint_imports_validator_node_no_infrastructure`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 
@@ -181,10 +184,14 @@ del design). El nodo `validator` MUST leer `state["test_case"]` para construir e
 #### Scenario: RAGState acepta el campo test_case
 
 - **GIVEN** la clase `RAGState` de `rag/state.py`
-- **WHEN** se construye `state: RAGState = {"question": "validate", "test_case": {"title": "test"}, "project_id": "p", "org_id": "o", "top_k": 5}`
+- **WHEN** se construye `state: RAGState = {"question": "validate", "test_case": {"title": "test"}, "collection_ids": ("p",), "org_id": "o", "top_k": 5}`
 - **THEN** mypy/pyright no reporta error de tipo en ese dict
 - **AND** `state["test_case"]["title"] == "test"`
-- _Verificacion pytest:_ `test_rag_state_accepts_test_case_field`
+- _Verificacion (typecheck, NO pytest):_ **el verificador es `uv run mypy src`** (job de
+  `.gitlab/ci/lint.yml`). `RAGState` declara `test_case: dict[str, Any]` (`rag/state.py`, `total=False`)
+  y `rag/nodes/validator.py` lo lee como `state["test_case"]` sobre un `RAGState`: si el campo
+  faltara, mypy fallaría con un error de clave de TypedDict. Un test de runtime no puede verificar
+  la forma de un TypedDict. El WHEN usaba `project_id`, campo que ya no existe (hoy `collection_ids`). Antes citaba `test_rag_state_accepts_test_case_field`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 

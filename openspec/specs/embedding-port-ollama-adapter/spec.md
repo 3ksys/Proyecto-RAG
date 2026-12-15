@@ -67,10 +67,12 @@ worker). El adaptador SHOULD aceptar un `timeout: float` con valor por defecto a
 
 #### Scenario: el cliente HTTP no se importa fuera del package de infra
 
-- **GIVEN** el codebase con `import-linter` configurado y `forbidden_modules` listando `aiohttp`/`httpx`
+- **GIVEN** el codebase con `import-linter` configurado y `forbidden_modules` listando `httpx`
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0 (ningun modulo de dominio/aplicacion/puertos importa el cliente HTTP)
-- _Verificacion pytest:_ `test_lint_imports_forbids_http_client_outside_adapter` (o como parte del gate CI — no requiere un test pytest separado si lint-imports corre en el mismo suite)
+- _Verificacion:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` (job de `.gitlab/ci/lint.yml` y `task backend:lint`), contrato
+  *Domain/application/ports/rag are pure (no external SDKs)* (`apps/backend/pyproject.toml`, `[tool.importlinter]`), que lista `httpx` en `forbidden_modules`. `aiohttp`
+  no figura: ningún módulo del backend lo importa (solo lo usa `opensearch-py` por dentro). Antes citaba `test_lint_imports_forbids_http_client_outside_adapter`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 
