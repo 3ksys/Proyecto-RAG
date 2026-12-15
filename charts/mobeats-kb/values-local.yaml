@@ -242,7 +242,7 @@ valkey:
         permissions: "~* &* +@all"
         passwordKey: "redis-password"   # key name inside mobeats-kb-valkey-secret
 
-  # Persistence — data must survive pod restarts (JWT blacklist + Arq queue — B2/B3)
+  # Persistence — data must survive pod restarts (Arq queue — B2/B3)
   dataStorage:
     enabled: true
     className: "hostpath"   # Docker Desktop hostpath — data in Docker VM

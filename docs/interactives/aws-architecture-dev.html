@@ -396,7 +396,7 @@
       fn:"Índice léxico BM25 (mobeats-kb-chunks) para el retrieval híbrido. Hoy best-effort: si SigV4 falla, degrada a semantic-only (pgvector) sin romper la query.",
       sec:"1 instancia en dev. Auth por SigV4/IRSA. Re-habilitar BM25 en AWS es deuda post-B8." },
     { id:"valkey", layer:"data", name:"ElastiCache (Valkey)", kind:"cache.t4g.micro ×1", cost:12, type:"fixed",
-      fn:"Store de protocolo Redis: cola Arq de la ingesta + cache + blacklist de JWT revocados (fail-closed).",
+      fn:"Store de protocolo Redis: cola Arq de la ingesta + rate limiting de la API.",
       sec:"single node en dev. Auth token URL-safe. Secreto en Secrets Manager." },
     { id:"s3", layer:"data", name:"Amazon S3", kind:"mobeats-kb-dev-raw", cost:2, type:"fixed",
       fn:"Almacén de documentos raw. El alta escribe la key {org_id}/{source_id}/{filename}; el worker la baja para parsear.",

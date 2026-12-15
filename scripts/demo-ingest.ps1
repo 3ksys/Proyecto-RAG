@@ -1,36 +1,35 @@
-# demo-ingest.ps1 — Ingesta de documentos al RAG de la demo local (Path B: worker en cluster).
+# demo-ingest.ps1 - Ingesta de documentos al RAG de la demo local (Path B: api y worker en el cluster).
 #
-# El RAG necesita un flujo de 2 fases. En Path B el worker es un POD siempre corriendo,
-# asi que el "worker OFF" se traduce a escalar el deployment a 0 y luego a 1.
+# Usa la API publica de upload (POST /collections/{id}/sources/upload) via scripts/seed_source.py:
+# la API guarda el archivo en MinIO, crea la fuente y encola el job, en ese orden. Por eso el
+# worker puede quedar PRENDIDO y no hace falta port-forward a MinIO.
 #
-#   1. worker OFF  -> chicken-and-egg: el source_id se conoce DESPUES del POST pero el job se
-#                     encola al instante; si el worker corre, agarra el job antes de que el
-#                     archivo este en MinIO -> StorageError -> Source 'failed'.
-#   2. seed_source -> alta (POST /sources, encola en Valkey) + upload del raw a MinIO.
-#   3. worker ON   -> procesa la cola: parse -> chunk -> embed (bge-m3) -> index (OpenSearch+pgvector).
-#                     Crea el indice 'mobeats-kb-chunks' si no existe.
-#   4. sync pass   -> la migracion crea mobeats_app con la password del .env del host, que puede
-#                     diferir de n_dev (app-secret). Idempotente; evita el 500 del query path.
+#   1. port-forwards keycloak:8080 (token) + api:8000 (upload)
+#   2. seed_source -> elige la coleccion destino, valida extensiones contra /sources/formats y sube
+#   3. el worker procesa la cola: parse -> chunk -> embed (bge-m3) -> index (OpenSearch + pgvector)
 #
-# Requisitos: la demo ya levantada (task demo:up | demo:bootstrap | demo:resume) + apps/backend con uv.
-# Las credenciales de MinIO se leen del secret del cluster (NO del .env, no se imprimen).
+# Requisitos: la demo ya levantada (task demo:bootstrap | demo:up | demo:resume) + uv.
+# El usuario analyst-local debe ser Admin (demo:bootstrap lo deja asi).
 #
 # Uso:
-#   task demo:ingest -- ./apps/backend/sample-docs/*.docx ./otro.pdf
-#   powershell -ExecutionPolicy Bypass -File scripts/demo-ingest.ps1 ./doc1.txt ./doc2.pdf
-# Tipos soportados: .txt .md .pdf .docx
+#   task demo:ingest                                        # ingesta apps/backend/demo-docs/*
+#   task demo:ingest -- ./ruta/doc1.pdf ./ruta/*.docx
+#   task demo:ingest -- -CollectionId <uuid> ./doc.md       # coleccion explicita
+# Sin -CollectionId se usa la primera coleccion visible por nombre (seed_source la imprime).
+# Formatos: los que lista GET /collections/{id}/sources/formats (pdf, docx, txt, md, json, xlsx, ...).
 
 param(
+  [string]$CollectionId = '',
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Files
 )
 $ErrorActionPreference = 'Stop'
 $ns = 'mobeats-kb-local'
+$repo = Split-Path -Parent $PSScriptRoot
 
 if (-not $Files -or $Files.Count -eq 0) {
-  Write-Host "Uso: task demo:ingest -- <archivos/globs>  (.txt .md .pdf .docx)" -ForegroundColor Yellow
-  Write-Host "Ej:  task demo:ingest -- ./apps/backend/sample-docs/*.docx ./apps/backend/sample-docs/*.pdf" -ForegroundColor Yellow
-  exit 1
+  $Files = @(Join-Path $repo 'apps/backend/demo-docs/*')
+  Write-Host "Sin archivos: se ingesta el set de demo (apps/backend/demo-docs)." -ForegroundColor Yellow
 }
 
 # Expandir globs -> rutas reales de archivos
@@ -43,59 +42,27 @@ if ($paths.Count -eq 0) { Write-Host "ERROR: no se encontraron archivos para: $F
 Write-Host "Documentos a ingestar ($($paths.Count)):" -ForegroundColor Cyan
 $paths | ForEach-Object { Write-Host "  $_" }
 
-function Stop-MinioForward {
-  Get-CimInstance Win32_Process |
-    Where-Object { $_.CommandLine -match 'port-forward.*mobeats-kb-minio' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-}
-
-# Credenciales MinIO del cluster (del secret; nunca se imprimen)
-$U = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((kubectl get secret mobeats-kb-minio-secret -n $ns -o jsonpath='{.data.rootUser}')))
-$P = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((kubectl get secret mobeats-kb-minio-secret -n $ns -o jsonpath='{.data.rootPassword}')))
-
-# Asegura los port-forwards que necesita el seed: keycloak:8080 (token) + api:8000 (POST /sources)
-Write-Host "[0/4] Asegurando port-forwards del browser (keycloak:8080, api:8000)..." -ForegroundColor Cyan
+Write-Host "[1/2] Asegurando port-forwards (keycloak:8080, api:8000)..." -ForegroundColor Cyan
 & "$PSScriptRoot/pathb.ps1" pf | Out-Null
 Start-Sleep -Seconds 4
 
-Write-Host "[1/4] worker OFF (chicken-and-egg)..." -ForegroundColor Cyan
-kubectl scale deployment mobeats-kb-worker -n $ns --replicas=0 | Out-Null
-for ($i = 0; $i -lt 60; $i++) {
-  $w = kubectl get pods -n $ns -o name 2>$null | Select-String 'worker'
-  if (-not $w) { break }
-  Start-Sleep -Seconds 2
-}
-
-Write-Host "[2/4] port-forward MinIO (9000) + alta/upload..." -ForegroundColor Cyan
-Stop-MinioForward
-Start-Process kubectl -ArgumentList 'port-forward', 'svc/mobeats-kb-minio', '9000:9000', '-n', $ns -WindowStyle Hidden
-Start-Sleep -Seconds 6
-
-Push-Location apps/backend
+Write-Host "[2/2] Upload via la API (seed_source.py)..." -ForegroundColor Cyan
+$seedArgs = @()
+if ($CollectionId) { $seedArgs += @('--collection-id', $CollectionId) }
+$seedArgs += $paths
+Push-Location (Join-Path $repo 'apps/backend')
 try {
-  $env:STORAGE_ENDPOINT_URL = 'http://localhost:9000'
-  $env:STORAGE_ACCESS_KEY = $U
-  $env:STORAGE_SECRET_KEY = $P
-  # seed_source NO usa --env-file: pasamos las env vars explicitas (no tocamos apps/backend/.env)
-  uv run python scripts/seed_source.py $paths
+  uv run python scripts/seed_source.py @seedArgs
+  if ($LASTEXITCODE -ne 0) { throw "seed_source.py fallo (exit $LASTEXITCODE)" }
 }
 finally {
   Pop-Location
-  Stop-MinioForward
-  Remove-Item Env:\STORAGE_ACCESS_KEY, Env:\STORAGE_SECRET_KEY -ErrorAction SilentlyContinue
 }
-
-Write-Host "[3/4] worker ON (procesa la cola)..." -ForegroundColor Cyan
-kubectl scale deployment mobeats-kb-worker -n $ns --replicas=1 | Out-Null
-
-Write-Host "[4/4] sync password mobeats_app (idempotente)..." -ForegroundColor Cyan
-kubectl exec -n $ns mobeats-kb-postgres-1 -c postgres -- psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'n_dev';"
 
 Write-Host ""
 Write-Host "==================================================================" -ForegroundColor Green
-Write-Host " Ingesta encolada. El worker procesa de a uno (max_jobs=1)." -ForegroundColor Green
-Write-Host " Embedding en CPU: ~5-9 min por .docx/.pdf grande; <15s los .txt/.md." -ForegroundColor Green
-Write-Host " Segui el progreso:" -ForegroundColor Green
+Write-Host " Ingesta encolada. El worker procesa de a un documento." -ForegroundColor Green
+Write-Host " Embedding en CPU: segundos para .txt/.md; varios minutos para .pdf/.docx grandes." -ForegroundColor Green
+Write-Host " Progreso:" -ForegroundColor Green
 Write-Host "   kubectl logs deployment/mobeats-kb-worker -n $ns -f" -ForegroundColor Green
-Write-Host "   (un '<- ... ingest_source' por cada doc completado)" -ForegroundColor Green
 Write-Host "==================================================================" -ForegroundColor Green

@@ -169,7 +169,7 @@ de resolver le daría 8 h de sesión a alguien que la base rechaza.
 
 ### 3.4 Capa de API
 
-Punto de entrada unificado para todas las operaciones de la plataforma. Implementa los 4 endpoints del PRD v1.0.0 (`/query`, `/documents/generate`, `/projects/{id}/sources`, `/validate/test-case`). Tecnología: **FastAPI** (Python 3.12, arquitectura hexagonal — ADR-001).
+Punto de entrada unificado para todas las operaciones de la plataforma. Implementa los 4 endpoints del PRD v1.0.0 (`/query`, `/documents/generate`, `/collections/{collection_id}/sources`, `/validate/test-case`). Tecnología: **FastAPI** (Python 3.12, arquitectura hexagonal — ADR-001).
 
 - Errores en formato RFC 7807 (Problem Details)
 - Todas las operaciones costosas son asincrónicas (**Arq** — ADR-008, reemplaza BullMQ)
@@ -218,7 +218,7 @@ sequenceDiagram
     participant OS as OpenSearch
     participant MM as Mattermost
 
-    Connector->>API: POST /api/v1/projects/{id}/sources
+    Connector->>API: POST /collections/{collection_id}/sources
     API->>Queue: Encola job {source_id, type, config}
     API-->>Connector: 202 Accepted {source_id, status: "queued"}
 

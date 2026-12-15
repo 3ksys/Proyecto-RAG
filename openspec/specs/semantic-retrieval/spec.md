@@ -162,6 +162,15 @@ lograrlo: `= ANY` sobre un array vacío ya es falso para toda fila. Una rama `if
 que saltee la cláusula es exactamente cómo un filtro fail-closed se convierte en fail-open, y la
 forma de no equivocarse es que no exista la rama.
 
+Lo que esta regla prohíbe es una rama que **omita o reemplace la cláusula de scope**. Toda consulta
+que el adaptador ejecute MUST llevar la cláusula `= ANY` completa. La condición sobre el scope
+vacío que decide si corre la consulta exacta de
+`semantic-search-retorna-el-top-k-real-dentro-del-scope` está permitida: no altera ninguna
+cláusula, solo evita una segunda consulta que tampoco podría devolver filas.
+(Previously: la regla decía solo "MUST NOT ramificar sobre el conjunto vacío", sin distinguir una
+rama que saltea la cláusula de una que decide si se ejecuta una consulta adicional con la misma
+cláusula.)
+
 El scope MUST viajar como **un solo parámetro ligado** (un array), no como una lista interpolada en
 el texto del SQL: interpolar abre una superficie de inyección y produce un plan de consulta
 distinto por cada tamaño de scope.
@@ -238,6 +247,76 @@ con la pertenencia a la colección, no adicional a ella.)
 - **WHEN** se invoca `semantic_search` con `top_k=10`
 - **THEN** retorna exactamente 3 `RetrievedChunk` (todos los disponibles, no mas)
 - _Verificacion pytest:_ `test_semantic_search_returns_all_when_top_k_exceeds_count` — test EXISTENTE, **a modificar**
+
+### Requirement: semantic-search-retorna-el-top-k-real-dentro-del-scope
+
+`semantic_search` MUST retornar los `top_k` chunks más cercanos **dentro del scope resuelto**, aun
+cuando el índice vectorial, al aplicar el filtro de colección después de recorrer sus candidatos,
+descarte todos o parte de ellos.
+
+Para lograrlo, el adaptador MUST ejecutar primero la consulta con índice (el SQL de
+`pgvector-retrieval-adapter-implementa-retrieval-port`, sin cambios). Si esa consulta devuelve
+**menos de `top_k` filas** Y el scope **no está vacío**, el adaptador MUST re-ejecutar una consulta
+**exacta**: mismo `SELECT`, mismo `WHERE` y mismo `LIMIT`, con un `ORDER BY` que el índice HNSW no
+puede servir, de modo que el planner recorra las filas del scope y ordene. El resultado exacto
+reemplaza al parcial; el orden sigue siendo similitud descendente y `score` sigue siendo
+`1 - cosine_distance`.
+
+El adaptador MUST NOT modificar parámetros de sesión ni de transacción (`SET LOCAL enable_indexscan`,
+`hnsw.*`) para forzar el plan: no es dueño de la conexión ni de la transacción, y un `SET LOCAL`
+sobreviviría en el resto de la transacción del caller.
+
+Un scope vacío MUST seguir devolviendo `[]` y MUST NOT disparar la consulta exacta. Esa condición
+está permitida explícitamente por la versión modificada de
+`pgvector-retrieval-adapter-implementa-retrieval-port` (arriba).
+
+Límite conocido: el índice entrega a lo sumo ~`ef_search` (40) candidatos, así que con `top_k`
+mayor a 40 la consulta exacta corre siempre. El valor por defecto de `top_k` en todos los caminos
+es 10.
+
+Un resultado de HNSW con `top_k` filas MUST devolverse tal cual, sin consulta adicional.
+
+#### Scenario: un scope angosto lejos del cúmulo del query devuelve su top-k real
+
+- **GIVEN** una colección A con miles de chunks agrupados alrededor de un mismo vector y una colección B con 5 chunks lejanos
+- **AND** `ANALYZE` ejecutado y el plan de la primera consulta usa `ix_chunks_embedding_hnsw`
+- **WHEN** se invoca `semantic_search` con un query vector cercano a A, scope `[B]` y `top_k=5`
+- **THEN** retorna los 5 chunks de B, ordenados por similitud descendente
+- **AND** la consulta con índice sola devolvería 0 filas en esa escena
+- _Verificacion pytest:_ `test_narrow_scope_far_from_query_still_returns_its_top_k` (`tests/integration/test_pgvector_semantic_exact_fallback.py`)
+
+#### Scenario: la consulta exacta no puede ser servida por el índice HNSW
+
+- **GIVEN** la misma escena
+- **WHEN** se ejecuta `EXPLAIN` de la primera consulta y de la consulta exacta con el mismo scope
+- **THEN** el plan de la primera referencia `ix_chunks_embedding_hnsw`
+- **AND** el plan de la exacta NO lo referencia
+- _Verificacion pytest:_ `test_hnsw_query_uses_the_index_and_exact_query_does_not` (misma ruta).
+  La primera aserción es normativa: sin ella, una tabla donde el planner elige seq scan haría pasar
+  el código viejo y el test no probaría nada.
+
+#### Scenario: un resultado completo de HNSW no dispara consulta adicional
+
+- **GIVEN** una consulta con índice que devuelve `top_k` filas
+- **WHEN** se invoca `semantic_search`
+- **THEN** se ejecuta una sola consulta y el resultado se devuelve tal cual
+- _Verificacion pytest:_ `test_full_hnsw_result_does_not_rerun` (`tests/unit/adapters/test_pgvector_exact_fallback.py`) y, contra una base real, `test_full_hnsw_result_is_returned_as_is`
+
+#### Scenario: un resultado parcial dispara exactamente una consulta exacta
+
+- **GIVEN** una consulta con índice que devuelve menos de `top_k` filas y un scope no vacío
+- **WHEN** se invoca `semantic_search`
+- **THEN** se ejecuta exactamente una segunda consulta, distinta de la primera
+- **AND** el resultado es el de la segunda
+- _Verificacion pytest:_ `test_partial_hnsw_result_reruns_exact_query_and_returns_its_rows`
+
+#### Scenario: un scope vacío no dispara la consulta exacta
+
+- **GIVEN** un scope vacío
+- **WHEN** se invoca `semantic_search`
+- **THEN** retorna `[]` con una sola consulta ejecutada
+- _Verificacion pytest:_ `test_empty_scope_returns_empty_without_exact_fallback`; la propiedad de fondo
+  (el vacío NO es "sin filtro") sigue cubierta por `test_semantic_search_returns_empty_for_empty_scope`
 
 ### Requirement: rls-aisla-org-a-de-org-b
 

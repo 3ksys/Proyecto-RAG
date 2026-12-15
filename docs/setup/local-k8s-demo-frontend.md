@@ -14,7 +14,8 @@
 
 Dejar accesible en el browser:
 
-- `http://localhost:3000` — frontend Next.js (login + chat RAG)
+- `http://localhost:3000` — frontend Next.js (login + chat RAG; hoy el login falla en local, ver T-10
+  en [`docs/planning/pendientes.md`](../planning/pendientes.md))
 - `http://localhost:8080` — Keycloak (OIDC + admin)
 - `http://localhost:8000` — API FastAPI (health + `/query`)
 
@@ -169,7 +170,7 @@ kubectl port-forward svc/mobeats-kb-keycloak 8080:8080 -n $NS
 
 | URL | Qué es | Credenciales |
 |-----|--------|--------------|
-| `http://localhost:3000` | Frontend (login + chat RAG) | Usuario demo: `analyst-local` / `analyst-local-dev` |
+| `http://localhost:3000` | Frontend (login + chat RAG) | Usuario demo: `analyst-local` / `analyst-local-dev` (el login falla hoy en local: T-10) |
 | `http://localhost:8080` | Keycloak admin console | `admin` / `keycloak-admin-dev-password` |
 | `http://localhost:8000/health` | Health del API | — (público) |
 
@@ -259,21 +260,22 @@ y reintentá con el `--set`.
 
 ---
 
-### (e) `500` en `/projects` o `/query` con `password authentication failed for user "mobeats_app"`
+### (e) `500` en `/collections` o `/query` con `password authentication failed for user "mobeats_app"`
 
 **Síntoma:** el login entra bien, pero las llamadas del frontend a la API dan 500 (el browser lo muestra
 como "CORS blocked" — un 500 no lleva los headers CORS, por eso despista).
 
 **Causa:** la migración (`task backend:migrate`, corrida desde el host con `apps/backend/.env`) crea el rol
-`mobeats_app` con la password de ESE `.env`, que difiere de `n_dev` (la que el `api` usa desde el
-`app-secret` del cluster, `APP_DATABASE_URL`).
+`mobeats_app` con `mobeats_app_local` (literal de la migración B2), que es también la que el `api` usa desde el
+`app-secret` del cluster (`APP_DATABASE_URL`). El 500 aparece cuando una base vieja quedó con otra
+password (versiones anteriores de los scripts de demo forzaban `n_dev`).
 
 **Fix:** sincronizar la password del rol con la del `app-secret`:
 ```bash
 kubectl exec -n mobeats-kb-local mobeats-kb-postgres-1 -c postgres -- \
-  psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'n_dev';"
+  psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'mobeats_app_local';"
 ```
-> `task demo:bootstrap` ya lo hace automáticamente (paso 4b), así que en el flujo repetible no aparece.
+> `task demo:bootstrap` ya lo hace automáticamente (paso 5), así que en el flujo repetible no aparece.
 
 ---
 

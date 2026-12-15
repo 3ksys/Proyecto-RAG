@@ -1,78 +1,75 @@
-"""Ingest local files into the RAG pipeline — alta + upload to MinIO (local dev only).
+"""Ingest local files into a collection through the public upload API (local dev).
 
-WHAT IT DOES (per file)
------------------------
-1. ``POST /projects/{project_id}/sources`` → creates the Source row (status=queued)
-   and enqueues the ingest job. Returns a fresh ``source_id`` (uuid4, server-side).
-2. Uploads the file to MinIO at key ``{org_id}/{source_id}/{filename}`` — EXACTLY
-   where the worker will look for it (the worker derives this key, see
-   ``infrastructure/workers/ingest.py``).
-
-THE CHICKEN-AND-EGG (why the worker must be OFF)
-------------------------------------------------
-``source_id`` is generated server-side and only known AFTER the POST, but the job is
-enqueued immediately. If the worker were running it would pick the job up before the
-file is in MinIO → StorageError → Source 'failed'. So: keep the worker OFF, run this
-script, THEN start the worker. The job waits in Valkey; when the worker boots it finds
-the file already uploaded. This script does NOT start the worker.
+WHAT IT DOES
+------------
+1. Gets a token from Keycloak with the password grant (``mobeats-frontend``
+   client, direct grants enabled in the local realm) for ``analyst-local``.
+2. Picks the target collection: ``--collection-id`` if given; otherwise
+   ``GET /collections`` and the FIRST one by name (printed, so it is never a
+   silent choice).
+3. Reads ``GET /collections/{id}/sources/formats`` and validates every file's
+   extension against what THE SERVER accepts — no hardcoded list here, so a new
+   parser shows up without touching this script.
+4. Per file: ``POST /collections/{id}/sources/upload`` (multipart: ``name``,
+   ``content_type``, ``file``). The API stores the raw object, creates the
+   Source row and enqueues the ingest job, in that order — the worker can stay
+   ON. A ``409`` (a source with that name already exists) is reported and
+   skipped, so re-running the script is safe.
 
 WHAT IT DOES NOT DO
 -------------------
-Parse / chunk / embed — that's the worker. This only stages alta + raw object.
-org_id / project_id are read FROM THE TOKEN (not hardcoded) so the MinIO key always
-matches the tenant the worker will use.
+Parse / chunk / embed — that's the worker. It does not touch MinIO or Postgres
+directly: everything goes through the API, with the same RBAC as the web UI
+(the user must be an Admin — ``bootstrap_admin.py``).
 
-RUN  (worker OFF)
------------------
+REQUIREMENTS
+------------
+- The API reachable at ``API_BASE_URL`` (default ``http://localhost:8000``) and
+  Keycloak at ``OIDC_ISSUER`` (default ``http://localhost:8080/realms/mobeats``).
+  In the local cluster: ``task pathb:pf`` (or ``task demo:up``) forwards both.
+- ``analyst-local@mobeats.test`` bootstrapped as Admin and the access matrix
+  seeded (``task demo:bootstrap`` does both).
+
+RUN
+---
     cd apps/backend
-    # port-forwards needed: task pf:keycloak (8080), task pf:minio (9000)
-    uv run --env-file .env python scripts/seed_source.py ./guia.txt ./manual.pdf
+    uv run python scripts/seed_source.py demo-docs/*.md
+    uv run python scripts/seed_source.py --collection-id <uuid> ./guia.txt ./manual.pdf
 
-    # then start the worker so it processes the queued jobs:
-    uv run --env-file .env arq mobeats_kb.infrastructure.workers.main.WorkerSettings
+    # or via Taskfile (from the repo root):
+    task backend:seed:source -- ./guia.txt
+    task demo:ingest -- ./apps/backend/demo-docs/*.md
 
-    # or via Taskfile:
-    task backend:seed:source -- ./guia.txt ./manual.pdf
+ENV OVERRIDES
+-------------
+``API_BASE_URL``, ``OIDC_ISSUER``, ``KC_CLIENT_ID``, ``KC_USERNAME``,
+``KC_PASSWORD`` (local realm defaults — throwaway credentials).
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
-import binascii
-import json
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import boto3
 import httpx
 
 # Windows consoles default to cp1252, which raises UnicodeEncodeError on non-ASCII
 # output. Force UTF-8 so prints never crash the script.
 try:
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+    sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
 except (AttributeError, ValueError):
     pass
 
-# content_type per extension. The ParserFactory maps content_type → parser:
-#   application/pdf → pypdf · DOCX MIME → python-docx · text/plain → charset-normalizer.
-# .md has no dedicated parser → sent as text/plain (TxtParser reads any text).
-_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-CONTENT_TYPES: dict[str, str] = {
-    ".txt": "text/plain",
-    ".md": "text/plain",
-    ".pdf": "application/pdf",
-    ".docx": _DOCX_MIME,
-}
+_TIMEOUT = 60.0
 
-# Keycloak dev defaults (local realm — throwaway). Overridable via env.
-KC_CLIENT_ID = os.environ.get("KC_CLIENT_ID", "mobeats-frontend")
-KC_USERNAME = os.environ.get("KC_USERNAME", "analyst-local")
-KC_PASSWORD = os.environ.get("KC_PASSWORD", "analyst-local-dev")
-API_BASE_URL = os.environ.get("API_BASE_URL", "http://localhost:8000")
+
+def _api_base() -> str:
+    return os.environ.get("API_BASE_URL", "http://localhost:8000").rstrip("/")
 
 
 def _token_url() -> str:
@@ -80,138 +77,144 @@ def _token_url() -> str:
     return f"{issuer.rstrip('/')}/protocol/openid-connect/token"
 
 
-def _decode_jwt_claims(token: str) -> dict[str, Any]:
-    """Decode the JWT payload WITHOUT verifying the signature (we trust our own Keycloak).
-
-    Used only to read org_id / project_ids so the MinIO key matches the tenant the
-    worker will use. Never use this for auth decisions — the backend verifies the
-    signature; this is a local convenience.
-    """
+def get_token(client: httpx.Client) -> str:
     try:
-        payload_b64 = token.split(".")[1]
-        payload_b64 += "=" * (-len(payload_b64) % 4)  # pad to a multiple of 4
-        return json.loads(base64.urlsafe_b64decode(payload_b64))
-    except (IndexError, binascii.Error, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        sys.exit(f"ERROR: no pude decodificar el token JWT ({exc}).")
-
-
-def _get_token() -> str:
-    try:
-        resp = httpx.post(
+        resp = client.post(
             _token_url(),
             data={
-                "client_id": KC_CLIENT_ID,
+                "client_id": os.environ.get("KC_CLIENT_ID", "mobeats-frontend"),
                 "grant_type": "password",
-                "username": KC_USERNAME,
-                "password": KC_PASSWORD,
+                "username": os.environ.get("KC_USERNAME", "analyst-local"),
+                "password": os.environ.get("KC_PASSWORD", "analyst-local-dev"),
+                "scope": "openid email profile",
             },
-            timeout=15.0,
         )
     except httpx.HTTPError as exc:
         sys.exit(
-            f"ERROR: no pude pedir el token a Keycloak ({exc}).\n"
-            "¿Levantaste el port-forward?  →  task pf:keycloak"
+            f"ERROR: no se pudo pedir el token a Keycloak ({exc}).\n"
+            "¿Está activo el port-forward de Keycloak?  →  task pathb:pf"
         )
     if resp.status_code != 200:
         sys.exit(
             f"ERROR: Keycloak devolvió {resp.status_code} al pedir el token:\n{resp.text}\n"
-            "Verificá que el realm 'mobeats' esté importado y el user analyst-local sembrado."
+            "Verifique que el realm 'mobeats' esté importado y el usuario analyst-local exista."
         )
     return str(resp.json()["access_token"])
 
 
-def _content_type_for(path: Path) -> str:
-    ext = path.suffix.lower()
-    ct = CONTENT_TYPES.get(ext)
-    if ct is None:
-        supported = ", ".join(sorted(CONTENT_TYPES))
+def _get(client: httpx.Client, token: str, path: str) -> Any:
+    url = f"{_api_base()}{path}"
+    try:
+        resp = client.get(url, headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError as exc:
         sys.exit(
-            f"ERROR: extensión '{ext}' no soportada para '{path.name}'.\n"
-            f"Tipos soportados: {supported}"
+            f"ERROR: no se pudo llamar a {url} ({exc}).\n"
+            "¿Está activo el port-forward de la API?  →  task pathb:pf"
         )
-    return ct
-
-
-def _s3_client() -> Any:
-    endpoint = os.environ.get("STORAGE_ENDPOINT_URL")
-    if not endpoint:
-        sys.exit("ERROR: STORAGE_ENDPOINT_URL no está seteada (esperaba http://localhost:9000).")
-    return boto3.client(
-        "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=os.environ.get("STORAGE_ACCESS_KEY"),
-        aws_secret_access_key=os.environ.get("STORAGE_SECRET_KEY"),
-        region_name=os.environ.get("STORAGE_REGION", "us-east-1"),
-    )
-
-
-def _create_source(token: str, project_id: str, name: str, filename: str, content_type: str) -> str:
-    url = f"{API_BASE_URL.rstrip('/')}/projects/{project_id}/sources"
-    body = {
-        "name": name,
-        "config": {"type": "manual", "filename": filename, "content_type": content_type},
-    }
-    resp = httpx.post(
-        url,
-        json=body,
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
-    )
-    if resp.status_code != 201:
+    if resp.status_code != 200:
         hint = ""
-        if resp.status_code == 500:
-            hint = "\n¿Sembraste el tenant?  →  python scripts/seed_tenant.py  (FK org/project)"
-        sys.exit(f"ERROR: POST /sources devolvió {resp.status_code}:\n{resp.text}{hint}")
+        if resp.status_code in (401, 403):
+            hint = (
+                "\nEl usuario no está dado de alta como Admin. Ejecute bootstrap_admin.py "
+                "(task demo:bootstrap lo hace)."
+            )
+        sys.exit(f"ERROR: GET {path} devolvió {resp.status_code}:\n{resp.text}{hint}")
+    return resp.json()
+
+
+def pick_collection(client: httpx.Client, token: str, collection_id: str | None) -> tuple[str, str]:
+    """Return ``(id, name)`` of the target collection."""
+    if collection_id:
+        return collection_id, collection_id
+    collections = _get(client, token, "/collections")
+    if not collections:
+        sys.exit(
+            "ERROR: el usuario no tiene ninguna colección accesible.\n"
+            "Siembre la matriz de accesos y el admin (task demo:bootstrap)."
+        )
+    first = sorted(collections, key=lambda c: (str(c["name"]), str(c["id"])))[0]
+    return str(first["id"]), str(first["name"])
+
+
+def fetch_extension_map(client: httpx.Client, token: str, collection_id: str) -> dict[str, str]:
+    """Map ``.ext`` -> content_type from the server's supported formats."""
+    body = _get(client, token, f"/collections/{collection_id}/sources/formats")
+    mapping: dict[str, str] = {}
+    for fmt in body.get("formats", []):
+        for ext in fmt.get("extensions", []):
+            mapping.setdefault(str(ext).lower(), str(fmt["content_type"]))
+    return mapping
+
+
+def content_type_for(path: Path, ext_map: dict[str, str]) -> str:
+    ext = path.suffix.lower()
+    content_type = ext_map.get(ext)
+    if content_type is None:
+        supported = ", ".join(sorted(ext_map)) or "(ninguna)"
+        sys.exit(
+            f"ERROR: extensión '{ext}' no soportada por el servidor para '{path.name}'.\n"
+            f"Extensiones soportadas: {supported}"
+        )
+    return content_type
+
+
+def upload(
+    client: httpx.Client, token: str, collection_id: str, path: Path, content_type: str
+) -> str | None:
+    """Upload one file. Returns the source_id, or None when the name already exists."""
+    url = f"{_api_base()}/collections/{collection_id}/sources/upload"
+    with path.open("rb") as fh:
+        try:
+            resp = client.post(
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                data={"name": path.stem, "content_type": content_type},
+                files={"file": (path.name, fh, content_type)},
+            )
+        except httpx.HTTPError as exc:
+            sys.exit(f"ERROR: falló el upload de '{path.name}' ({exc}).")
+    if resp.status_code == 409:
+        return None
+    if resp.status_code != 201:
+        sys.exit(f"ERROR: POST /sources/upload devolvió {resp.status_code}:\n{resp.text}")
     return str(resp.json()["source_id"])
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     p = argparse.ArgumentParser(
-        description="Ingest local files into the RAG (alta + upload a MinIO). WORKER OFF.",
+        description="Ingesta archivos locales en una colección vía la API de upload.",
     )
-    p.add_argument("files", nargs="+", help="Archivos a ingestar (.txt .md .pdf .docx)")
-    args = p.parse_args()
+    p.add_argument("files", nargs="+", help="Archivos a ingestar")
+    p.add_argument(
+        "--collection-id",
+        help="UUID de la colección destino. Si se omite, se usa la primera por nombre.",
+    )
+    args = p.parse_args(argv)
 
     paths = [Path(f) for f in args.files]
     missing = [str(pth) for pth in paths if not pth.is_file()]
     if missing:
-        sys.exit("ERROR: no encontré estos archivos:\n  " + "\n  ".join(missing))
+        sys.exit("ERROR: no se encontraron estos archivos:\n  " + "\n  ".join(missing))
 
-    token = _get_token()
-    claims = _decode_jwt_claims(token)
-    org_id = str(claims.get("org_id", ""))
-    project_ids = claims.get("project_ids") or []
-    if not org_id or not project_ids:
-        sys.exit(
-            "ERROR: el token no trae org_id/project_ids.\n"
-            "Revisá los mappers del realm (charts/mobeats-kb/realm/mobeats-realm.json)."
-        )
-    project_id = str(project_ids[0])
-    bucket = os.environ.get("STORAGE_BUCKET_RAW", "mobeats-kb-raw")
-    s3 = _s3_client()
+    with httpx.Client(timeout=_TIMEOUT) as client:
+        token = get_token(client)
+        collection_id, collection_name = pick_collection(client, token, args.collection_id)
+        print(f"Colección destino → {collection_name}  (id={collection_id})")
 
-    print(f"Tenant del token →  org_id={org_id}  project_id={project_id}")
-    print(f"Ingestando {len(paths)} archivo(s)...\n")
+        ext_map = fetch_extension_map(client, token, collection_id)
+        # Validate EVERY file before uploading ANY: a bad extension aborts cleanly.
+        typed = [(path, content_type_for(path, ext_map)) for path in paths]
 
-    for path in paths:
-        content_type = _content_type_for(path)
-        source_id = _create_source(token, project_id, path.stem, path.name, content_type)
-        key = f"{org_id}/{source_id}/{path.name}"
-        try:
-            s3.upload_file(str(path), bucket, key)
-        except Exception as exc:  # noqa: BLE001 — boto raises many concrete types
-            sys.exit(
-                f"ERROR: subí el alta pero falló el upload a MinIO ({exc}).\n"
-                f"  bucket={bucket} key={key}\n"
-                "¿Levantaste el port-forward?  →  task pf:minio"
-            )
-        print(f"  ✓ {path.name}")
-        print(f"      source_id = {source_id}")
-        print(f"      s3://{bucket}/{key}  ({content_type})")
+        print(f"Ingestando {len(typed)} archivo(s)...\n")
+        for path, content_type in typed:
+            source_id = upload(client, token, collection_id, path, content_type)
+            if source_id is None:
+                print(f"  = {path.name}: ya existe una fuente con ese nombre, se omite")
+            else:
+                print(f"  ✓ {path.name}  ({content_type})  source_id={source_id}")
 
-    print("\nListo. Las fuentes quedaron 'queued' y el raw está en MinIO.")
-    print("Ahora arrancá el worker para que las procese (parse → chunk → embed → index):")
-    print("    uv run --env-file .env arq mobeats_kb.infrastructure.workers.main.WorkerSettings")
+    print("\nListo. Las fuentes quedaron en cola; el worker las procesa")
+    print("(parse → chunk → embed → index). Progreso en la UI o en los logs del worker.")
 
 
 if __name__ == "__main__":

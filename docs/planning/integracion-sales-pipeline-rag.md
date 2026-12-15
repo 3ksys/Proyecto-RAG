@@ -8,6 +8,11 @@
 >
 > **Aclaración de alcance:** el documento fuente describe **otro sistema**, no este repo.
 > Ver §1.
+>
+> **Actualización 2026-12-15:** las rutas se renombraron a `/collections/{collection_id}/...`
+> (ADR-040, `projects` → colecciones) y el modelo de autorización ya no lee `project_ids` ni roles de
+> los claims: se resuelve en Postgres por request (ADR-038). Las citas `path:línea` y el resto del
+> análisis siguen reflejando `dev` al 2026-08-13; verificar contra el código antes de usarlas.
 
 ## 0. Resumen ejecutivo
 
@@ -90,9 +95,9 @@ sigue siendo un KB genérico y no incorpora conceptos de dominio ajenos.
 ```
 Sales Pipeline (MCP Gateway)                  Knowledge Base (este repo)          Estado
   ① token M2M      ──────────►   Cognito (pool del KB) → Bearer            SP-4  ✗ falta
-  ② upload de docs ──multipart─►  POST /projects/{id}/sources/upload            ✅ YA EXISTE
-  ③ esperar fin    ──poll──────►  GET  /projects/{id}/sources             SP-5  ⚠ parcial
-  ④ Extractor      ──full-text─►  GET  /projects/{id}/sources/text?source_ids=  SP-3  ✗ falta
+  ② upload de docs ──multipart─►  POST /collections/{collection_id}/sources/upload            ✅ YA EXISTE
+  ③ esperar fin    ──poll──────►  GET  /collections/{collection_id}/sources             SP-5  ⚠ parcial
+  ④ Extractor      ──full-text─►  GET  /collections/{collection_id}/sources/text?source_ids=  SP-3  ✗ falta
   ⑤ 8 agentes RAG  ──chunks────►  POST /retrieve {q, source_ids[], top_k}  SP-1+2 ✗ falta
 ```
 
@@ -150,17 +155,19 @@ exp, raw` (`auth_port.py:14-24`).
 
 #### Paso ② — Ingesta: **ya resuelto. El SP no necesita nada nuevo del KB.**
 
-`POST /projects/{id}/sources/upload` **existe** (`sources.py:488-540`): multipart, partes `name` /
+`POST /collections/{collection_id}/sources/upload` **existe** (`sources.py:541`): multipart, partes `name` /
 `content_type` / `file`, con `413` por tamaño y `415` por formato no soportado. Rutas disponibles
-en `sources.py`:
+en `sources.py` (líneas del decorador al 2026-12-15):
 
 | Método | Ruta | Acción RBAC | Línea |
 | --- | --- | --- | --- |
-| POST | `/projects/{id}/sources` | WRITE | `:106-130` |
-| GET | `/projects/{id}/sources` | READ | `:312-327` |
-| GET | `/projects/{id}/sources/formats` | READ | `:397-412` |
-| **POST** | **`/projects/{id}/sources/upload`** (multipart) | WRITE | `:488-540` |
-| DELETE | `/projects/{id}/sources/{source_id}` | DELETE | `:984-1005` |
+| POST | `/collections/{collection_id}/sources` | WRITE | `:126` |
+| GET | `/collections/{collection_id}/sources` | READ | `:336` |
+| GET | `/collections/{collection_id}/sources/formats` | READ | `:449` |
+| **POST** | **`/collections/{collection_id}/sources/upload`** (multipart) | WRITE | `:541` |
+| DELETE | `/collections/{collection_id}/sources/{source_id}` | DELETE | `:1069` |
+| POST | `/collections/{collection_id}/sources/{source_id}/retry` | ver router | `:1267` |
+| GET | `/sources/{source_id}/download` (`source_download.py`) | ver router | `:345` |
 
 Dos avisos para el diseño del lado SP:
 
@@ -176,7 +183,9 @@ Dos avisos para el diseño del lado SP:
 
 #### Paso ③ — Saber que la ingesta terminó: **parcial.**
 
-`GET /projects/{id}/sources/{source_id}` **no existe**: la única ruta con `{source_id}` es el DELETE.
+`GET /collections/{collection_id}/sources/{source_id}` **sigue sin existir** (verificado el 2026-12-15):
+las rutas con `{source_id}` son el DELETE, `POST .../retry` y `GET /sources/{source_id}/download`, que
+devuelve el archivo original, no el estado.
 El SP puede pollear el listado completo (que sí expone `id`, `status` y `chunk_count`), pero es
 O(n) por cada documento y su DAG no arranca el Extractor hasta que la fuente esté `completed`.
 Mitigable del lado SP; `SP-5` lo vuelve sano.
@@ -211,7 +220,7 @@ firma del puerto, SQL y forma de `RetrievedChunk`.
 
 | Etapa | Sales Pipeline | Knowledge Base |
 | --- | --- | --- |
-| Entrada | `POST /opportunities/:id/documents` — **multipart**, allowlist de 11 MIME, guard 100 MiB, sanitize NFD del filename (§2.1) | **Dos vías:** `POST /projects/{id}/sources` (JSON, el objeto ya debe estar en S3/MinIO) — `sources.py:106-130`; y `POST /projects/{id}/sources/upload` (**multipart**, cap de tamaño → 413, formato → 415) — `sources.py:488-540` |
+| Entrada | `POST /opportunities/:id/documents` — **multipart**, allowlist de 11 MIME, guard 100 MiB, sanitize NFD del filename (§2.1) | **Dos vías:** `POST /collections/{collection_id}/sources` (JSON, el objeto ya debe estar en S3/MinIO) — `sources.py:106-130`; y `POST /collections/{collection_id}/sources/upload` (**multipart**, cap de tamaño → 413, formato → 415) — `sources.py:488-540` |
 | Auth | `verifyToken` (JWT usuario) + `checkOpportunityAccess` (RBAC team-scoped, ADR-026) | `require(Action.WRITE)` sobre claims + **RLS por GUC**; `org_id` **siempre** de los claims, nunca del body |
 | Storage | Supabase bucket `documents`, path `opportunities/<id>/<ts>-<file>`, `ensureBucketExists` self-heal | S3/MinIO `mobeats-kb-raw`; reescribe copia canónica en `{org_id}/{source_id}/{filename}` **antes** de parsear — `ingest_document.py:136-143` |
 | Fila DB | `INSERT documents status='pending'` y encola | `INSERT sources` en **transacción propia commiteada** antes de encolar, por el FK `chunks(source_id, org_id) → sources` |
@@ -310,7 +319,7 @@ diferir a una fase 2, y `SP-2`/`SP-3` dependen de él.
 
 | ID | Ítem | Esf. | Detalle |
 | --- | --- | --- | --- |
-| **SP-5** | Señal de fin de ingesta | S | **`GET /projects/{id}/sources/{source_id}` no existe**; la única ruta con `{source_id}` es el DELETE (`sources.py:984-985`). El listado sí expone `id`/`status`/`chunk_count`, así que se puede pollear O(n) — pero el DAG del SP no arranca el Extractor hasta `completed`. Mínimo: `GET /sources/{id}`. Correcto: webhook/callback |
+| **SP-5** | Señal de fin de ingesta | S | **`GET /collections/{collection_id}/sources/{source_id}` no existe** (verificado el 2026-12-15); con `{source_id}` solo hay DELETE, `POST .../retry` y `GET /sources/{source_id}/download` (descarga del original). El listado sí expone `id`/`status`/`chunk_count`, así que se puede pollear O(n) — pero el DAG del SP no arranca el Extractor hasta `completed`. Mínimo: `GET /sources/{id}`. Correcto: webhook/callback |
 | **SP-6** | Idempotencia en el alta de source | S | `source_id = str(uuid.uuid4())` server-side y **sin idempotency key ni `external_id`**: `CreateSourceRequest` tiene exactamente `name` + `config` (`api/schemas/sources.py:37-38`). El único dedup es el chequeo de nombre, **de aplicación y sin constraint única** (limitación aceptada y con test que la fija, `source_repository_port.py:215-219`). **Mitigación del lado SP mientras tanto:** derivar un `name` determinístico por documento para que el reintento choque contra el 409 (§3.0 ②) |
 | **SP-7** | Rate limiting por service account | S | No hay middleware de rate limit, solo CORS (`api/main.py:84`). Ocho agentes × 3 queries, concurrentes, sin techo, contra el mismo embedder y el mismo pgvector que usa Tekiio interactivo desde el chat |
 | **SP-8** | `max_jobs > 1` | S | Throughput de ingesta batch. Ver §3.3 punto 3 |
@@ -327,7 +336,7 @@ primer día de producción con un cliente pago.
 | --- | --- | --- |
 | **Formatos: 11 → 3** | ⏳ **abierta** — pregunta hecha al equipo, sin responder | El Sales Pipeline parsea 11 MIME (incl. PPTX, XLSX/XLS, MD, JSON, imágenes con OCR vía Bedrock vision); el KB parsea **3**: `application/pdf`, DOCX, `text/plain` (`parser_factory.py:57-61`), y no hay OCR de PDFs escaneados. Si Tekiio sube un PPTX o un XLSX —formatos normales en un pliego— se rechaza con **415**. O se portan los parsers (son adapters detrás de la misma interfaz `Parser`: trabajo, no arquitectura) o se acuerda el recorte por escrito. **Es la mayor incógnita de esfuerzo del backlog, y la única decisión que sigue abierta** |
 | **Auth M2M: pool propio vs. federar** | ✅ decidida | **App client M2M en el pool del KB.** El SP pide su token al pool que el KB ya controla; **no** se acepta el issuer del pool del SP (su ADR-029). Confiar en claims emitidos por un pool ajeno ensancha la frontera de seguridad justo en el sistema que tiene los datos de Tekiio. Fija la forma de `SP-4`: adapter tras `AuthPort` + registro de service accounts |
-| **Quién hace el upload multipart** | ✅ decidida | `POST /projects/{id}/sources/upload` **ya existe** (`sources.py:488-540`), con 413/415 y detección de duplicados. El SP sube directo y **el KB no crece nada** para este paso. La alternativa "el SP sube a S3 y sólo llama al KB" queda como camino B si se necesita evitar el doble hop |
+| **Quién hace el upload multipart** | ✅ decidida | `POST /collections/{collection_id}/sources/upload` **ya existe** (`sources.py:488-540`), con 413/415 y detección de duplicados. El SP sube directo y **el KB no crece nada** para este paso. La alternativa "el SP sube a S3 y sólo llama al KB" queda como camino B si se necesita evitar el doble hop |
 | **Dónde vive `opportunity_id → source_ids`** | ✅ decidida | En el Sales Pipeline. El KB no aprende qué es una oportunidad |
 
 ## 5. Lo que NO hay que tocar

@@ -25,7 +25,7 @@ verificó que siguiera abierto.
   la RLS por dueño de `conversation_messages`. **Grande**, agrupar con P-01. Engram #3260, 2026-10-21.
 - [ ] **P-03** Largo de las respuestas. **Decisión de producto**: el generador es ~73% del tiempo
   total (P50 3,55 s). Engram #3292, 2026-10-22.
-- [ ] **P-04** Generación de documentos: `POST /generate` encola `generate_document_stub`, sin worker
+- [ ] **P-04** Generación de documentos: `POST /documents/generate` encola `generate_document_stub`, sin worker
   ni UI (`api/routers/generate.py:65`). **Grande**. Engram #1728, 2026-07-29.
 - [ ] **P-05** No se puede borrar un Área con carpeta de Drive vinculada o con documentos: no existe
   la acción de desvincular ni de purgar. **Medio**. VERIFY-W3 de `areas-eliminar-y-ordenar`, 2026-09-26.
@@ -64,6 +64,21 @@ verificó que siguiera abierto.
 - [ ] **P-18** READ-001: dividir `source_download.py` (autorización, lectura del almacenamiento,
   cabeceras de respuesta y límite de tasa conviven en un solo módulo). Refactor sin cambio de
   comportamiento, con la suite de descarga como red. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **P-19** Vigencia de las fuentes: las citas no muestran la fecha del documento y no existe
+  vigencia ni deprecación de documentos viejos, así que una respuesta puede apoyarse en una política
+  reemplazada sin que nada lo indique. Crítico para RRHH y compliance. Mostrar la fecha puede ser
+  **Chico** si `sources` ya la guarda **(sin verificar)**; la vigencia o deprecación lleva migración
+  (**Grande**, agrupar con P-01 + P-02). Relevamiento contra lineamientos de RAG corporativo,
+  2026-11-26.
+- [ ] **P-20** Las citas no enlazan al documento original: el chip `[n]` abre el fragmento, pero
+  `source_url` es un nombre de archivo y no una URL (`MessageBubble.tsx:8-13`), así que no se puede
+  verificar la respuesta en Drive. **Chico/Medio** según si `sources` guarda el id de Drive **(sin
+  verificar)**. Relevamiento contra lineamientos de RAG corporativo, 2026-11-26.
+- [ ] **P-21** Integración donde la gente trabaja: bot de Slack o Teams. Aparece en los relevamientos de
+  `docs/planning/use-cases/` pero nunca entró como requerimiento. Necesita identidad del usuario fuera
+  de la app y autenticación máquina a máquina (comparte bloqueo con SP-4 de
+  `integracion-sales-pipeline-rag.md`). **Grande** (auth). Relevamiento contra lineamientos de RAG
+  corporativo, 2026-11-26.
 
 ## Calidad de respuestas
 
@@ -98,6 +113,22 @@ verificó que siguiera abierto.
   (cubre 30 de 35). En la web además: Ripio partido en dos clientes ("Ripio" y "Ripio Holding Inc."),
   "3K_PlanUAT_Cliente" como cliente y propuestas de Polaris bajo "Arcor Distribuidor del Futuro".
   **Chico**. Ticket #55909, Engram #4093 y #4094, 2026-12-15.
+- [ ] **Q-08** Detección de preguntas sin respuesta: reportar las consultas que terminaron en "no hay
+  información" para saber qué documentación falta. Hoy la señal existe por turno pero solo se mide
+  offline (`declined()` de `evaluate_answers`). Un reporte agregado lee conversaciones ajenas y choca
+  con la RLS por dueño, igual que P-02. **Grande**, agrupar con P-02. Relevamiento contra lineamientos
+  de RAG corporativo, 2026-11-26.
+- [ ] **Q-09** Correcciones de usuarios expertos: que alguien con autoridad sobre un Área pueda
+  corregir una respuesta y que esa corrección alimente el retrieval o el dataset golden. Hoy el
+  feedback es solo 👍/👎 con comentario. **Grande** (permisos sobre respuestas ajenas). Relevamiento
+  contra lineamientos de RAG corporativo, 2026-11-26.
+- [ ] **Q-10** Evaluación en CI: correr `evaluate_answers` cuando cambian prompts, nodos de
+  `rag/nodes/`, chunking o config de modelos, más una corrida periódica contra dev, con banda de
+  tolerancia (el LLM no es determinista). Bloqueos: el dataset es PII y no puede vivir en el repo, la
+  corrida necesita corpus indexado y Bedrock (hoy corre por `kubectl exec` en el pod de dev, y el
+  runner no está en la VPC, ver S-05), y cada turno cuesta una consulta más hasta tres llamadas al
+  juez. Depende de Q-01 para tener línea base. **Medio**. Relevamiento contra lineamientos de RAG
+  corporativo, 2026-11-26.
 
 ## Rendimiento
 
@@ -109,6 +140,11 @@ verificó que siguiera abierto.
 - [ ] **R-03** Prueba manual 8.2 del streaming (render incremental a través del ALB, voto que
   sobrevive la recarga, turno fallido) sin tildar en el `tasks.md` archivado **(sin verificar si se
   hizo)**. Archive de `streaming-e-hilo-de-conversacion`.
+- [ ] **R-04** Caché semántico de preguntas frecuentes. Hoy solo existe el prompt caching del proveedor
+  sobre el system prompt (`claude_adapter.py:71`, `bedrock_adapter.py:94`). La clave del caché MUST
+  incluir el conjunto de colecciones visibles del usuario: si no, una respuesta armada con fuentes
+  Restringidas o Confidenciales se sirve a quien no puede verlas. **Medio**. Relevamiento contra
+  lineamientos de RAG corporativo, 2026-11-26.
 
 ## Ingesta
 
@@ -193,6 +229,13 @@ verificó que siguiera abierto.
   `generate-tool-retorna-dict-del-tool-use-input`). Hoy un `generate_tool` truncado devuelve un dict
   parcial o vacío sin error. Verificar el campo contra la SDK instalada y agregar el test. **Chico**.
   `extraccion-solo-tema-principal` (review 1 lente), 2026-12-14.
+- [ ] **I-16** Chunking por secciones o encabezados: hoy es de tamaño fijo (512 tokens, 10% de solape,
+  alineado a oraciones, `application/services/chunking.py`). Cambiarlo obliga a reingestar el corpus
+  y se decide midiendo con Q-01 antes y después. **Medio**. Relevamiento contra lineamientos de RAG
+  corporativo, 2026-11-26.
+- [ ] **I-17** Las tablas de los PDF no se extraen con estructura: `pypdf` devuelve el texto lineal y
+  las celdas quedan mezcladas. Mismo problema que I-08 para DOCX. **Medio**. Relevamiento contra
+  lineamientos de RAG corporativo, 2026-11-26.
 
 ## Seguridad y permisos
 
@@ -273,6 +316,22 @@ verificó que siguiera abierto.
   puede registrar un alias arbitrario bajo un cliente existente, y desde entonces la mención de ese
   alias lista a ese cliente. Exigir que la mención nueva comparta tokens con el nombre o los alias del
   cliente elegido, o tratarla como cliente nuevo. **Medio**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **S-13** Auditoría de consultas para compliance: hoy la pregunta y sus fuentes solo quedan en
+  `conversation_messages`, que es historial del usuario, borrable por él (hard delete) y visible solo
+  para su dueño por RLS. No hay un registro inmutable de quién preguntó qué ni qué fuentes recibió.
+  Hay que decidir retención y tratamiento de PII. **Grande** (migración). Relevamiento contra
+  lineamientos de RAG corporativo, 2026-11-26.
+- [ ] **S-14** La password del rol `mobeats_app` está commiteada y es la vigente en el RDS de dev en
+  AWS. Aparece en: `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/versions/20260603_0001_a1b2c3d4e5f6_rls_multitenant.py`
+  (`_APP_PASSWORD`), `infra/secrets/40-external-secret-app.yaml`, `apps/backend/src/mobeats_kb/api/settings.py`
+  (DSN por defecto de `APP_DATABASE_URL`), `apps/backend/.env.example`, `charts/mobeats-kb/templates/secrets.yaml` e `infra/secrets/README.md`;
+  además la citan los runbooks de `docs/setup/` y `scripts/demo-*.ps1` para el cluster local. Hay que
+  rotarla en RDS **antes de dar acceso al repo** a terceros. El historial de git la conserva, así que el
+  arreglo es la rotación, no reescribir el historial. Después, sacar el valor por defecto del código
+  (que llegue solo por Secret). La migración necesita cuidado: las migraciones son inmutables, así que
+  el literal no se edita en la que ya corrió; la rotación se hace con `ALTER ROLE` fuera de Alembic o en
+  una migración nueva que no lleve el valor. **Chico** (operativo). Preparación del traspaso a Tekiio,
+  2026-12-15.
 
 ## Deuda técnica y tooling
 
@@ -303,6 +362,18 @@ verificó que siguiera abierto.
   en 2 de 6 corridas de `test_narrow_scope_far_from_query_still_returns_its_top_k`; dev corre 0.8.1.
   Mientras tanto la imagen de tests y CI está fijada en `pgvector/pgvector:0.8.1-pg16`; al subir de
   versión, subirla junto con RDS. **Medio**. Ticket #55910, 2026-12-09.
+- [ ] **T-10** El login no funciona en el cluster local: Keycloak acepta al usuario pero
+  `POST /auth/session` responde `401 unauthorized_client`. El chart local no tiene un client de
+  intercambio coherente con `mobeats-frontend` (el code se emite para el front y `mobeats-backend` no
+  tiene redirectUris en el realm), ni cablea `OIDC_CLIENT_SECRET` ni las claves `SESSION_TOKEN_*`.
+  Bloquea la instalación local sin asistencia. **Grande** (auth). Prueba de instalación limpia de
+  `instalacion-local-reproducible`, 2026-11-25.
+- [ ] **T-11** Sin credenciales de Vertex no hay generación de respuestas en local: el chart permite
+  `appConfig.llmProvider: ollama`, pero no expone `OLLAMA_CHAT_MODEL`, solo descarga `bge-m3` y con el
+  límite de 2 CPU de Ollama una respuesta supera el tope de 120 s. Incluye la fricción del mismo flujo:
+  `demo-bootstrap.ps1` imprime "DEMO LISTA" sin esperar a Keycloak ni a Ollama, y re-correr
+  `demo:ingest` omite las fuentes `failed` diciendo "quedaron en cola". **Chico**. Prueba de
+  instalación limpia de `instalacion-local-reproducible`, 2026-11-25.
 
 ## Proceso
 
@@ -323,6 +394,26 @@ verificó que siguiera abierto.
 - [ ] **X-03** Registrar los nuevos requerimientos de UAT. Engram #3293, 2026-10-22.
 - Estructural, sin arreglo de nuestro lado: no hay receipts nativos de review (los lineages nunca
   pasan de la génesis). No se fabrican.
+
+## Futuro (no planificado)
+
+Capacidades de un RAG corporativo que hoy no corresponden. Se anotan con la condición que las
+volvería necesarias. Relevamiento contra lineamientos de RAG corporativo, 2026-11-26.
+
+- [ ] **F-01** Grafo de conocimiento (entidades y relaciones: cliente, proyecto, módulo, consultor)
+  para preguntas que no están escritas en ningún párrafo ("¿qué clientes tienen el módulo X?",
+  "¿quién implementó Y?"). Requisito previo: que las fuentes tengan autor, que hoy no existe
+  (BB32 de `use-cases/06-desarrollo-it.md`). Se reconsidera con un corpus mayor o con una fuente
+  estructurada conectada (CRM, OpenProject).
+- [ ] **F-02** Text-to-SQL sobre datos estructurados. Hoy la guarda de agregación **rechaza** esas
+  preguntas a propósito. Exige SQL de solo lectura que respete la RLS y la matriz Área × Nivel. Se
+  reconsidera si aparece un caso concreto con un data warehouse o métricas de OpenProject/CRM.
+- [ ] **F-03** Indexado de código por AST (tree-sitter). Los usuarios actuales no preguntan sobre
+  código; aplicaría solo si se indexaran scripts de SuiteScript, caso no relevado.
+- [ ] **F-04** Herencia de ACLs de Drive. Hoy el permiso sale de la carpeta P/R/C de cada Área y de
+  la matriz Área × Nivel, no de lo compartido en Drive. Se vuelve **necesaria** apenas se indexe una
+  fuente con permisos por persona (Drive personal, canales privados de Slack, proyectos de OpenProject
+  con miembros): sin ella, el RAG mostraría lo que en el origen no se puede ver. **Grande** (permisos).
 
 ## Cerrados
 

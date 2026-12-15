@@ -1,5 +1,7 @@
 # Roadmap de Implementación — Mobeats Knowledge Platform
 
+> **Documento histórico** (plan de la v0.1.0). Backlog vigente: [`pendientes.md`](pendientes.md).
+
 | Campo | Valor |
 |-------|-------|
 | Versión | 0.1.0 |

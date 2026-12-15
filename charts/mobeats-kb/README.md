@@ -11,8 +11,8 @@
 | `values.yaml` | Defaults comunes | — |
 | `values-local.yaml` | Docker Desktop K8s (servicios in-cluster) | **Keycloak** (local, first-party template) |
 | `values-local-minimal.yaml` | Perfil RAM-restringido para dev diario (<16GB) | Keycloak deshabilitado (RAM) |
-| `values-dev.yaml` | EKS `dev` — el que efectivamente se usa en el `helm upgrade` de `infra/secrets/README.md` Fase E | **Google Workspace** (`accounts.google.com`, dominios `tekiio.com.ar`/`tekiio.com`) |
-| `values-aws.yaml` | Perfil genérico de servicios gestionados de AWS | — |
+| `values-dev.yaml` | EKS `dev` — el que efectivamente se usa en el `helm upgrade` de `infra/secrets/README.md` Fase E | **Google Workspace** (`accounts.google.com`, dominios `tekiio.com.ar`/`tekiio.com`/`tekiio.com.uy`) |
+| `values-aws.yaml` | Perfil genérico de servicios gestionados de AWS. **Referencia sin desplegar**: todavía no existe un entorno de producción ni ningún despliegue que lo use | — |
 
 **Keycloak es el IdP LOCAL, no el de la nube.** El chart sigue empaquetando
 `templates/keycloak-deployment.yaml` / `keycloak-service.yaml` / `keycloak-realm-configmap.yaml`

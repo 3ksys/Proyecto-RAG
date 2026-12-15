@@ -277,7 +277,7 @@ tasks:
       - powershell -ExecutionPolicy Bypass -File scripts/demo-bootstrap.ps1
 
   demo:ingest:
-    desc: "Ingesta docs al RAG (worker OFF → upload a MinIO → worker ON → sync pass). Uso: task demo:ingest -- ./apps/backend/sample-docs/*.docx"
+    desc: "Ingesta docs al RAG vía la API de upload. Sin args ingesta apps/backend/demo-docs/*. Uso: task demo:ingest -- ./ruta/doc.pdf [-CollectionId <uuid>]"
     cmds:
       - powershell -ExecutionPolicy Bypass -File scripts/demo-ingest.ps1 {{.CLI_ARGS}}
 

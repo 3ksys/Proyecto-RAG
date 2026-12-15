@@ -4,10 +4,10 @@ Esta guía levanta los **data-services en K8s** (Docker Desktop) y corre el **ba
 con `uvicorn` en local** contra ellos vía `port-forward`. Es el camino rápido para
 iterar y probar el flujo RAG sin buildear imágenes ni desplegar las app-pods del chart.
 
-> Por qué no las app-pods del chart: las deployments `api`/`worker`/`rag`/`frontend`
-> hoy quedan en `ImagePullBackOff` (imagen no buildeada) y `rag` en `CrashLoopBackOff`
-> (`mobeats_kb.rag` no tiene `__main__.py`). Para Path A las **ignoramos** y corremos
-> el backend localmente. (Cerrar eso es el "local-run wiring" de Path B / prerequisito B8.)
+> Path A es el bucle de desarrollo del backend. Para ver la plataforma completa (api, worker y
+> frontend DENTRO del cluster, con login) usar la demo: `task demo:bootstrap` (ver el `README.md`
+> raíz y `docs/setup/local-demo-runbook.md`). En Path A las app-pods del chart sobran: se apagan
+> en el paso 2 y el api/worker corren en el host.
 
 ---
 
@@ -35,7 +35,7 @@ Esto evita el ruido de `ImagePullBackOff`/`CrashLoop` y libera RAM. Corremos el 
 task pf:postgres     # localhost:5432
 task pf:opensearch   # localhost:9200
 task pf:valkey       # localhost:6379
-task pf:minio        # localhost:9000 (+ 9001 consola)
+task pf:minio        # localhost:9000 (solo API S3)
 task pf:keycloak     # localhost:8080   (target nuevo)
 task pf:ollama       # localhost:11434  (target nuevo)
 ```
@@ -48,11 +48,13 @@ kubectl exec -it deploy/mobeats-kb-ollama -n mobeats-kb-local -- ollama pull bge
 
 ## 5. Crear el `.env` del backend
 `pydantic-settings` no auto-carga `.env`; los targets `backend:migrate`/`backend:dev`
-lo inyectan con `uv run --env-file .env`. Creá `apps/backend/.env` con esto
-(valores dev = `charts/mobeats-kb/values-local.yaml` → `secrets.*`; solo cambiá la API key):
+lo inyectan con `uv run --env-file .env`. La plantilla es `apps/backend/.env.example`
+(`cp apps/backend/.env.example apps/backend/.env`), que trae las tres opciones de LLM
+(Anthropic, Vertex Gemini, Ollama) comentadas. Referencia del contenido
+(valores dev = `charts/mobeats-kb/values-local.yaml` → `secrets.*`; solo cambiá la credencial del LLM):
 
 ```dotenv
-# LLM (REQUERIDO — único sin default)
+# LLM — requerido según LLM_PROVIDER (default: claude). Alternativas en .env.example
 ANTHROPIC_API_KEY=sk-ant-REEMPLAZAR
 LLM_MODEL=claude-sonnet-4-6
 
@@ -99,9 +101,9 @@ APP_ENV=local
 ```
 task backend:migrate   # uv run --env-file .env alembic upgrade head
 ```
-`alembic upgrade head` corre TODAS las migraciones pendientes (12 al momento de escribir
-esto — empiezan en B2 RLS multi-tenant / B3 sources-chunks / B4 embedding HNSW, e incluyen
-el schema de identidad `users`/`role_grants`/`areas`). Crea los roles `mobeats_app` y
+`alembic upgrade head` corre TODAS las migraciones pendientes (27 al 2026-11-24 — empiezan en
+B2 RLS multi-tenant / B3 sources-chunks / B4 embedding HNSW, e incluyen el schema de identidad
+`users`/`areas`, el rename `projects` → `collections` y el modelo de acceso MVP1). Crea los roles `mobeats_app` y
 `mobeats_identity` (ver `IDENTITY_DATABASE_URL` arriba).
 
 ## 7. Correr el backend
@@ -114,9 +116,15 @@ API en `http://localhost:8000` · OpenAPI en `/docs`.
 El realm local ya trae un **user de test sembrado** + `directAccessGrants` habilitado en
 `mobeats-frontend` (SOLO local; AWS/dev usa Google Workspace como IdP, ver
 `docs/setup/auth-access.md`) → sacás token con un curl. Credenciales:
-- user **`analyst-local`** / pass **`analyst-local-dev`** · rol `analyst` (READ + WRITE)
+- user **`analyst-local`** / pass **`analyst-local-dev`** · email `analyst-local@mobeats.test`
 - `org_id` = `00000000-0000-0000-0000-0000000000a1`
-- `project_id` = `00000000-0000-0000-0000-0000000000b1` (usalo en el body de `/query`, `/sources`)
+- La autorización NO viaja en el token: se resuelve en Postgres por email. Antes del primer
+  login hay que sembrar la matriz y dar de alta al usuario como Admin (sin eso, `/me` da 401):
+  ```
+  task backend:seed:tenant
+  task backend:seed:matrix
+  task backend:admin:bootstrap
+  ```
 
 > ⚠️ Requiere que Keycloak importe el realm ACTUALIZADO. Si tu cluster ya estaba arriba con el
 > realm viejo: `task down && task up`, o borrá el realm `mobeats` en la consola y reiniciá el
@@ -130,7 +138,10 @@ TOKEN=$(curl -s \
 echo "$TOKEN"   # pegalo en /docs (Authorize) o usalo en curl con -H "Authorization: Bearer $TOKEN"
 ```
 
-(Alternativa PKCE real: `cd apps/frontend && npm run dev` → login con `analyst-local` en localhost:3000.)
+(El login PKCE real desde el frontend —`cd apps/frontend && npm run dev`— hoy falla en local: el
+intercambio en `POST /auth/session` responde `401 unauthorized_client`. Ver T-10 en
+[`docs/planning/pendientes.md`](../planning/pendientes.md). El token por password grant de arriba
+sí funciona contra la API.)
 
 > **Gotcha del issuer:** si el token trae `iss` con el hostname in-cluster
 > (`http://mobeats-kb-keycloak:8080/...`), la validación contra `OIDC_ISSUER=localhost:8080`
@@ -138,19 +149,24 @@ echo "$TOKEN"   # pegalo en /docs (Authorize) o usalo en curl con -H "Authorizat
 > del Keycloak a `localhost:8080`.
 
 ## 9. Ejercitar el flujo
-Primer smoke de `/query` (con `$TOKEN` del §8 y el `project_id` sembrado):
+Primer smoke de `/query` (con `$TOKEN` del §8; sin `scope_kind` la consulta es General, o sea
+todo lo que el usuario alcanza):
 ```
 curl -s -X POST http://localhost:8000/query \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"project_id":"00000000-0000-0000-0000-0000000000b1","question":"hola","top_k":10}' | jq
+  -d '{"question":"hola","top_k":10}' | jq
 ```
-Con la DB vacía responde 200 con `confidence: 0.0` y `sources: []` (no-hits) — confirma que auth +
-RBAC + el grafo RAG + Ollama/OpenSearch/Postgres están cableados. Para datos reales: `POST
-/projects/00000000-0000-0000-0000-0000000000b1/sources` (alta de fuente) o ingestá un doc, y volvé a consultar.
+Sin documentos ingestados no hay fuentes que citar. Para datos reales, con el worker corriendo
+(`task backend:worker`), subir documentos por la API:
+```
+task backend:seed:source -- demo-docs/guia-de-bienvenida.md demo-docs/politica-de-viajes.md
+```
+(rutas relativas a `apps/backend`; usa `POST /collections/{id}/sources/upload`) y volver a consultar.
 
 ---
 
-### Pendientes conocidos del local-run (Path B / B8)
-Inyección de env + secret de Anthropic en las deployments, gate `rag.enabled` + `rag/__main__.py`,
-Job de migración Alembic, build/push de imagen, fix del `livenessProbe` de OpenSearch en minimal,
-y un user de test sembrado + `directAccessGrants` para CI. Ver `discovery/local-run-wiring-gap` en engram.
+### Pendientes conocidos del local-run
+El deployment `rag` del chart (detrás de `rag.enabled`, apagado por defecto) arranca
+`python -m mobeats_kb.rag`, que no tiene `__main__`: no habilitarlo. El resto de los pendientes del
+entorno local (login, T-10; generación sin Vertex, T-11) está en
+[`docs/planning/pendientes.md`](../planning/pendientes.md).
