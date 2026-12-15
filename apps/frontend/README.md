@@ -55,9 +55,14 @@ un rebuild de la imagen, no alcanza con reiniciar el pod:
 | `NEXT_PUBLIC_OIDC_ISSUER` | Issuer del IdP (Keycloak local / Google en dev) |
 | `NEXT_PUBLIC_OIDC_CLIENT_ID` | Client ID OIDC (mismo valor que `auth.audience` del backend) |
 | `NEXT_PUBLIC_OIDC_REDIRECT_URI` | Callback de login |
+| `NEXT_PUBLIC_QUERY_STREAMING` | Opcional. `false` apaga el streaming de respuestas (kill switch); cualquier otro valor lo deja activo |
+| `NEXT_PUBLIC_E2E_TEST` | Opcional. Lo pone Playwright (`playwright.config.ts`): expone `authStore` en `window` para los tests e2e |
+| `NEXT_PUBLIC_DEV_AUTOLOGIN` | Opcional, **solo demo**. `true` hace auto-login con password grant contra Keycloak (S-03 en `docs/planning/pendientes.md`) |
+| `NEXT_PUBLIC_DEV_USERNAME` / `NEXT_PUBLIC_DEV_PASSWORD` | Opcionales, **solo demo**. Usuario del auto-login; por defecto el usuario local `analyst-local` |
 
-Ver `.gitlab/ci/build.yml` para los valores de `dev` y `Dockerfile` para cómo se inyectan
-como `build-arg`.
+Plantilla con los valores del cluster local: [`.env.example`](.env.example) (copiar a `.env.local`
+para `npm run dev`). Ver `.gitlab/ci/build.yml` para los valores de `dev` y `Dockerfile` para cómo
+se inyectan como `build-arg`.
 
 ## Local vs dev — el IdP cambia
 
