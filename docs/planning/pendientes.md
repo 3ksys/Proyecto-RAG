@@ -324,7 +324,7 @@ verificó que siguiera abierto.
 - [ ] **S-14** La password del rol `mobeats_app` está commiteada y es la vigente en el RDS de dev en
   AWS. Aparece en: `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/versions/20260603_0001_a1b2c3d4e5f6_rls_multitenant.py`
   (`_APP_PASSWORD`), `infra/secrets/40-external-secret-app.yaml`, `apps/backend/src/mobeats_kb/api/settings.py`
-  (DSN por defecto de `APP_DATABASE_URL`), `charts/mobeats-kb/templates/secrets.yaml` e `infra/secrets/README.md`;
+  (DSN por defecto de `APP_DATABASE_URL`), `apps/backend/.env.example`, `charts/mobeats-kb/templates/secrets.yaml` e `infra/secrets/README.md`;
   además la citan los runbooks de `docs/setup/` y `scripts/demo-*.ps1` para el cluster local. Hay que
   rotarla en RDS **antes de dar acceso al repo** a terceros. El historial de git la conserva, así que el
   arreglo es la rotación, no reescribir el historial. Después, sacar el valor por defecto del código
