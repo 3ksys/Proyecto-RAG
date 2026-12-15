@@ -38,7 +38,9 @@ Runner: `uv run pytest apps/backend/tests/ -k "storage or s3" -v --tb=short`
 
 ### Requirement: storageport-adaptador-s3
 
-MUST existir `S3StorageAdapter` que implementa `StoragePort` (`put_object`, `get_object`, `delete_object`) usando la API S3 (compatible con MinIO y AWS S3). `aioboto3` (o `boto3` en modo sync si aplica) MUST ser la única dependencia de storage, importada SOLO dentro del adaptador. El dominio/aplicación MUST depender solo del `StoragePort` ABC.
+MUST existir `S3StorageAdapter` que implementa `StoragePort` (`put_object`, `get_object`, `delete_object`, `open_object`) usando la API S3 (compatible con MinIO y AWS S3). `aioboto3` (o `boto3` en modo sync si aplica) MUST ser la única dependencia de storage, importada SOLO dentro del adaptador. El dominio/aplicación MUST depender solo del `StoragePort` ABC.
+
+(Previously, `inventario-documentos-por-cliente`: el puerto tenía tres operaciones, sin `open_object`.)
 
 #### Scenario: put_object sube bytes al bucket
 
@@ -109,3 +111,42 @@ El adaptador MUST propagar errores de storage como excepciones tipadas (no como 
 - **WHEN** se llama cualquier operación
 - **THEN** se lanza `StorageUnavailableError` (excepción del dominio)
 - _Verificación pytest:_ `test_connection_error_raises_storage_unavailable`
+
+### Requirement: open-object-entrega-el-objeto-por-bloques
+
+`open_object(bucket, key)` MUST devolver un `StoredObject` con `content_length` (del objeto en S3) y
+`chunks`, un iterador asíncrono de bloques de a lo sumo 64 KiB cuya concatenación es exactamente el
+objeto, y `close()`, una corrutina **idempotente** que libera el cuerpo subyacente aunque la iteración
+no haya empezado nunca. MUST NOT leer el objeto completo en memoria. Una clave inexistente MUST lanzar
+`StorageKeyNotFoundError` **al abrir**, antes de entregar ningún bloque; un error de conexión MUST
+lanzar `StorageUnavailableError`. Si el consumidor deja de iterar, el cuerpo subyacente MUST cerrarse: el consumidor MUST llamar a
+`close()` (cierra el cuerpo una sola vez aunque se llame varias veces, y también cuando nunca se leyó
+ningún bloque), porque ligar el cierre solo al generador filtraría la conexión justo en ese caso.
+
+#### Scenario: los bloques reconstruyen el objeto y respetan el tamaño máximo
+
+- **GIVEN** un objeto de 200 KiB en MinIO
+- **WHEN** se abre con `open_object` y se iteran los bloques
+- **THEN** ningún bloque supera 64 KiB, la concatenación es byte a byte el objeto y `content_length == 204800`
+- _Verificación pytest (integración, MinIO):_ `test_open_object_streams_bounded_chunks_that_rebuild_the_object`
+
+#### Scenario: una clave inexistente falla al abrir
+
+- **GIVEN** un bucket sin la clave pedida
+- **WHEN** se llama `open_object`
+- **THEN** lanza `StorageKeyNotFoundError` sin haber entregado ningún bloque
+- _Verificación pytest (integración):_ `test_open_object_missing_key_raises_before_any_chunk`
+
+#### Scenario: abandonar la iteración cierra el cuerpo
+
+- **GIVEN** un objeto abierto con `open_object`
+- **WHEN** el consumidor lee un bloque y cierra el iterador
+- **THEN** el cuerpo de la respuesta S3 queda cerrado
+- _Verificación pytest (unit):_ `test_open_object_closes_the_body_when_iteration_stops`
+
+#### Scenario: close sin haber iterado libera el cuerpo, y es idempotente
+
+- **GIVEN** un objeto abierto con `open_object` del que no se leyó ningún bloque
+- **WHEN** el consumidor llama a `close()`
+- **THEN** el cuerpo de la respuesta S3 se cierra exactamente una vez; una segunda llamada no lo cierra de nuevo
+- _Verificación pytest (unit):_ `test_open_object_closes_the_body_when_nothing_was_read` (cierre sin iterar) y `test_open_object_closes_the_body_when_iteration_stops` (idempotencia)

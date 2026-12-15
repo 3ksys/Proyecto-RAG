@@ -625,3 +625,159 @@ describe("ConversationListItem — reopening intent", () => {
     expect(reopen).toHaveBeenCalledWith("c-1");
   });
 });
+
+// ---------------------------------------------------------------------------
+// inventario-documentos-por-cliente — download from the chat
+// (chat-query §la-descarga-desde-el-chat-se-cancela-al-desmontar)
+// ---------------------------------------------------------------------------
+
+describe("ChatPanel — inventory download", () => {
+  const SOURCE_ID = "3f2c1a9e-0b1d-4c2e-9f00-123456789abc";
+  const INVENTORY = `Estos son los documentos de clientes:\n\n- [BRD Ripio.pdf](#kb-source/${SOURCE_ID})`;
+  let createObjectURL: ReturnType<typeof vi.fn>;
+  let revokeObjectURL: ReturnType<typeof vi.fn>;
+  let clicks: string[];
+
+  beforeEach(() => {
+    createObjectURL = vi.fn(() => "blob:fake-1");
+    revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    clicks = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicks.push(this.download);
+    });
+  });
+
+  /** Asks, lets a `meta, final` stream land the inventory, returns the panel handle. */
+  async function inventoryAnswered() {
+    const stream = queueStream();
+    const utils = renderPanel();
+    await ask("¿qué documentos hay de clientes?");
+    stream.emit({ event: "meta", data: META });
+    stream.final(response({ answer: INVENTORY, sources: [], confidence: null }));
+    const button = await screen.findByRole("button", { name: "Descargar BRD Ripio.pdf" });
+    return { ...utils, button };
+  }
+
+  it("test_final_only_inventory_answer_renders_with_download_buttons", async () => {
+    const { container } = await inventoryAnswered();
+    expect(screen.getByRole("button", { name: "Descargar BRD Ripio.pdf" })).toBeInTheDocument();
+    // sources=[] and no deltas: no pill, no chips, no source cards
+    expect(screen.queryByTestId("fuentes-pill")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-testid^="cite-chip"]')).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+  });
+
+  it("test_download_wiring_saves_the_file_with_the_server_filename", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("x", {
+          status: 200,
+          headers: { "Content-Disposition": "attachment; filename*=UTF-8''BRD%20L%C3%B3pez.pdf" },
+        })
+      )
+    );
+    const { button } = await inventoryAnswered();
+    await userEvent.setup().click(button);
+    await waitFor(() => expect(clicks).toEqual(["BRD López.pdf"]));
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake-1");
+    const [url] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toContain(`/sources/${SOURCE_ID}/download`);
+  });
+
+  it("test_download_errors_show_voseo_toasts_for_404_and_429", async () => {
+    const problem = (status: number) =>
+      JSON.stringify({ type: "about:blank", title: "x", status, detail: "detalle del servidor" });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(problem(404), { status: 404, headers: { "Content-Type": "application/problem+json" } })
+        )
+        .mockResolvedValueOnce(
+          new Response(problem(429), {
+            status: 429,
+            headers: { "Content-Type": "application/problem+json", "Retry-After": "42" },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(problem(429), { status: 429, headers: { "Content-Type": "application/problem+json" } })
+        )
+    );
+    const { button } = await inventoryAnswered();
+    const user = userEvent.setup();
+
+    await user.click(button);
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "No tenés acceso a este documento o ya no está disponible."
+      )
+    );
+
+    await user.click(button);
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Hiciste muchas descargas seguidas. Probá de nuevo en 42 segundos."
+      )
+    );
+
+    await user.click(button);
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Hiciste muchas descargas seguidas. Probá de nuevo en un rato."
+      )
+    );
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("test_download_503_shows_a_voseo_toast_not_the_english_server_detail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            type: "about:blank",
+            title: "Service Unavailable",
+            status: 503,
+            detail: "Storage is temporarily unavailable.",
+          }),
+          { status: 503, headers: { "Content-Type": "application/problem+json" } }
+        )
+      )
+    );
+    const { button } = await inventoryAnswered();
+    await userEvent.setup().click(button);
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "No pudimos traer el documento ahora. Probá de nuevo en unos minutos."
+      )
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Storage is temporarily unavailable");
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("test_panel_unmount_aborts_the_in_flight_download", async () => {
+    let release: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockReturnValue(new Promise<Response>((res) => (release = res)))
+    );
+    const { button, unmount } = await inventoryAnswered();
+    await userEvent.setup().click(button);
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(init.signal?.aborted).toBe(false);
+
+    unmount();
+    expect(init.signal?.aborted).toBe(true);
+    await act(async () => {
+      release(new Response("x", { status: 200 }));
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(clicks).toEqual([]);
+  });
+});

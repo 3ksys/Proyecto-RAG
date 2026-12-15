@@ -258,6 +258,7 @@ def _history_turn(*provenance: str) -> dict[str, Any]:
         "question": "previous question",
         "answer": "previous answer",
         "source_collection_ids": tuple(provenance),
+        "cited_sources": (),
     }
 
 

@@ -58,7 +58,8 @@ class QueryKnowledgeUseCase:
 
     Flow (delegated to build_graph):
     1. query_analyzer  — classify intent, extract filters (LLM tool call). Intent
-       may be "query", "validate", or "aggregate" (tabular-aggregation-guard).
+       may be "query", "validate", "aggregate" (tabular-aggregation-guard) or
+       "inventory" (inventario-documentos-por-cliente).
        CONCURRENTLY with it, the composite retrieval node runs, in order
        (paralelo-retrieval-y-conteo-fuentes):
     2. embedder        — embeds the question. The vector stays in the graph state:
@@ -71,6 +72,9 @@ class QueryKnowledgeUseCase:
        other intent (the port is never called).
     6. generator OR aggregate_decline — grounded answer synthesis with
        citations, OR the static refusal response when the guard declines.
+    7. client_inventory — (inventory intent only, when enabled) a deterministic
+       Markdown listing of the client documents of the turn's scope, read from SQL:
+       no generator, no sources, ``confidence`` None, no ``usage``.
 
     Confidence is propagated as-is from the reranker (None if graph doesn't set it;
     0.0 if the reranker finds no chunks). We do NOT convert None -> 0.0 here.
@@ -91,7 +95,11 @@ class QueryKnowledgeUseCase:
     (optional, defaults to None) and `aggregate_guard_enabled` (defaults to
     True) are the tabular-aggregation-guard's port + D6 kill switch — both
     defaulted the same way `fast_llm` is, so existing callers that omit them
-    are unaffected.
+    are unaffected. `client_inventory_reader` (defaults to None) and
+    `inventory_enabled` (defaults to False) are the client inventory's port and
+    kill switch (inventario-documentos-por-cliente D3): a caller that does not
+    pass them keeps today's behavior, and both composition roots (T1 and the
+    evaluation runner) pass them from the resolved `QueryTuning`.
     """
 
     def __init__(
@@ -103,6 +111,8 @@ class QueryKnowledgeUseCase:
         fast_llm: Any | None = None,
         source_format_reader: Any | None = None,
         aggregate_guard_enabled: bool = True,
+        client_inventory_reader: Any | None = None,
+        inventory_enabled: bool = False,
     ) -> None:
         self._embedding = embedding
         self._search = search
@@ -115,6 +125,9 @@ class QueryKnowledgeUseCase:
         # fast_llm above — construction never requires them (backward compatible).
         self._source_format_reader = source_format_reader
         self._aggregate_guard_enabled = aggregate_guard_enabled
+        # inventario-documentos-por-cliente D3: same pattern, port + kill switch.
+        self._client_inventory_reader = client_inventory_reader
+        self._inventory_enabled = inventory_enabled
 
     async def stream(
         self,
@@ -129,11 +142,12 @@ class QueryKnowledgeUseCase:
 
         Yields, in order: ``Sources`` at most once and only on the generator path,
         zero or more ``Delta``, and exactly one final ``Completed`` whose state is
-        what ``execute()`` returns. The aggregate-decline and validator paths yield
-        only ``Completed``. A pipeline exception propagates as itself (never wrapped
-        in an event). Arguments: see ``execute()``; ``history`` holds the visible
-        prior turns already prepared for a prompt (``rag.history.build_history``) --
-        non-empty selects the follow-up topology (the analyzer rewrites first).
+        what ``execute()`` returns. The aggregate-decline, client-inventory and
+        validator paths yield only ``Completed``. A pipeline exception propagates as
+        itself (never wrapped in an event). Arguments: see ``execute()``; ``history``
+        holds the visible prior turns already prepared for a prompt
+        (``rag.history.build_history``) -- non-empty selects the follow-up topology
+        (the analyzer rewrites first).
         """
         graph = build_graph(
             llm=self._llm,
@@ -144,6 +158,8 @@ class QueryKnowledgeUseCase:
             generator_llm=self._fast_llm,
             source_format_reader=self._source_format_reader,
             aggregate_guard_enabled=self._aggregate_guard_enabled,
+            client_inventory_reader=self._client_inventory_reader,
+            inventory_enabled=self._inventory_enabled,
             followup=bool(history),
         )
         initial_state = {

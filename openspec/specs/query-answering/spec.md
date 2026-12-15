@@ -909,9 +909,11 @@ Este requirement no redefine ese gate.
 `QueryKnowledgeUseCase.stream(...)` MUST ser un iterador asíncrono que produce, en orden:
 `Sources(sources)` a lo sumo una vez y sólo en el camino del generador, cero o más `Delta(text)`, y
 exactamente un `Completed(state)` final con el mismo estado que devolvería `execute`. Los caminos
-`aggregate_decline` y validator MUST producir sólo `Completed`. Una excepción del pipeline MUST
-propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin importar
+`aggregate_decline`, `client_inventory` y validator MUST producir sólo `Completed`. Una excepción del
+pipeline MUST propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin importar
 `mobeats_kb.infrastructure`.
+
+(Previously, `inventario-documentos-por-cliente`: no existía el camino `client_inventory`.)
 
 #### Scenario: el camino del generador produce Sources, Deltas y Completed
 
@@ -926,6 +928,13 @@ propagarse con su clase (no envuelta en un evento). El use case MUST seguir sin 
 - **WHEN** se consume `uc.stream(...)`
 - **THEN** el único evento es `Completed` con `sources == []` y `confidence is None`
 - _Verificación pytest (unit):_ `test_use_case_stream_aggregate_decline_yields_only_completed`
+
+#### Scenario: un inventario produce sólo Completed
+
+- **GIVEN** un grafo que resuelve por `client_inventory`
+- **WHEN** se consume `uc.stream(...)`
+- **THEN** el único evento es `Completed` con `sources == []`, `confidence is None` y sin `usage`
+- _Verificación pytest (unit):_ `test_use_case_stream_client_inventory_yields_only_completed`
 
 ---
 
@@ -949,6 +958,15 @@ repregunta posterior fallaría igual. Cada turno del historial MUST llevar su pr
 (`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`); un turno
 omitido no llegó al prompt y su procedencia MUST NOT sumarse. Ningún prompt MUST llevar esa
 procedencia.
+Cada turno del historial MUST llevar también `cited_sources`: los nombres que su respuesta citaba,
+extraídos de la respuesta persistida **antes** de quitar los marcadores y de truncar, con todas las
+formas que se eliminan (`[source: X]`, `[source_url: X]` y las legadas `(source: X)` /
+`(fuente: X)`, con un nivel de paréntesis balanceados en X). Cada nombre MUST ir sin espacios
+alrededor y cortado a 200 caracteres; los vacíos MUST descartarse; los repetidos MUST aparecer una
+sola vez, en el orden de su primera aparición; y MUST conservarse a lo sumo los primeros 10 por
+turno. Un turno omitido por respuesta vacía sigue omitido. Esos nombres MUST entrar sólo al bloque
+de historial del analyzer y MUST NOT entrar a los mensajes del generador: el generador no debe ver
+una cita ausente de las fuentes del turno actual.
 `history_turns = 0` MUST significar sin historial, sin reescritura y topología paralela. Una consulta
 nueva (sin `conversation_id`) MUST NOT leer historial.
 
@@ -1009,21 +1027,61 @@ nueva (sin `conversation_id`) MUST NOT leer historial.
 - **THEN** no se ejecuta la lectura de historial, el analyzer no recibe historial y el grafo usa la topología paralela
 - _Verificación pytest (integración):_ `test_zero_history_turns_disables_history_and_rewrite`
 
+#### Scenario: los nombres citados se extraen de todas las formas de marcador
+
+- **GIVEN** una respuesta previa con `[source: a.pdf]`, `[SOURCE_URL : b.md]`, `(source: c.xlsx)` y `(fuente: informe (1).pdf)`
+- **WHEN** se arma el historial
+- **THEN** `cited_sources` es `("a.pdf", "b.md", "c.xlsx", "informe (1).pdf")` y la respuesta queda igual que antes, sin marcadores
+- _Verificación pytest (unit):_ `test_history_extracts_cited_sources_from_every_marker_form`, `test_history_strips_every_marker_form_the_frontend_parses`
+
+#### Scenario: los nombres citados se deduplican en orden de aparición
+
+- **GIVEN** una respuesta que cita `b.pdf`, `a.pdf`, otra vez `b.pdf` con espacios, `a.pdf` en forma legada y un marcador vacío
+- **WHEN** se arma el historial
+- **THEN** `cited_sources` es `("b.pdf", "a.pdf")`
+- _Verificación pytest (unit, mutación de la deduplicación):_ `test_history_cited_sources_are_deduplicated_in_first_appearance_order`
+
+#### Scenario: los nombres citados tienen tope de cantidad y de largo
+
+- **GIVEN** una respuesta que cita un nombre de 300 caracteres y 12 nombres distintos más
+- **WHEN** se arma el historial
+- **THEN** `cited_sources` tiene 10 nombres: el primero cortado a 200 caracteres y los 9 siguientes en orden
+- _Verificación pytest (unit):_ `test_history_cited_sources_are_capped_in_count_and_length`
+
+#### Scenario: los nombres citados salen de la respuesta sin truncar
+
+- **GIVEN** una respuesta cuya única cita queda más allá de `history_answer_max_chars`
+- **WHEN** se arma el historial
+- **THEN** la respuesta entra truncada y `cited_sources` igual nombra ese documento
+- _Verificación pytest (unit):_ `test_history_cited_sources_come_from_the_untruncated_answer`
+
+#### Scenario: los nombres citados llegan al analyzer y nunca al generador
+
+- **GIVEN** dos turnos previos que citan `lopez-hermanos.pdf` y `condiciones (2).pdf`
+- **WHEN** se renderiza el historial para el analyzer y para el generador
+- **THEN** el bloque del analyzer lista los nombres de cada turno en `cited_sources`, y ningún mensaje del generador contiene esos nombres
+- _Verificación pytest (unit, mutación obligatoria: agregar los nombres a `history_messages`):_ `test_history_block_carries_cited_sources_but_history_messages_never_do`
+
 ---
 
 ### Requirement: los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto
 
 `history_turns` (0..10, default 3), `history_answer_max_chars` (200..8000, default 2000),
-`streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15) y
-`turn_max_duration_s` (30..120, default 120; el máximo es el default por decisión del usuario, porque dimensiona el presupuesto de apagado) MUST obtenerse de un único puerto asíncrono indexado
-por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por request** en el
-handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los **dos** transportes
-(`/query` y `/query/stream`): el nombre es neutro porque el techo no es del streaming
-(`TURN_MAX_DURATION_S` / `turnMaxDurationS` en el chart). El tope de su rango dimensiona el
+`streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15),
+`turn_max_duration_s` (30..120, default 120; el máximo es el default por decisión del usuario, porque
+dimensiona el presupuesto de apagado) e `inventory_enabled` (default `true`; env
+`INVENTORY_INTENT_ENABLED`, expuesto en el ConfigMap del chart) MUST obtenerse de un único puerto
+asíncrono indexado por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por
+request** en el handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los
+**dos** transportes (`/query` y `/query/stream`): el nombre es neutro porque el techo no es del
+streaming (`TURN_MAX_DURATION_S` / `turnMaxDurationS` en el chart). El tope de su rango dimensiona el
 presupuesto de apagado del pod (`query-streaming §una-desconexion-del-cliente-no-pierde-el-turno`):
 subirlo obliga a redimensionar ese presupuesto. Ningún nodo del grafo ni adaptador MUST leer settings por su cuenta. Un
 valor fuera de rango MUST rechazarse al construir la configuración, no recortarse en silencio.
-La implementación inicial MAY leer variables de entorno.
+La implementación inicial MAY leer variables de entorno. `inventory_enabled` MUST llegar a
+`build_graph` como valor; `ValidateTestCaseUseCase` MUST pasar `False` sin consultar el puerto.
+
+(Previously, `inventario-documentos-por-cliente`: el puerto no exponía `inventory_enabled`.)
 
 #### Scenario: un valor fuera de rango falla al construir
 
@@ -1045,6 +1103,20 @@ La implementación inicial MAY leer variables de entorno.
 - **WHEN** corre una repregunta por `/query/stream`
 - **THEN** `for_org` se llamó exactamente una vez, con el `org_id` de los claims
 - _Verificación pytest (integración):_ `test_query_tuning_is_resolved_once_per_request_from_claims_org`
+
+#### Scenario: inventory_enabled tiene default verdadero y se lee del entorno
+
+- **GIVEN** el entorno sin `INVENTORY_INTENT_ENABLED`, y luego con `INVENTORY_INTENT_ENABLED=false`
+- **WHEN** se resuelve `QueryTuning`
+- **THEN** `inventory_enabled` es `True` y luego `False`
+- _Verificación pytest (unit):_ `test_query_tuning_inventory_enabled_defaults_true_and_reads_env`
+
+#### Scenario: validate_test_case nunca habilita el inventario
+
+- **GIVEN** un `build_graph` espiado
+- **WHEN** corre `ValidateTestCaseUseCase`
+- **THEN** `build_graph` recibió `inventory_enabled=False`
+- _Verificación pytest (unit):_ `test_validate_test_case_builds_the_graph_without_inventory`
 
 ---
 
@@ -1079,3 +1151,30 @@ persistirse en `conversation_messages`. La prohibición de llevar la reescritura
 - **THEN** ningún evento contiene la clave `retrieval_question` ni el literal `REESCRITURA-CENTINELA`
 - **AND** la fila del turno en `conversation_messages` tampoco contiene el literal
 - _Verificación pytest:_ `test_query_stream_events_never_carry_the_retrieval_question`
+
+### Requirement: el-reader-del-inventario-corre-sobre-la-conexion-de-t1
+
+El composition root de T1 (`api/query_turn.py`) MUST construir el `ClientInventoryReaderPort` sobre la
+**misma** conexión de T1, **después** de `set_tenant_guc`, igual que los adaptadores de retrieval. El
+reader MUST NOT abrir otra conexión ni otra transacción, y MUST NOT ejecutar escrituras.
+
+#### Scenario: el GUC se arma antes de la primera consulta del inventario
+
+- **GIVEN** espías de `set_tenant_guc` y del reader de inventario
+- **WHEN** corre un turno clasificado `inventory`
+- **THEN** `set_tenant_guc` se llamó antes que el reader, sobre la misma conexión
+- _Verificación pytest (unit):_ `test_inventory_reader_runs_on_the_t1_connection_after_the_guc`
+
+### Requirement: inventory-response-has-a-distinct-shape
+
+Cuando el grafo resuelve por `client_inventory`, `QueryKnowledgeUseCase.execute` MUST retornar el
+`answer` determinístico, `sources: []`, `confidence: None` y sin `usage`. Como en el rechazo por
+agregación, `confidence: None` mantiene la respuesta distinguible del caso sin hits (`0.0`), que es
+el que dispara el aviso "Sin contexto de fuentes" en el frontend.
+
+#### Scenario: execute retorna la forma del inventario
+
+- **GIVEN** un grafo falso que resuelve por `client_inventory`
+- **WHEN** `await uc.execute(...)`
+- **THEN** el resultado tiene `sources == []`, `confidence is None`, ninguna clave `usage` con valor, y `answer` es el del nodo
+- _Verificación pytest (unit):_ `test_execute_returns_the_inventory_shape`

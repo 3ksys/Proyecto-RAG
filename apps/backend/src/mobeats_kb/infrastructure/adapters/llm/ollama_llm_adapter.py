@@ -107,7 +107,8 @@ class OllamaLLMAdapter(LLMPort):
 
         Returns the JSON object produced under the chosen tool's ``input_schema``
         — the structured-output equivalent of Anthropic's ``tool_use`` ``.input``.
-        Raises ``LLMResponseError`` if the content is not a JSON object.
+        Raises ``LLMResponseError`` if the content is not a JSON object or the output was
+        truncated (``done_reason == "length"``).
         """
         schema = self._schema_for(tools, tool_choice)
         with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
@@ -122,6 +123,11 @@ class OllamaLLMAdapter(LLMPort):
             }
             data = await self._post_chat(body)
             self._set_usage_attrs(span, data, t0)
+            if data.get("done_reason") == "length":
+                raise LLMResponseError(
+                    "generate_tool: output truncated at max_tokens "
+                    f"({self._max_tokens}); the structured output is incomplete"
+                )
             content = self._extract_content(data)
             try:
                 parsed: Any = json.loads(content)

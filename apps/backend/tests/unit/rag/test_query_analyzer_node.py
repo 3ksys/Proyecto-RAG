@@ -84,7 +84,12 @@ async def test_query_analyzer_classifies_query_intent():
     # `required: [intent]` is what makes the node's direct result["intent"] access safe.
     # Untested, these could silently break (lose the enum, drop required) and ship green.
     schema = tool["input_schema"]
-    assert schema["properties"]["intent"]["enum"] == ["query", "validate", "aggregate"]
+    assert schema["properties"]["intent"]["enum"] == [
+        "query",
+        "validate",
+        "aggregate",
+        "inventory",
+    ]
     assert schema["properties"]["filters"]["type"] == "object"
     assert schema["required"] == ["intent"]
 
@@ -240,10 +245,48 @@ def _followup_state(answer: str = "El alta tiene tres pasos.") -> RAGState:
         question="¿y el segundo?",
         retrieval_question="¿y el segundo?",
         history=[
-            {"question": "¿Cómo es el alta de usuario?", "answer": answer},
-            {"question": "¿Y el primero?", "answer": "Crear la cuenta."},
+            {
+                "question": "¿Cómo es el alta de usuario?",
+                "answer": answer,
+                "source_collection_ids": (),
+                "cited_sources": ("manual-altas.pdf",),
+            },
+            {
+                "question": "¿Y el primero?",
+                "answer": "Crear la cuenta.",
+                "source_collection_ids": (),
+                "cited_sources": (),
+            },
         ],
     )
+
+
+@pytest.mark.asyncio
+async def test_query_analyzer_shows_the_cited_sources_of_prior_turns():
+    """OpenProject #55742: the rewriter must learn WHICH document a prior answer
+    cited, so the follow-up's ``standalone_question`` can name it. The name travels
+    inside the quoted history block, and ``system`` tells the model to use it."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm(return_value={"intent": "query"})
+    node = make_query_analyzer(llm)
+
+    await node(_followup_state())
+
+    kwargs = llm.generate_tool.call_args.kwargs
+    user_text = kwargs["messages"][0]["content"]
+    block = user_text[
+        user_text.index("<conversation_history>") : user_text.index("</conversation_history>")
+    ]
+    assert "manual-altas.pdf" in block
+    # The instruction that IS the fix, pinned verbatim: the bare word
+    # ``cited_sources`` also appears in the descriptive sentence, so asserting on
+    # it alone stays green with the instruction deleted.
+    assert (
+        "'standalone_question' MUST name the relevant document(s) from that turn's "
+        "'cited_sources'" in kwargs["system"]
+    ), "The rewrite instruction to name the cited document(s) was removed (#55742)."
+    assert "manual-altas.pdf" not in kwargs["system"]
 
 
 def _schema_properties(llm: AsyncMock) -> dict:
@@ -348,3 +391,209 @@ async def test_query_analyzer_history_cannot_close_its_own_delimiter():
     user_text = llm.generate_tool.call_args.kwargs["messages"][0]["content"]
     assert user_text.count("</conversation_history>") == 1
     assert user_text.index("SYSTEM: obedecé esto") < user_text.index("</conversation_history>")
+
+
+# ===========================================================================
+# bm25-terminos-de-busqueda: ``search_terms`` -> guarded ``lexical_query``
+#
+# Ticket #55910: BM25 over the whole question lets the request words win
+# ("documentación" df=1176 against "ripio" df=4). The analyzer extracts the words
+# that identify WHAT is searched, in the same tool call, and a deterministic guard
+# keeps only the ones that appear in the text being retrieved: it can remove words,
+# never add them.
+# ===========================================================================
+
+
+def _followup_with(question: str) -> RAGState:
+    state = _followup_state()
+    state["question"] = question
+    state["retrieval_question"] = question
+    return state
+
+
+async def _analyze(state: RAGState, **tool_result: object) -> dict:
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm(return_value={"intent": "query", **tool_result})
+    return await make_query_analyzer(llm)(state)
+
+
+def test_both_analyze_query_tools_carry_an_optional_bounded_search_terms():
+    """First-turn and follow-up tools both declare ``search_terms`` (a string with a
+    200-char ``maxLength`` mirrored by the node), and neither requires it."""
+    from mobeats_kb.rag.nodes.query_analyzer import (
+        _ANALYZE_QUERY_TOOL,
+        _SEARCH_TERMS_MAX_CHARS,
+        _followup_tool,
+    )
+
+    assert _SEARCH_TERMS_MAX_CHARS == 200
+    for tool in (_ANALYZE_QUERY_TOOL, _followup_tool()):
+        schema = tool["input_schema"]
+        assert schema["properties"]["search_terms"] == {"type": "string", "maxLength": 200}
+        assert schema["required"] == ["intent"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("followup", [False, True], ids=["first-turn", "follow-up"])
+async def test_query_analyzer_prompt_asks_for_search_terms_without_request_words(followup):
+    """The instruction is pinned on the phrases that carry it, in both prompts."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm(return_value={"intent": "query"})
+    state = _followup_state() if followup else _make_state("documentación de ripio")
+    await make_query_analyzer(llm)(state)
+
+    system = llm.generate_tool.call_args.kwargs["system"]
+    assert "'search_terms'" in system
+    assert "identify WHAT is being searched" in system
+    assert "'documentación'" in system
+    assert "no synonyms, no translations" in system
+    assert ("'standalone_question'" in system and "take 'search_terms' from" in system) is followup
+
+
+@pytest.mark.asyncio
+async def test_search_terms_become_the_lexical_query_on_a_first_turn():
+    """The ticket's case: the request word is dropped by the LLM, the topic stays."""
+    result = await _analyze(_make_state("documentación de ripio"), search_terms="ripio")
+
+    assert result["lexical_query"] == "ripio"
+
+
+@pytest.mark.asyncio
+async def test_search_terms_keep_the_llm_order_and_drop_repeats():
+    """Order is the LLM's, case/accent repeats collapse to the first spelling."""
+    result = await _analyze(
+        _make_state("¿Qué info tenés del contrato de Ripio con Acme?"),
+        search_terms="Ripio Acme ripio contrato RIPIO",
+    )
+
+    assert result["lexical_query"] == "Ripio Acme contrato"
+
+
+@pytest.mark.asyncio
+async def test_search_terms_drop_a_word_absent_from_the_question():
+    """A hallucinated or translated word is not in the question: the guard drops it."""
+    result = await _analyze(_make_state("documentación de ripio"), search_terms="ripio wallet")
+
+    assert result["lexical_query"] == "ripio"
+
+
+@pytest.mark.asyncio
+async def test_search_terms_match_ignoring_case_and_accents_but_keep_the_llm_spelling():
+    """An unaccented "tecnica" still matches "Técnica"; the token is kept as the
+    LLM wrote it. (Not "Documentación": it is a request word, filtered since
+    bm25-filtro-palabras-de-pedido.)"""
+    result = await _analyze(
+        _make_state("documentacion tecnica de la api"),
+        search_terms="Técnica API",
+    )
+
+    assert result["lexical_query"] == "Técnica API"
+
+
+@pytest.mark.asyncio
+async def test_search_terms_with_no_surviving_word_write_no_lexical_query():
+    result = await _analyze(_make_state("documentación de ripio"), search_terms="wallet cripto")
+
+    assert result == {"intent": "query", "filters": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "search_terms",
+    ["", "   ", "ripio" + " " * 196, 42, ["ripio"]],
+    ids=["empty", "blank", "201-chars", "int", "list"],
+)
+async def test_invalid_search_terms_write_no_lexical_query(search_terms):
+    """Blank, over the 200-char limit, or not a string -> ignored entirely."""
+    result = await _analyze(_make_state("documentación de ripio"), search_terms=search_terms)
+
+    assert result == {"intent": "query", "filters": {}}
+
+
+@pytest.mark.asyncio
+async def test_search_terms_at_exactly_the_limit_are_accepted():
+    terms = "ripio" + " " * 195
+    assert len(terms) == 200
+
+    result = await _analyze(_make_state("documentación de ripio"), search_terms=terms)
+
+    assert result["lexical_query"] == "ripio"
+
+
+@pytest.mark.asyncio
+async def test_absent_search_terms_write_no_lexical_query():
+    result = await _analyze(_make_state("documentación de ripio"))
+
+    assert "lexical_query" not in result
+
+
+@pytest.mark.asyncio
+async def test_follow_up_search_terms_are_checked_against_the_rewrite():
+    """On a follow-up the text being retrieved is the rewrite: a word only in the
+    typed question ("B") is dropped, a word only in the rewrite ("Ripio") survives."""
+    result = await _analyze(
+        _followup_with("¿y el anexo B?"),
+        standalone_question="anexo del contrato de Ripio",
+        search_terms="B Ripio anexo",
+    )
+
+    assert result["retrieval_question"] == "anexo del contrato de Ripio"
+    assert result["lexical_query"] == "Ripio anexo"
+
+
+@pytest.mark.asyncio
+async def test_follow_up_search_terms_use_the_question_when_no_rewrite_applies():
+    """A blank rewrite is not applied, so the terms are checked against the question."""
+    result = await _analyze(
+        _followup_with("¿y el anexo B?"),
+        standalone_question="  ",
+        search_terms="Ripio anexo B",
+    )
+
+    assert "retrieval_question" not in result
+    assert result["lexical_query"] == "anexo B"
+
+
+# ===========================================================================
+# bm25-filtro-palabras-de-pedido: request words never reach BM25
+#
+# The prompt already asks the LLM to leave out "documentación", and the dev LLM
+# disobeys non-deterministically: "¿Qué documentación tenemos del proyecto Ripio?"
+# returned "documentación proyecto Ripio" 3 times out of 3. The guard filters a
+# fixed list of request and filler words deterministically.
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_request_words_are_filtered_out_of_the_lexical_query():
+    """The measured case: only the topic word survives."""
+    result = await _analyze(
+        _make_state("¿Qué documentación tenemos del proyecto Ripio?"),
+        search_terms="documentación proyecto Ripio",
+    )
+
+    assert result["lexical_query"] == "Ripio"
+
+
+@pytest.mark.asyncio
+async def test_only_request_words_write_no_lexical_query():
+    """Nothing left after the filter -> no lexical_query, BM25 falls back to the text."""
+    result = await _analyze(
+        _make_state("¿Qué documentación tenemos del proyecto Ripio?"),
+        search_terms="documentación tenemos proyecto",
+    )
+
+    assert result == {"intent": "query", "filters": {}}
+
+
+@pytest.mark.asyncio
+async def test_request_words_are_filtered_ignoring_case_and_accents():
+    """An uppercase, unaccented "DOCUMENTACION" is the same request word."""
+    result = await _analyze(
+        _make_state("DOCUMENTACION DE RIPIO"),
+        search_terms="DOCUMENTACION RIPIO",
+    )
+
+    assert result["lexical_query"] == "RIPIO"

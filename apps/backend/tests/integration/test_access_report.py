@@ -61,7 +61,7 @@ from tests.support.postgres_endpoint import (
 
 pytestmark = pytest.mark.integration
 
-_PG_IMAGE = "pgvector/pgvector:pg16"
+_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"

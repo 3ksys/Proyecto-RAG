@@ -91,6 +91,7 @@ from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.session_token_adapter import (
     RS256SessionTokenAdapter,
 )
+from mobeats_kb.infrastructure.adapters.cache.valkey_rate_limiter import ValkeyRateLimiter
 from mobeats_kb.infrastructure.adapters.drive.http_drive_adapter import HttpDriveAdapter
 from mobeats_kb.infrastructure.adapters.drive.wif_credentials import (
     DriveWifConfig,
@@ -141,6 +142,7 @@ from mobeats_kb.ports.invitation_mailer_port import InvitationMailerPort
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.query_tuning_port import QueryTuningPort
 from mobeats_kb.ports.queue_port import QueuePort
+from mobeats_kb.ports.rate_limit_port import RateLimitPort
 from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.ports.storage_port import StoragePort
 
@@ -177,6 +179,26 @@ def get_queue_port(request: Request) -> QueuePort:
 # ---------------------------------------------------------------------------
 # Auth port (B2.4)
 # ---------------------------------------------------------------------------
+
+
+def get_rate_limiter(request: Request) -> RateLimitPort:
+    """Return the Valkey rate limiter over the connection pool the app already owns.
+
+    First rate limiter of the backend (inventario-documentos-por-cliente, D21). It reuses
+    ``app.state.arq_pool`` (created by the lifespan for the queue; an ``ArqRedis`` is a
+    ``redis.asyncio.Redis``), so it adds no connection and no setting. Each call returns a
+    new, stateless adapter around the SAME pool.
+
+    Tests override this dependency (``app.dependency_overrides[get_rate_limiter]``) and need
+    no Valkey: the override is applied before any request reaches the dependency.
+    """
+    arq_pool = getattr(request.app.state, "arq_pool", None)
+    if arq_pool is None:
+        raise RuntimeError(
+            "ArqRedis pool not initialized. Ensure the app lifespan has started "
+            "(api/main.py lifespan) or override get_rate_limiter in test fixtures."
+        )
+    return ValkeyRateLimiter(arq_pool)
 
 
 @lru_cache(maxsize=1)

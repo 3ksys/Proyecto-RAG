@@ -20,6 +20,13 @@
  *   - ConfidenceBadge + UsageBadge (unless `actions` is provided — see below)
  *   - "Sin contexto de fuentes" notice when confidence===0 && sources===[] && answer!=null
  *
+ * SINGLE SANCTIONED LINK EXCEPTION (inventario-documentos-por-cliente, chat-query
+ * §render-answer-y-sources-como-citaciones): an answer's markdown link whose href is
+ * EXACTLY `#kb-source/<uuid>` (`KB_SOURCE_HREF`, anchored at both ends) is the internal
+ * download token of a client-document inventory. It is never an `<a>`: with
+ * `onDownloadSource` a `<button>` that calls it with the id, without it inert text.
+ * Every other href — including a near-miss fragment — renders as before.
+ *
  * Fase 7 (WU-7b) additive props (design.md Decisión 3 — "sin props = DOM de hoy",
  * every prior consumer/test keeps working unmodified):
  *   - `onOpenSources?: (group?: number) => void`: turns the pill from a plain
@@ -44,7 +51,7 @@
  * Spec: render-answer-y-sources-como-citaciones + frontera-arquitectonica-componentes-puros
  *       R-CT-01, R-CT-02, R-ST-02, answer-sources-drawer-opens-without-new-fetch,
  *       la-cita-inline-abre-el-panel-en-su-grupo
- * Props: answer, sources, confidence, usage?, onOpenSources?, actions? — pure, no store
+ * Props: answer, sources, confidence, usage?, onOpenSources?, onDownloadSource?, actions? — pure, no store
  * access, no HTTP.
  */
 
@@ -72,12 +79,68 @@ interface MessageBubbleProps {
    * group `n` (fragmentos-en-panel-de-fuentes).
    */
   onOpenSources?: (group?: number) => void;
+  /**
+   * Called with the `source_id` of an inventory download token (`#kb-source/<uuid>`).
+   * Present => the token is a download `<button>`; absent => inert text.
+   */
+  onDownloadSource?: (sourceId: string) => void;
   /** Replaces the ConfidenceBadge+UsageBadge row when provided (Fase 7/WU-7b). */
   actions?: React.ReactNode;
 }
 
 /** Opens the sources panel on a citation's group; absent when no panel is wired. */
 type OpenCitation = ((group: number) => void) | undefined;
+
+/** Starts a download for an inventory token's source id; absent when none is wired. */
+type DownloadSource = ((sourceId: string) => void) | undefined;
+
+/**
+ * The ONLY link shape MessageBubble intercepts. Anchored at BOTH ends: `^` rejects a
+ * prefixed href, `$` rejects `/extra` or any suffix. The capture group is the id.
+ */
+const KB_SOURCE_HREF = /^#kb-source\/([0-9a-f-]{36})$/;
+
+/** Plain text of a React subtree — for the button's accessible name. */
+function textOf(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (React.isValidElement(node)) return textOf((node.props as { children?: React.ReactNode }).children);
+  return "";
+}
+
+const LINK_CLASS = "text-primary underline";
+
+/**
+ * Markdown link renderer: the inventory token becomes a download button (or inert text),
+ * any other href keeps today's styled `<a>`.
+ */
+function makeLink(onDownload: DownloadSource): React.FC<AnyHtmlProps> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const Link: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
+    const href = (rest as React.AnchorHTMLAttributes<HTMLAnchorElement>).href;
+    const match = href === undefined ? null : KB_SOURCE_HREF.exec(href);
+    if (!match) {
+      return React.createElement(
+        "a",
+        { ...rest, className: mergeClass(LINK_CLASS, rest.className) },
+        children
+      );
+    }
+    if (!onDownload) return <span>{children}</span>;
+    return (
+      <button
+        type="button"
+        aria-label={`Descargar ${textOf(children)}`}
+        onClick={() => onDownload(match[1])}
+        className={`${LINK_CLASS} text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+      >
+        {children}
+      </button>
+    );
+  };
+  Link.displayName = "KbSourceLink";
+  return Link;
+}
 
 /** What a text node needs to resolve its tokens: the groups, and the unresolved side table. */
 interface CitationTokens {
@@ -263,7 +326,11 @@ const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
   </div>
 );
 
-function makeMarkdownComponents(tokens: CitationTokens, onOpen: OpenCitation): Components {
+function makeMarkdownComponents(
+  tokens: CitationTokens,
+  onOpen: OpenCitation,
+  onDownload: DownloadSource
+): Components {
   const cite = (Tag: keyof React.JSX.IntrinsicElements, className: string) =>
     makeCitationWrapper(Tag, tokens, className, onOpen);
   return {
@@ -294,8 +361,9 @@ function makeMarkdownComponents(tokens: CitationTokens, onOpen: OpenCitation): C
     ) as Components["pre"],
     table: ScrollableTable as Components["table"],
     // `href` is whatever react-markdown's default `urlTransform` left (a `javascript:`
-    // URL is emptied); only the styling is added — nothing new is allowed.
-    a: makeStyled("a", "text-primary underline") as Components["a"],
+    // URL is emptied); only the styling is added — the single new kind is the exact
+    // `#kb-source/<uuid>` download token (see `makeLink`).
+    a: makeLink(onDownload) as Components["a"],
   };
 }
 
@@ -313,6 +381,7 @@ export function MessageBubble({
   confidence,
   usage,
   onOpenSources,
+  onDownloadSource,
   actions,
 }: MessageBubbleProps) {
   // R-ST-02: "Sin contexto de fuentes" — no KB context was found
@@ -343,6 +412,13 @@ export function MessageBubble({
     onOpenSourcesRef.current = onOpenSources;
   });
   const hasSourcesPanel = onOpenSources !== undefined;
+  // Same ref pattern for the download callback: only its presence changes what the
+  // token IS (button vs inert text), so only presence is a memo dependency.
+  const onDownloadSourceRef = React.useRef(onDownloadSource);
+  React.useEffect(() => {
+    onDownloadSourceRef.current = onDownloadSource;
+  });
+  const hasDownload = onDownloadSource !== undefined;
   // Citations are resolved on the RAW answer, BEFORE markdown (citas-antes-del-markdown):
   // a Drive filename's `_…_` pairs would otherwise be parsed as emphasis and split the
   // marker across nodes. react-markdown receives inert tokens; the wrappers swap them
@@ -358,9 +434,10 @@ export function MessageBubble({
     () =>
       makeMarkdownComponents(
         { groupCount: documentCount, unresolved: JSON.parse(unresolvedKey) as string[] },
-        hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
+        hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined,
+        hasDownload ? (sourceId: string) => onDownloadSourceRef.current?.(sourceId) : undefined
       ),
-    [documentCount, hasSourcesPanel, unresolvedKey]
+    [documentCount, hasSourcesPanel, hasDownload, unresolvedKey]
   );
 
   return (

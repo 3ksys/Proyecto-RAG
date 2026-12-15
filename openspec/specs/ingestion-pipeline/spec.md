@@ -565,3 +565,40 @@ restaurado contradice al cambio de agosto.
 > (`test_manual_source_ingestion_produces_chunks_with_metadata`,
 > `test_raw_saved_to_minio_before_chunks_persisted`), documentadas en la observación 1 de arriba.
 > Ninguna otra se perdió y ninguna se inventó.
+
+### Requirement: el-exito-de-la-ingesta-encola-la-extraccion-de-clientes-best-effort
+
+Cuando `ingest_source` termina con éxito (la fuente quedó `completed` y la transacción de ingesta
+commiteó), el worker MUST encolar el job `extract_source_clients` con `org_id` y `source_id`, salvo
+que `CLIENT_EXTRACTION_ENABLED` esté apagado. El encolado MUST ocurrir **después** del commit y del
+log de éxito, y cualquier excepción al encolar MUST capturarse, registrarse como WARNING y **no**
+propagarse: el resultado de la ingesta MUST seguir siendo éxito. Una ingesta que falla, que aborta por
+borrado o que queda `pending_parser` MUST NOT encolar la extracción.
+
+#### Scenario: una falla al encolar no hace fallar la ingesta
+
+- **GIVEN** una ingesta exitosa y un `ctx["redis"]` falso cuyo encolado lanza excepción
+- **WHEN** termina `ingest_source`
+- **THEN** el job reporta éxito, la fuente queda `completed` y hay un WARNING
+- _Verificación pytest (unit):_ `test_ingest_success_survives_a_failing_extraction_enqueue`
+
+#### Scenario: una ingesta exitosa encola exactamente una extracción
+
+- **GIVEN** una ingesta exitosa con el switch encendido
+- **WHEN** termina `ingest_source`
+- **THEN** se encoló exactamente un `extract_source_clients` con ese `org_id` y `source_id`
+- _Verificación pytest (unit):_ `test_ingest_success_enqueues_one_client_extraction`
+
+#### Scenario: una ingesta fallida o abortada no encola
+
+- **GIVEN** una ingesta que termina `failed`, y otra que aborta porque la fuente fue borrada
+- **WHEN** terminan
+- **THEN** ninguna encoló `extract_source_clients`
+- _Verificación pytest (unit):_ `test_failed_or_aborted_ingest_does_not_enqueue_extraction`
+
+#### Scenario: con el switch apagado no se encola
+
+- **GIVEN** `CLIENT_EXTRACTION_ENABLED=false` y una ingesta exitosa
+- **WHEN** termina `ingest_source`
+- **THEN** no se encoló nada
+- _Verificación pytest (unit):_ `test_ingest_does_not_enqueue_extraction_when_disabled`

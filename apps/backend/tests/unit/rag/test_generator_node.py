@@ -451,8 +451,14 @@ _HISTORY = [
         "question": "¿Cómo es el alta de usuario?",
         "answer": "Tiene tres pasos.",
         "source_collection_ids": (),
+        "cited_sources": (),
     },
-    {"question": "¿Y el primero?", "answer": "Crear la cuenta.", "source_collection_ids": ()},
+    {
+        "question": "¿Y el primero?",
+        "answer": "Crear la cuenta.",
+        "source_collection_ids": (),
+        "cited_sources": (),
+    },
 ]
 
 
@@ -509,7 +515,14 @@ async def test_generator_passes_an_instruction_inside_a_prior_answer_as_conversa
 
     await node(
         _followup_state(
-            [{"question": "¿Qué dice el manual?", "answer": injected, "source_collection_ids": ()}]
+            [
+                {
+                    "question": "¿Qué dice el manual?",
+                    "answer": injected,
+                    "source_collection_ids": (),
+                    "cited_sources": (),
+                }
+            ]
         )
     )
 

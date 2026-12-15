@@ -66,6 +66,68 @@ class IngestRetryRequested(Exception):
         self.defer_seconds = defer_seconds
 
 
+class _StatusTrackingRepo:
+    """Delegates to the chunk repository and remembers the LAST source status it was told to write.
+
+    WHY. ``IngestDocumentUseCase.execute`` returns ``None`` for a completed source and also for
+    a parse failure, an empty text and a transcript parked in ``pending_transcription``, and
+    ``run_ingest_source`` reports ``ok`` for all four. The client-extraction hook must run only
+    for a source that ended ``completed``, so it asks the one place that knows: the status the
+    use case last wrote. ``execute()``'s return value is a contract other tests pin, so it is
+    not changed to carry this.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.last_status: str | None = None
+
+    async def update_source_status(
+        self, source_id: str, status: str, error_message: str | None = None
+    ) -> None:
+        self.last_status = status
+        await self._inner.update_source_status(source_id, status, error_message=error_message)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+async def _enqueue_client_extraction(ctx: dict[str, Any], *, org_id: str, source_id: str) -> None:
+    """Enqueue ``extract_source_clients`` for a source that just completed — NEVER raises.
+
+    Called AFTER the ingest transaction committed and its success was logged, so nothing here
+    can undo or fail the ingest: any ``Exception`` is a WARNING (a source whose extraction is
+    not enqueued simply stays "pending" for the catalog and is picked up by the backfill).
+    ``BaseException`` (cancellation) is deliberately not caught.
+    """
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.workers.extract_clients import EXTRACT_CLIENTS_TASK
+
+    try:
+        if not get_settings().client_extraction_enabled:
+            return
+        redis = ctx.get("redis")
+        if redis is None:
+            logger.warning(
+                "client extraction not enqueued (no queue connection in ctx): "
+                "org_id=%s source_id=%s",
+                org_id,
+                source_id,
+            )
+            return
+        from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
+
+        await ArqQueueAdapter(redis).enqueue(
+            EXTRACT_CLIENTS_TASK, {"org_id": org_id, "source_id": source_id}
+        )
+    except Exception as exc:  # noqa: BLE001 — best effort by design (D6)
+        logger.warning(
+            "client extraction not enqueued (ingest unaffected): org_id=%s source_id=%s error=%r",
+            org_id,
+            source_id,
+            exc,
+        )
+
+
 def _embedding_throttled_retry_defer_s(job_try: int) -> int:
     """Defer for the retry that follows try ``job_try`` (1-based); the last value repeats."""
     index = min(max(job_try, 1), len(EMBEDDING_THROTTLED_RETRY_DEFERS_S)) - 1
@@ -224,6 +286,9 @@ async def run_ingest_source(
     # None on normal completion; ABORTED_SOURCE_DELETED_STATUS if a fence tripped.
     execute_result: str | None = None
 
+    # Set inside the pipeline transaction; read after it committed (client-extraction hook).
+    completion_tracker: _StatusTrackingRepo | None = None
+
     # FINDING-2 FIX: wrap the data transaction so that StorageError and DB errors
     # also result in source status='failed' rather than leaving the source 'queued'.
     #
@@ -362,6 +427,7 @@ async def run_ingest_source(
                 await set_tenant_guc(conn, claims)
 
                 repo = SQLAChunkRepository(conn)
+                completion_tracker = _StatusTrackingRepo(repo)
                 parser_factory = ParserFactory()
 
                 # B4.6: Use BgeTokenCounter from ctx (loaded at startup) or fall back to
@@ -398,7 +464,7 @@ async def run_ingest_source(
                     storage=storage,
                     parser_factory=parser_factory,
                     chunking_service=chunking_service,
-                    chunk_repo=repo,
+                    chunk_repo=completion_tracker,  # type: ignore[arg-type]
                     raw_bucket=raw_bucket,
                     embedding_port=embedding_port,
                     search_port=search_port,
@@ -593,6 +659,10 @@ async def run_ingest_source(
             source_id,
             source_type,
         )
+        # D6: AFTER the commit and the success log, and only for a source that ended
+        # `completed` (a parse failure / empty text / pending transcription also reach here).
+        if completion_tracker is not None and completion_tracker.last_status == "completed":
+            await _enqueue_client_extraction(ctx, org_id=org_id, source_id=source_id)
 
     return {
         "status": "ok",

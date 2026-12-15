@@ -632,6 +632,69 @@ def require_admin_subject_many() -> Callable[..., Awaitable[AuthorizedCollection
     return _dep
 
 
+@dataclass(frozen=True)
+class AuthorizedContentReader:
+    """What ``require_content_reader()`` hands the handler: the identity and the set.
+
+    Same mould as ``AuthorizedScope`` / ``AuthorizedCollections``: the decision and
+    the set it was taken against come out of one call, so the handler cannot read a
+    wider set than the one resolved for this request.
+
+    Attributes:
+        claims: the verified identity.
+        collection_ids: the collections the caller may read RIGHT NOW (the full
+            resolved set, ADR-038), never the ones a conversation selected.
+    """
+
+    claims: Claims
+    collection_ids: tuple[str, ...]
+
+
+def require_content_reader() -> Callable[..., Awaitable[AuthorizedContentReader]]:
+    """Dependency factory: authenticated caller plus the collections they may read.
+
+    The SIXTH form of authorization decision
+    (inventario-documentos-por-cliente, design D16; api-endpoints
+    §get-sources-download-esta-fuera-de-la-superficie-de-gestion-de-fuentes). One
+    route uses it: ``GET /sources/{source_id}/download``.
+
+    WHY A FACTORY OF ITS OWN
+    ------------------------
+    - ``require()`` resolves a ``collection_id`` from the REQUEST. This route has
+      none, and must not: with the collection in the path, "collection not granted"
+      would be a 403 and "no such source" a 404, which is an existence oracle.
+    - ``require_admin_subject()`` demands the Admin. Downloading is content READING,
+      open to anyone authorized to see the source (product decision 5).
+    - ``require_scope()`` authorizes the SELECTED scope of a turn. Selection is not
+      an authorization boundary (D17).
+    Written as a flag on one of those, ``grep require_content_reader`` would stop
+    returning exactly this route, and the guardrail could not tell it apart.
+
+    WHAT IT DECIDES, AND WHAT IT LEAVES TO THE HANDLER
+    --------------------------------------------------
+    Only the half that depends on the CALLER: a non-empty ``sub`` (an empty one
+    cannot be audited or rate-limited per user, so it is refused here, before the
+    handler, with the generic 403 of ``require_admin_subject_many``) and the resolved
+    ``profile.collection_ids``. The half that depends on the ROW (live, and its
+    collection in that set) needs a read under the org GUC and is
+    ``RbacService.can_read_source_content``, called by the handler.
+
+    Raises:
+        ForbiddenError: empty ``sub`` (generic message).
+        Unauthenticated callers get the 401 of ``get_current_claims`` first.
+    """
+
+    async def _dep(
+        claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
+    ) -> AuthorizedContentReader:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        return AuthorizedContentReader(claims=claims, collection_ids=profile.collection_ids)
+
+    return _dep
+
+
 def require_org(permission: str) -> Callable[..., Awaitable[Claims]]:
     """Dependency factory: autorizar contra un permiso de ADMINISTRACION del llamante.
 

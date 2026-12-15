@@ -87,6 +87,26 @@ async def test_generate_tool_uses_schema_and_parses_json(httpx_mock: HTTPXMock) 
 
 
 @pytest.mark.anyio
+async def test_generate_tool_raises_when_the_output_is_truncated(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        method="POST",
+        url=_CHAT_URL,
+        json={
+            "message": {"content": json.dumps({"clients": []})},
+            "done": True,
+            "done_reason": "length",
+        },
+    )
+    with pytest.raises(LLMResponseError, match="truncated at max_tokens"):
+        await _adapter().generate_tool(
+            system="s",
+            messages=[{"role": "user", "content": "q"}],
+            tools=[_TOOL],
+            tool_choice={"type": "tool", "name": "analyze_query"},
+        )
+
+
+@pytest.mark.anyio
 async def test_generate_tool_invalid_json_raises(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         method="POST", url=_CHAT_URL, json={"message": {"content": "not json {"}, "done": True}

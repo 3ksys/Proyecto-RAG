@@ -277,7 +277,8 @@ async def test_evaluate_answers_builds_the_use_case_like_the_query_turn() -> Non
             fast_llm=graph["llm"],
             embedding=graph["embedding"],
             search=graph["search"],
-            tuning=QueryTuning(),
+            # NON-default, so a hard-coded ``True`` in either composition shows up.
+            tuning=QueryTuning(inventory_enabled=False),
             transport="json",
         )
         plan = TurnPlan(
@@ -293,7 +294,9 @@ async def test_evaluate_answers_builds_the_use_case_like_the_query_turn() -> Non
         t1_state = await turn._retrieve_and_generate(plan, lambda _e: None)
         turn.finish()
         # The tool, on the same fakes.
-        result = await _runner(_ports(graph=graph)).run(_dataset(("one", 1)), runs=1)
+        result = await _runner(
+            _ports(tuning=QueryTuning(inventory_enabled=False), graph=graph)
+        ).run(_dataset(("one", 1)), runs=1)
 
     assert t1_state["answer"], "control: T1 really ran the turn"
     assert result.runs[0].cases[0].turns[0].error is None, "control: the tool ran the turn"
@@ -301,6 +304,7 @@ async def test_evaluate_answers_builds_the_use_case_like_the_query_turn() -> Non
     assert sorted(tool) == sorted(t1), "same kwarg names"
     assert _kwargs_shape(tool) == _kwargs_shape(t1), "same type per kwarg"
     assert tool["aggregate_guard_enabled"] is t1["aggregate_guard_enabled"] is False
+    assert tool["inventory_enabled"] is t1["inventory_enabled"] is False
 
 
 @pytest.mark.asyncio
@@ -636,7 +640,10 @@ async def test_a_turn_that_exceeds_the_turn_ceiling_is_recorded_as_an_error() ->
 
     # ``QueryTuning`` validates the ceiling to 30-120 s: a plain object carries a tiny one.
     tuning = SimpleNamespace(
-        history_turns=3, history_answer_max_chars=2000, turn_max_duration_s=0.05
+        history_turns=3,
+        history_answer_max_chars=2000,
+        turn_max_duration_s=0.05,
+        inventory_enabled=True,
     )
     hanging = _HangingUseCase(hang_on="a-q1")
     ports = RunnerPorts(**{**_ports().__dict__, "tuning": _Tuning(tuning)})  # type: ignore[arg-type]

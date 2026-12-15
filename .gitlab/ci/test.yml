@@ -63,7 +63,7 @@ test:backend:
     OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
   services:
     # pgvector (no postgres pelado): la migración B4 usa el tipo `vector`.
-    - name: pgvector/pgvector:pg16
+    - name: pgvector/pgvector:0.8.1-pg16
       alias: postgres
     - name: valkey/valkey:8.0
       alias: valkey

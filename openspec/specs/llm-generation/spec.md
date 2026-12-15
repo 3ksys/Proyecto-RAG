@@ -168,6 +168,12 @@ resultado estructurado) del PRIMER bloque `tool_use` encontrado en `.content`.
 Si no hay ningun bloque `tool_use` en la respuesta, MUST lanzar `LLMResponseError`
 (no retornar `None` ni un dict vacio — el caller espera structured output garantizado).
 
+Si la respuesta termino por truncamiento (`stop_reason == "max_tokens"` en `ClaudeAdapter` y
+`BedrockAdapter`; `done_reason == "length"` en `OllamaLLMAdapter`), el metodo MUST lanzar
+`LLMResponseError` con un mensaje que nombre el truncamiento **antes** de retornar el `input` de
+cualquier bloque `tool_use`: el SDK descarta el JSON parcial y entrega `{}`, que un caller no puede
+distinguir de un resultado vacio valido.
+
 Este metodo es el contrato para `query_analyzer` (clasifica intencion + filtros) y
 `validator` (retorna `{"is_valid": bool, "issues": list[str]}`). Ambos nodos dependen
 de este comportamiento.
@@ -205,6 +211,28 @@ de este comportamiento.
 - **WHEN** `await adapter.generate_tool(system="sys", messages=[], tools=tools, tool_choice=tool_choice)`
 - **THEN** el mock fue llamado con `tools=tools` y `tool_choice=tool_choice` exactamente
 - _Verificacion pytest:_ `test_generate_tool_passes_tools_and_tool_choice_to_sdk`
+
+#### Scenario: generate_tool con respuesta truncada por max_tokens lanza LLMResponseError
+
+- **GIVEN** un mock que retorna `stop_reason = "max_tokens"` y `.content = [Block(type="tool_use", id="c1", name="t", input={})]`
+- **WHEN** `await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})` en `ClaudeAdapter` o en `BedrockAdapter`
+- **THEN** lanza `LLMResponseError` cuyo mensaje nombra el truncamiento a `max_tokens`
+- **AND** NOT retorna el `input` vacio
+- _Verificacion pytest (unit, mutacion: quitar el chequeo de `stop_reason` en `BedrockAdapter`):_ `test_generate_tool_raises_when_the_output_is_truncated_at_max_tokens` (en `test_bedrock_adapter.py` y en `test_claude_adapter.py`)
+
+#### Scenario: una respuesta de tool_use completa no se confunde con truncamiento
+
+- **GIVEN** un mock que retorna `stop_reason = "tool_use"` y un bloque `tool_use` con `input = {"clients": []}`
+- **WHEN** `await adapter.generate_tool(...)`
+- **THEN** retorna `{"clients": []}`
+- _Verificacion pytest (unit):_ `test_generate_tool_returns_the_input_when_the_stop_reason_is_tool_use` (en `test_bedrock_adapter.py` y en `test_claude_adapter.py`)
+
+#### Scenario: Ollama con done_reason length lanza LLMResponseError
+
+- **GIVEN** una respuesta de `/api/chat` con `done_reason = "length"` y un contenido JSON cortado o valido
+- **WHEN** `await adapter.generate_tool(...)` en `OllamaLLMAdapter`
+- **THEN** lanza `LLMResponseError` cuyo mensaje nombra el truncamiento
+- _Verificacion pytest (unit):_ `test_generate_tool_raises_when_the_output_is_truncated`
 
 ---
 

@@ -181,11 +181,13 @@ async def test_rag_pipeline_span_nesting_all_spans_share_trace_id(
 
     # --- (b) Nodos RAG tienen parent == rag.pipeline ---
     # rag.embedder is a SIBLING of rag.query_analyzer under rag.pipeline even though
-    # the two run concurrently (query-latency-baseline).
+    # the two run concurrently (query-latency-baseline). rag.lexical_search is the
+    # lexical node's own span since bm25-terminos-de-busqueda, so it is a sibling too.
     for node_name in (
         "rag.query_analyzer",
         "rag.embedder",
         "rag.retriever",
+        "rag.lexical_search",
         "rag.reranker",
         "rag.generator",
     ):

@@ -16,7 +16,11 @@ module only decides HOW they enter a prompt:
   follow-up would fail the same way;
 - each turn keeps its persisted provenance, which the generator adds to the
   follow-up's own (``history_provenance``). A skipped turn never reached the
-  prompt, so its provenance does not count.
+  prompt, so its provenance does not count;
+- each turn keeps the NAMES its answer cited (``cited_sources``), read from the
+  persisted answer before stripping and truncating. Only the analyzer's quoted
+  block carries them, so a follow-up rewrite can name the document a prior answer
+  used; the generator's messages never do.
 
 Nothing here fetches history: the caller hands it in through the state.
 
@@ -36,17 +40,40 @@ from mobeats_kb.rag.state import HistoryTurn
 # ``[source: X]`` / ``[source_url: X]`` and the legacy parenthesized
 # ``(source: X)`` / ``(fuente: X)``, whose X may hold one level of balanced
 # parentheses (``informe (1).pdf``). The leading whitespace goes with the marker.
+# The named groups only CAPTURE the cited name: what the pattern matches, and so
+# what stripping removes, is the same as without them.
 _CITATION_MARKER = re.compile(
     r"\s*(?:"
-    r"\[\s*source(?:_url)?\s*:\s*.*?\s*\]"
-    r"|\(\s*(?:source(?:_url)?|fuente)\s*:\s*(?:[^()]|\([^()]*\))*?\s*\)"
+    r"\[\s*source(?:_url)?\s*:\s*(?P<bracket>.*?)\s*\]"
+    r"|\(\s*(?:source(?:_url)?|fuente)\s*:\s*(?P<paren>(?:[^()]|\([^()]*\))*?)\s*\)"
     r")",
     re.IGNORECASE,
 )
 
+# Bounds on what a prior answer can push into the analyzer prompt through its
+# citations: the first N distinct names per turn, each cut to M characters.
+CITED_SOURCES_MAX_PER_TURN = 10
+CITED_SOURCE_MAX_CHARS = 200
+
 
 def _prompt_answer(answer: str, max_chars: int) -> str:
     return _CITATION_MARKER.sub("", answer)[:max_chars]
+
+
+def _cited_sources(answer: str) -> tuple[str, ...]:
+    """The distinct names the answer cites, in first-appearance order, capped."""
+    names: list[str] = []
+    for match in _CITATION_MARKER.finditer(answer):
+        raw = match.group("bracket")
+        if raw is None:
+            raw = match.group("paren")
+        name = raw.strip()[:CITED_SOURCE_MAX_CHARS]
+        if not name or name in names:
+            continue
+        names.append(name)
+        if len(names) == CITED_SOURCES_MAX_PER_TURN:
+            break
+    return tuple(names)
 
 
 def build_history(
@@ -64,6 +91,7 @@ def build_history(
                 question=turn.question,
                 answer=answer,
                 source_collection_ids=tuple(turn.source_collection_ids),
+                cited_sources=_cited_sources(turn.answer),
             )
         )
     return history
@@ -91,6 +119,8 @@ def history_messages(history: Sequence[HistoryTurn]) -> list[dict[str, str]]:
 
     Never a ``system`` message: prior answers are model output plus document text,
     i.e. data, and the grounding rules in ``system`` stay the only instructions.
+    Never the turns' ``cited_sources`` either: the generator must not see a
+    citation that is absent from this turn's sources.
     """
     messages: list[dict[str, str]] = []
     for turn in history:
@@ -108,10 +138,21 @@ def history_block(history: Sequence[HistoryTurn]) -> str:
 
     The turns are serialised as JSON and every ``<``/``>`` is escaped, so no prior
     answer can close the block early and have what follows read as being outside
-    it: whatever a prior answer says stays quoted content.
+    it: whatever a prior answer says stays quoted content. Each turn also lists
+    the documents its answer cited (``cited_sources``), so a follow-up rewrite can
+    name them.
     """
     payload = json.dumps(
-        [{"question": t["question"], "answer": t["answer"]} for t in history],
+        [
+            {
+                "question": t["question"],
+                "answer": t["answer"],
+                # ``.get``, unlike the provenance: a turn without the key only
+                # loses the rewrite hint, which is the pre-#55742 behaviour.
+                "cited_sources": list(t.get("cited_sources", ())),
+            }
+            for t in history
+        ],
         ensure_ascii=False,
         indent=1,
     )

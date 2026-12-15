@@ -63,7 +63,7 @@ from tests.support.postgres_endpoint import (
 
 pytestmark = pytest.mark.integration
 
-_PG_IMAGE = "pgvector/pgvector:pg16"
+_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"
@@ -1140,3 +1140,39 @@ async def test_invitation_sent_audit_line_carries_ids_and_outcome_only(
     }
     for line in sent_lines + failed_lines:
         assert "@" not in line, f"the audit line MUST carry ids only: {line}"
+
+
+# ---------------------------------------------------------------------------
+# edit-user-display-name: a resend after a rename greets with the new name
+# ---------------------------------------------------------------------------
+
+
+async def test_resend_invitation_after_a_rename_greets_with_the_new_name(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """spec api-endpoints §Scenario: la invitación posterior a un pending saluda con el
+    nombre nuevo.
+
+    The recipient name is read from the ROW at send time: renamed through the
+    real route, the next resend greets ``Hola Lucía Gómez:``.
+    """
+    from tests.support.invitation_doubles import FakeInvitationMailer
+
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    pending = await _add_user(
+        owner_url, org, status="pending", email=_unique_email("lucia"), display_name="Lucía Pérez"
+    )
+    mailer = FakeInvitationMailer()
+    client = make_client(org, admin, mailer=mailer)
+
+    renamed = client.put(
+        f"/users/{pending}/display-name", json={"display_name": "Lucía Gómez"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, f"rename: {renamed.status_code}: {renamed.text}"
+    resp = _resend(client, pending)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert len(mailer.sent_messages) == 1
+    text = mailer.sent_messages[0].text
+    assert text.startswith("Hola Lucía Gómez:\n\n"), text

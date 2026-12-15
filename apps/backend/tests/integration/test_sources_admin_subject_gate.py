@@ -54,7 +54,7 @@ from mobeats_kb.ports.drive_sync_event_log_port import (
 )
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 from mobeats_kb.ports.queue_port import QueuePort
-from mobeats_kb.ports.storage_port import StoragePort
+from mobeats_kb.ports.storage_port import StoragePort, StoredObject
 from tests.conftest import make_auth_override, make_claims
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
@@ -64,7 +64,7 @@ from tests.support.postgres_endpoint import (
 
 pytestmark = pytest.mark.integration
 
-_PG_IMAGE = "pgvector/pgvector:pg16"
+_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"
@@ -152,6 +152,9 @@ class _Storage(StoragePort):
 
     async def get_object(self, bucket: str, key: str) -> bytes:
         raise AssertionError("not used")
+
+    async def open_object(self, bucket: str, key: str) -> StoredObject:
+        raise NotImplementedError("open_object is not used by this test double")
 
     async def delete_object(self, bucket: str, key: str) -> None:
         raise AssertionError("not used")

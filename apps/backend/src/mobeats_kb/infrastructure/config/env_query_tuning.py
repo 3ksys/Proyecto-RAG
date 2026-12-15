@@ -1,6 +1,6 @@
 """``EnvQueryTuningProvider`` — today's ``QueryTuningPort``: the environment, for every org.
 
-Design D7. The five tunables are environment variables read through ``Settings``
+Design D7. The six tunables are environment variables read through ``Settings``
 (ConfigMap ``mobeats-kb-app-config``, ``charts/mobeats-kb/templates/configmaps.yaml``).
 Changing one is an env var plus a pod restart, exactly like
 ``AGGREGATE_GUARD_ENABLED``: ``get_settings()`` is ``lru_cache(maxsize=1)``.
@@ -37,6 +37,7 @@ class EnvQueryTuningProvider(QueryTuningPort):
                 streaming_enabled=settings.streaming_enabled,
                 heartbeat_interval_s=settings.heartbeat_interval_s,
                 turn_max_duration_s=settings.turn_max_duration_s,
+                inventory_enabled=settings.inventory_intent_enabled,
             )
         )
 

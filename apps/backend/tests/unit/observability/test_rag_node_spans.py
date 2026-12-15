@@ -210,8 +210,65 @@ async def test_query_analyzer_works_without_tracer_provider() -> None:
     assert result["intent"] == "query"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_extra", "applied", "dropped", "count", "filtered"),
+    [
+        ({"search_terms": "ripio wallet cripto"}, True, 2, 1, 0),
+        ({"search_terms": "wallet"}, False, 1, 0, 0),
+        ({}, False, 0, 0, 0),
+        ({"search_terms": "   "}, False, 0, 0, 0),
+        ({"search_terms": "documentación proyecto Ripio"}, True, 0, 1, 2),
+        ({"search_terms": "documentación ripio wallet DOCUMENTACION"}, True, 1, 1, 2),
+        ({"search_terms": "info Ripio"}, True, 1, 1, 0),
+        ({"search_terms": "documentación proyecto"}, False, 0, 0, 2),
+    ],
+    ids=[
+        "partly-dropped",
+        "all-dropped",
+        "absent",
+        "blank",
+        "request-words-filtered",
+        "filtered-and-dropped-each-repeat-counted",
+        "absent-request-word-is-dropped-not-filtered",
+        "all-filtered",
+    ],
+)
+async def test_query_analyzer_span_marks_the_search_terms_without_their_text(
+    span_exporter: Any,
+    tool_extra: dict[str, Any],
+    applied: bool,
+    dropped: int,
+    count: int,
+    filtered: int,
+) -> None:
+    """custom-spans-llm-rag (bm25-terminos-de-busqueda, bm25-filtro-palabras-de-pedido):
+    ``rag.search_terms.applied`` says whether a ``lexical_query`` was written,
+    ``rag.search_terms.dropped`` how many tokens the guard rejected for not being in
+    the retrieved text, ``rag.search_terms.filtered`` how many it removed as request
+    words, ``rag.search_terms.count`` how many tokens the written ``lexical_query``
+    has, and no attribute carries the terms or the question."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm_mock(intent="query")
+    llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}, **tool_extra})
+
+    question = "¿Qué documentación tenemos del proyecto Ripio?"
+    await make_query_analyzer(llm)({"question": question})  # type: ignore[arg-type]
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+    attributes = dict(span.attributes or {})
+    assert attributes.get("rag.search_terms.applied") is applied
+    assert attributes.get("rag.search_terms.dropped") == dropped
+    assert attributes.get("rag.search_terms.count") == count
+    assert attributes.get("rag.search_terms.filtered") == filtered
+    rendered = repr(attributes).casefold()
+    for secret in ("ripio", "wallet", "documentación", "documentacion", "proyecto", "info"):
+        assert secret not in rendered, f"rag.query_analyzer leaks {secret!r}: {rendered}"
+
+
 # ---------------------------------------------------------------------------
-# retriever
+# retriever (semantic) + lexical retriever
 # ---------------------------------------------------------------------------
 
 
@@ -219,8 +276,11 @@ async def test_query_analyzer_works_without_tracer_provider() -> None:
 async def test_retriever_emits_rag_retriever_span_with_hit_counts(
     span_exporter: Any,
 ) -> None:
-    """retriever emite span rag.retriever con hit counts y embed_model."""
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    """The semantic node emits rag.retriever with its hit count and embed_model; the
+    lexical node's count lives on ITS span (rag.lexical_search) since
+    bm25-terminos-de-busqueda split the two legs into separate graph nodes."""
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
+    from mobeats_kb.rag.nodes.retriever import make_semantic_retriever
 
     sem_hits = [_CHUNK] * 5
     lex_hits = [
@@ -238,7 +298,6 @@ async def test_retriever_emits_rag_retriever_span_with_hit_counts(
         semantic_result=sem_hits,
         lexical_result=lex_hits,
     )
-    node = make_retriever(embedding, retrieval, search)
 
     state: dict[str, Any] = {
         "question": "¿Cómo configuro el SSO?",
@@ -247,7 +306,8 @@ async def test_retriever_emits_rag_retriever_span_with_hit_counts(
         "top_k": 10,
         "query_embedding": _EMBEDDING.values,
     }
-    await node(state)  # type: ignore[arg-type]
+    await make_semantic_retriever(embedding, retrieval)(state)  # type: ignore[arg-type]
+    await make_lexical_retriever(search)(state)  # type: ignore[arg-type]
 
     spans = span_exporter.get_finished_spans()
     ret_spans = [s for s in spans if s.name == "rag.retriever"]
@@ -256,17 +316,21 @@ async def test_retriever_emits_rag_retriever_span_with_hit_counts(
     span = ret_spans[0]
     assert span.attributes["rag.node"] == "retriever"
     assert span.attributes["rag.semantic_hits_count"] == 5
-    assert span.attributes["rag.lexical_hits_count"] == 3
     assert span.attributes["rag.embed_model"] != ""
+    assert "rag.lexical_hits_count" not in span.attributes
+
+    lexical = next(s for s in spans if s.name == "rag.lexical_search")
+    assert lexical.attributes["rag.node"] == "lexical_retriever"
+    assert lexical.attributes["rag.hits_count"] == 3
 
 
 @pytest.mark.asyncio
 async def test_retriever_works_without_tracer_provider() -> None:
-    """retriever sin TracerProvider no lanza (no-op, R3)."""
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    """Both search nodes run without a TracerProvider (no-op, R3)."""
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
+    from mobeats_kb.rag.nodes.retriever import make_semantic_retriever
 
     embedding, retrieval, search = _make_retriever_ports()
-    node = make_retriever(embedding, retrieval, search)
 
     state: dict[str, Any] = {
         "question": "q",
@@ -275,87 +339,80 @@ async def test_retriever_works_without_tracer_provider() -> None:
         "top_k": 5,
         "query_embedding": _EMBEDDING.values,
     }
-    result = await node(state)  # type: ignore[arg-type]
-    assert "semantic_hits" in result
-    assert "lexical_hits" in result
+    semantic = await make_semantic_retriever(embedding, retrieval)(state)  # type: ignore[arg-type]
+    lexical = await make_lexical_retriever(search)(state)  # type: ignore[arg-type]
+    assert semantic == {"semantic_hits": [_CHUNK]}
+    assert lexical == {"lexical_hits": []}
 
 
 # ---------------------------------------------------------------------------
-# retriever — "the index cannot answer" vs "BM25 found nothing"
+# lexical retriever — "the index cannot answer" vs "BM25 found nothing"
 #
-# Both outcomes leave ``rag.lexical_hits_count == 0``, so that attribute alone
-# CANNOT tell an operator whether the hybrid half is broken or simply quiet.
-# These two tests are a pair: neither one is meaningful without the other,
-# because what is under test is the DIFFERENCE between them.
+# Both outcomes leave ``rag.hits_count == 0`` on rag.lexical_search, so that
+# attribute alone CANNOT tell an operator whether the hybrid half is broken or
+# simply quiet. These two tests are a pair: neither one is meaningful without the
+# other, because what is under test is the DIFFERENCE between them.
+#
+# bm25-terminos-de-busqueda moved the degradation attributes from rag.retriever to
+# rag.lexical_search: the lexical leg is its own graph node now, and its span is the
+# node's span.
 # ---------------------------------------------------------------------------
+
+
+def _lexical_state(**overrides: Any) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "question": "q",
+        "collection_ids": ("proj-1",),
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+    state.update(overrides)
+    return state
 
 
 @pytest.mark.asyncio
 async def test_retriever_names_the_cause_when_the_lexical_branch_degrades(
     span_exporter: Any,
 ) -> None:
-    """A degraded lexical branch MUST carry a machine-readable REASON on the span.
+    """A degraded lexical branch MUST carry a machine-readable REASON on its span.
 
     ``rag.lexical_degraded`` alone collapses two operationally opposite
     conditions: a transient infra failure (retry / wait) and a stale index
-    mapping (recreate + re-index; retrying never helps). The reason attribute is
-    what makes them different in the trace.
+    mapping (recreate + re-index; retrying never helps).
     """
     from mobeats_kb.ports.search_port import StaleSearchIndexError
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
 
-    embedding, retrieval, search = _make_retriever_ports()
+    _, _, search = _make_retriever_ports()
     search.lexical_search = AsyncMock(
         side_effect=StaleSearchIndexError("index 'mobeats-kb-chunks' has no collection_id ...")
     )
-    node = make_retriever(embedding, retrieval, search)
 
-    state: dict[str, Any] = {
-        "question": "q",
-        "collection_ids": ("proj-1",),
-        "org_id": "org-1",
-        "top_k": 5,
-        "query_embedding": _EMBEDDING.values,
-    }
-    result = await node(state)  # type: ignore[arg-type]
+    result = await make_lexical_retriever(search)(_lexical_state())  # type: ignore[arg-type]
 
-    assert result["lexical_hits"] == []
-    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
+    assert result == {"lexical_hits": []}
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.lexical_search")
     assert span.attributes["rag.lexical_degraded"] is True
     assert span.attributes["rag.lexical_degraded_reason"] == "StaleSearchIndexError", (
         "the reason MUST identify the failure family, not just that one occurred; "
         f"got {span.attributes.get('rag.lexical_degraded_reason')!r}"
     )
-    assert span.attributes["rag.lexical_hits_count"] == 0
+    assert span.attributes["rag.hits_count"] == 0
 
 
 @pytest.mark.asyncio
 async def test_retriever_reports_no_degradation_when_bm25_simply_found_nothing(
     span_exporter: Any,
 ) -> None:
-    """A genuine empty lexical result MUST NOT look degraded.
+    """A genuine empty lexical result MUST NOT look degraded."""
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
 
-    This is the half that makes the pair informative. If the degradation
-    attributes were set unconditionally — or never cleared — an operator reading
-    the trace could not use them to tell the two zeroes apart, which is the whole
-    point of adding them.
-    """
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    _, _, search = _make_retriever_ports(lexical_result=[])
 
-    embedding, retrieval, search = _make_retriever_ports(lexical_result=[])
-    node = make_retriever(embedding, retrieval, search)
+    await make_lexical_retriever(search)(_lexical_state())  # type: ignore[arg-type]
 
-    state: dict[str, Any] = {
-        "question": "q",
-        "collection_ids": ("proj-1",),
-        "org_id": "org-1",
-        "top_k": 5,
-        "query_embedding": _EMBEDDING.values,
-    }
-    await node(state)  # type: ignore[arg-type]
-
-    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
-    assert span.attributes["rag.lexical_hits_count"] == 0
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.lexical_search")
+    assert span.attributes["rag.hits_count"] == 0
     assert "rag.lexical_degraded" not in span.attributes, (
         "an ordinary empty BM25 result MUST NOT be reported as a degradation"
     )
@@ -366,36 +423,33 @@ async def test_retriever_reports_no_degradation_when_bm25_simply_found_nothing(
 async def test_retriever_publishes_the_collection_scope_size(
     span_exporter: Any,
 ) -> None:
-    """The THIRD cause of zero lexical hits — an empty scope — MUST also be readable.
+    """The THIRD cause of zero hits — an empty scope — MUST be readable on BOTH legs.
 
     A subject with no folder enabled resolves to an empty collection set, which
     matches nothing by construction. That zero is neither a degradation nor a
-    BM25 miss, and without the scope size in the trace it is indistinguishable
-    from either.
+    miss, and without the scope size in the trace it is indistinguishable from
+    either. The legs are separate nodes now, so each span carries it.
     """
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
+    from mobeats_kb.rag.nodes.retriever import make_semantic_retriever
 
     embedding, retrieval, search = _make_retriever_ports(lexical_result=[])
-    node = make_retriever(embedding, retrieval, search)
+    state = _lexical_state(collection_ids=(), query_embedding=_EMBEDDING.values)
 
-    state: dict[str, Any] = {
-        "question": "q",
-        "collection_ids": (),
-        "org_id": "org-1",
-        "top_k": 5,
-        "query_embedding": _EMBEDDING.values,
-    }
-    await node(state)  # type: ignore[arg-type]
+    await make_semantic_retriever(embedding, retrieval)(state)  # type: ignore[arg-type]
+    await make_lexical_retriever(search)(state)  # type: ignore[arg-type]
 
-    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
-    assert span.attributes["rag.collection_scope_size"] == 0
+    spans = span_exporter.get_finished_spans()
+    for name in ("rag.retriever", "rag.lexical_search"):
+        span = next(s for s in spans if s.name == name)
+        assert span.attributes["rag.collection_scope_size"] == 0, name
 
 
 # ---------------------------------------------------------------------------
-# retriever — one span per search branch (query-latency-baseline)
+# one span per search branch (query-latency-baseline)
 #
-# The latency of a /query has to be attributable per step. rag.retriever alone
-# says how long retrieval took, not whether pgvector or OpenSearch was slow.
+# The latency of a /query has to be attributable per step: whether pgvector or
+# OpenSearch was slow.
 # ---------------------------------------------------------------------------
 
 _SEARCH_SPANS = ("rag.semantic_search", "rag.lexical_search")
@@ -447,27 +501,47 @@ def _retriever_state(**overrides: Any) -> dict[str, Any]:
 async def test_retriever_emits_search_spans_parented_and_overlapping(
     span_exporter: Any,
 ) -> None:
-    """Both search spans are direct children of rag.retriever AND overlap in time.
+    """On a follow-up the two search legs run in the same superstep, so their spans
+    overlap; rag.semantic_search is a child of rag.retriever and rag.lexical_search,
+    the lexical node's own span, is a sibling of rag.retriever under rag.pipeline.
 
-    Overlap is what proves each span lives INSIDE its gather branch: a single span
-    wrapped around the whole gather, or the two searches run in series, would not
-    produce two overlapping children.
+    Runs the REAL graph: overlap here is a property of the topology, not of a
+    gather inside one node.
     """
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    from opentelemetry import trace
+
+    from mobeats_kb.rag.graph import build_graph
 
     embedding, retrieval, search = _slow_search_ports()
-    await make_retriever(embedding, retrieval, search)(_retriever_state())  # type: ignore[arg-type]
+    graph = build_graph(
+        llm=_make_llm_mock(), embedding=embedding, search=search, retrieval=retrieval, followup=True
+    )
+    tracer = trace.get_tracer("mobeats_kb.rag.pipeline")
+    with tracer.start_as_current_span("rag.pipeline") as pipeline:
+        await graph.ainvoke(
+            _retriever_state(
+                retrieval_question="q",
+                history=[
+                    {
+                        "question": "h",
+                        "answer": "a",
+                        "source_collection_ids": (),
+                        "cited_sources": (),
+                    }
+                ],
+            )
+        )
 
     spans = span_exporter.get_finished_spans()
     retriever_span = next(s for s in spans if s.name == "rag.retriever")
     semantic = next(s for s in spans if s.name == "rag.semantic_search")
     lexical = next(s for s in spans if s.name == "rag.lexical_search")
 
-    for search_span in (semantic, lexical):
-        assert search_span.parent is not None
-        assert search_span.parent.span_id == retriever_span.context.span_id, (
-            f"{search_span.name} MUST be a direct child of rag.retriever"
-        )
+    assert semantic.parent is not None
+    assert semantic.parent.span_id == retriever_span.context.span_id
+    for node_span in (retriever_span, lexical):
+        assert node_span.parent is not None
+        assert node_span.parent.span_id == pipeline.get_span_context().span_id, node_span.name
     assert semantic.start_time < lexical.end_time
     assert lexical.start_time < semantic.end_time
     assert semantic.attributes["rag.hits_count"] == 2
@@ -478,38 +552,52 @@ async def test_retriever_emits_search_spans_parented_and_overlapping(
 async def test_lexical_search_span_is_exported_when_lexical_degrades(
     span_exporter: Any,
 ) -> None:
-    """A failed lexical attempt still exports its span; degradation stays on rag.retriever."""
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    """A failed lexical attempt still exports its span, and the degradation is
+    recorded ON it (not on rag.retriever, which no longer runs the lexical leg)."""
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
 
-    embedding, retrieval, search = _slow_search_ports(
+    _, _, search = _slow_search_ports(
         lexical_error=RuntimeError("OpenSearch 403 signature does not match")
     )
-    node = make_retriever(embedding, retrieval, search)
-    result = await node(_retriever_state())  # type: ignore[arg-type]
+    result = await make_lexical_retriever(search)(_retriever_state())  # type: ignore[arg-type]
 
-    assert result["lexical_hits"] == []
+    assert result == {"lexical_hits": []}
     spans = span_exporter.get_finished_spans()
-    retriever_span = next(s for s in spans if s.name == "rag.retriever")
     lexical = [s for s in spans if s.name == "rag.lexical_search"]
     assert len(lexical) == 1, f"rag.lexical_search not exported; got {[s.name for s in spans]}"
-    assert lexical[0].parent is not None
-    assert lexical[0].parent.span_id == retriever_span.context.span_id
-    assert retriever_span.attributes["rag.lexical_degraded"] is True
+    assert lexical[0].attributes["rag.lexical_degraded"] is True
+    assert lexical[0].attributes["rag.lexical_degraded_reason"] == "RuntimeError"
+    assert "opensearch.took_ms" not in lexical[0].attributes
 
 
 @pytest.mark.asyncio
 async def test_search_spans_never_carry_a_collection_id(span_exporter: Any) -> None:
-    """No search-span attribute value contains a collection id, the org id or the question."""
-    from mobeats_kb.rag.nodes.retriever import make_retriever
+    """No search-span attribute value contains a collection id, the org id, the
+    question or the lexical query."""
+    from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
+    from mobeats_kb.rag.nodes.retriever import make_semantic_retriever
 
-    secrets = ("col-secret-1", "col-secret-2", "org-secret-9", "pregunta-secreta-xyz")
+    secrets = (
+        "col-secret-1",
+        "col-secret-2",
+        "org-secret-9",
+        "pregunta-secreta-xyz",
+        "terminos-secretos-4b",
+    )
     embedding, retrieval, search = _slow_search_ports()
-    state = _retriever_state(question=secrets[3], collection_ids=secrets[:2], org_id=secrets[2])
-    await make_retriever(embedding, retrieval, search)(state)  # type: ignore[arg-type]
+    state = _retriever_state(
+        question=secrets[3],
+        collection_ids=secrets[:2],
+        org_id=secrets[2],
+        lexical_query=secrets[4],
+    )
+    await make_semantic_retriever(embedding, retrieval)(state)  # type: ignore[arg-type]
+    await make_lexical_retriever(search)(state)  # type: ignore[arg-type]
 
+    assert search.lexical_search.call_args.args[1] == secrets[4]
     spans = span_exporter.get_finished_spans()
-    search_spans = [s for s in spans if s.name in _SEARCH_SPANS]
-    assert {s.name for s in search_spans} == set(_SEARCH_SPANS)
+    search_spans = [s for s in spans if s.name in (*_SEARCH_SPANS, "rag.retriever")]
+    assert {s.name for s in search_spans} == {*_SEARCH_SPANS, "rag.retriever"}
     for search_span in search_spans:
         rendered = repr(dict(search_span.attributes or {}))
         for secret in secrets:
@@ -558,6 +646,12 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
         "top_k": 5,
     }
     llm = _make_llm_mock()
+    # bm25-terminos-de-busqueda: the analyzer's search terms become lexical_query and
+    # reach BM25; they MUST NOT leak into any span either.
+    lexical_query = "qlb 7f3a"
+    llm.generate_tool = AsyncMock(
+        return_value={"intent": "query", "filters": {}, "search_terms": lexical_query}
+    )
     if followup:
         rewrite = "reescritura-centinela-9c1d"
         history = [
@@ -565,13 +659,21 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
                 "question": "historia-q-centinela",
                 "answer": "historia-a-centinela",
                 "source_collection_ids": (),
+                "cited_sources": (),
             }
         ]
         state.update(retrieval_question=question, history=history)
+        lexical_query = "reescritura 9c1d"
         llm.generate_tool = AsyncMock(
-            return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+            return_value={
+                "intent": "query",
+                "filters": {},
+                "standalone_question": rewrite,
+                "search_terms": lexical_query,
+            }
         )
         secrets = (*secrets, rewrite, history[0]["question"], history[0]["answer"])
+    secrets = (*secrets, lexical_query)
 
     embedding, retrieval, search = _slow_search_ports()
     graph = build_graph(
@@ -584,6 +686,8 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
     analyzer = next(s for s in spans if s.name == "rag.query_analyzer")
     assert (analyzer.attributes or {}).get("rag.rewrite.applied") is followup
     assert (analyzer.attributes or {}).get("rag.history.turns") == (1 if followup else 0)
+    assert (analyzer.attributes or {}).get("rag.search_terms.applied") is True
+    assert search.lexical_search.call_args.args[1] == lexical_query
     # The scenario's GIVEN: the lexical adapter DID write opensearch.took_ms, so the
     # leak scan below covers that attribute instead of passing over its absence.
     lexical = next(s for s in spans if s.name == "rag.lexical_search")

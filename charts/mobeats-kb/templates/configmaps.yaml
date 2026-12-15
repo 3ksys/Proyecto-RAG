@@ -200,6 +200,19 @@ data:
   STREAMING_ENABLED: {{ (.Values.appConfig).streamingEnabled | quote }}
   HEARTBEAT_INTERVAL_S: {{ (.Values.appConfig).heartbeatIntervalS | quote }}
   TURN_MAX_DURATION_S: {{ (.Values.appConfig).turnMaxDurationS | quote }}
+  # inventario-documentos-por-cliente — consumidos por api Y worker vía envFrom de este
+  # ConfigMap (el api: INVENTORY_INTENT_ENABLED y los dos límites de descarga; el worker:
+  # CLIENT_EXTRACTION_ENABLED, porque el hook que encola la extracción corre en
+  # `run_ingest_source`, dentro del worker). Un único ConfigMap: el api también recibe
+  # CLIENT_EXTRACTION_ENABLED, sin efecto. SIN `default`,
+  # mismo SCOPED-001: `false | default true` haría inapagables los kill switches y un 0 no
+  # es válido (ge=1) de todos modos. Los defaults reales viven en values.yaml. Apagar
+  # cualquiera = env + restart del pod (get_settings() es @lru_cache).
+  INVENTORY_INTENT_ENABLED: {{ (.Values.appConfig).inventoryIntentEnabled | quote }}
+  CLIENT_EXTRACTION_ENABLED: {{ (.Values.appConfig).clientExtractionEnabled | quote }}
+  CLIENT_EXTRACTION_LLM_TIMEOUT_S: {{ (.Values.appConfig).clientExtractionLlmTimeoutS | quote }}
+  SOURCE_DOWNLOAD_LIMIT_PER_MINUTE: {{ (.Values.appConfig).sourceDownloadLimitPerMinute | quote }}
+  SOURCE_DOWNLOAD_LIMIT_PER_HOUR: {{ (.Values.appConfig).sourceDownloadLimitPerHour | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
   GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}

@@ -9,6 +9,7 @@ import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
 import { useDeleteUser } from "@/lib/api/useDeleteUser";
 import { useSetUserDeactivation } from "@/lib/api/useSetUserDeactivation";
 import { useResendInvitation } from "@/lib/api/useResendInvitation";
+import { useRenameUser } from "@/lib/api/useRenameUser";
 import { useAuth } from "@/lib/auth/useAuth";
 import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
@@ -63,6 +64,12 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  * per-row action slot Figma's frames draw. `onAssignSubject` is injected the
  * same way `NewUserModal.onCreateUser` already is, backed by
  * `useAssignUserSubject`.
+ *
+ * `onRenameUser` (edit-user-display-name, OpenProject #55744) is wired the same
+ * way, backed by `useRenameUser` (`PUT /users/{id}/display-name`): the modal's
+ * "Nombre" section saves on its own and stays open. When the renamed user is
+ * the caller, the session name is updated from the `PUT` response by the hook's
+ * `onSuccess` — not here — so it holds even if this page unmounted.
  *
  * `onSetAdminRole` (asignar-rol-administrador, D6) is wired the same way,
  * backed by `useSetAdminRole` (`PUT /users/{id}/admin`): the modal's "Tipo de
@@ -141,6 +148,7 @@ function UsersPageContent() {
   const deleteUserMutation = useDeleteUser();
   const deactivationMutation = useSetUserDeactivation();
   const resendInvitationMutation = useResendInvitation();
+  const renameUserMutation = useRenameUser();
   const invitationsEnabled = useInvitationsEnabled();
   const { claims } = useAuth();
 
@@ -330,6 +338,30 @@ function UsersPageContent() {
     }
   }
 
+  /**
+   * El renombre (edit-user-display-name). Ninguna respuesta de la ruta lleva
+   * `code`, así que el mapeo es por status, con el mismo criterio que
+   * `handleAssignSubject`. El modal muestra el mensaje dentro de su sección
+   * "Nombre" y sigue abierto.
+   */
+  async function handleRenameUser(userId: string, displayName: string) {
+    try {
+      await renameUserMutation.mutateAsync({ userId, displayName });
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 403) {
+        throw new Error("No tenés permisos para gestionar usuarios.");
+      }
+      if (status === 404) {
+        throw new Error("Este usuario ya no existe. Actualizá la lista.");
+      }
+      if (status === 422) {
+        throw new Error("El nombre no es válido: tiene que tener entre 1 y 200 caracteres.");
+      }
+      throw new Error("No se pudo guardar el nombre. Intentá de nuevo.");
+    }
+  }
+
   async function handleResendInvitation(userId: string): Promise<ResendOutcome> {
     try {
       const response = await resendInvitationMutation.mutateAsync({ userId });
@@ -433,6 +465,7 @@ function UsersPageContent() {
           onDeleteUser={handleDeleteUser}
           onSetDeactivation={handleSetDeactivation}
           onResendInvitation={handleResendInvitation}
+          onRenameUser={handleRenameUser}
           invitationsEnabled={invitationsEnabled}
           isSelf={claims?.sub === editingUser.id}
         />

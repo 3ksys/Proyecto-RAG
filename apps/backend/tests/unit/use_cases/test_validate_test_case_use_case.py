@@ -318,3 +318,30 @@ async def test_validate_use_case_survives_aggregate_misclassification_with_no_re
     # Degrades to generator (is_valid absent) — same class of pre-existing behavior
     # as a "query" misclassification, not a new crash.
     assert result["is_valid"] is None
+
+
+@pytest.mark.asyncio
+async def test_validate_test_case_builds_the_graph_without_inventory():
+    """The validate flow wires no inventory reader, so the path MUST stay off: an
+    ``inventory`` misclassification degrades to the generator, as it did before."""
+    from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
+
+    captured: dict = {}
+
+    def _fake_build_graph(**kwargs):
+        captured.update(kwargs)
+        g = MagicMock()
+        g.ainvoke = AsyncMock(return_value={"is_valid": True, "issues": []})
+        return g
+
+    with patch(
+        "mobeats_kb.application.use_cases.validate_test_case.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = ValidateTestCaseUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        await uc.execute(test_case={"title": "TC"}, collection_ids=("p",), org_id="o")
+
+    assert captured.get("inventory_enabled") is False
+    assert captured.get("client_inventory_reader") is None

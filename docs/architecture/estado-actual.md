@@ -485,17 +485,14 @@ sequenceDiagram
     API->>Auth: verify_token (token propio, por kid) + resolve identidad (Postgres) + require_scope (sujeto → colecciones alcanzables)
     Note over Auth: 401 sin token o revocado (`users.status`/`tokens_valid_from`) · 403 fuera de alcance · set_tenant_guc(org_id)
     API->>Graph: build_graph(...).ainvoke(state)
-    par Fan-out desde START (en una repregunta, retrieval espera la reescritura del analyzer)
-        Graph->>Graph: query_analyzer (intent + filtros + reescritura con historial, generate_tool) — modelo FAST
+    par Fan-out desde START (en una repregunta, semantic_retrieval espera la reescritura del analyzer)
+        Graph->>Graph: query_analyzer (intent + filtros + reescritura + términos de búsqueda, generate_tool) — modelo FAST
     and
-        Graph->>Emb: retrieval (nodo compuesto): embed(question) → vector(1024)
-        par Retrieval híbrido (asyncio.gather)
-            Graph->>PG: cosine top_k (RLS por GUC)
-            Graph->>OS: BM25 top_k (best-effort)
-        end
-        Graph->>Graph: reranker RRF (k=60) + retrieval_agreement
+        Graph->>Emb: semantic_retrieval (nodo compuesto): embed(question) → vector(1024)
+        Graph->>PG: cosine top_k (RLS por GUC)
     end
-    Note over Graph: join_analysis_and_retrieval — espera a los dos
+    Graph->>OS: lexical_retrieval, SIEMPRE después del analyzer: BM25 top_k sobre lexical_query (best-effort)
+    Note over Graph: reranker RRF (k=60) + retrieval_agreement — barrera sobre las dos ramas
     Graph->>Graph: aggregate_guard (¿intent agregado sobre fuente tabular?)
     alt Agregación sobre fuente tabular (XLSX/JSON/CSV)
         Graph-->>API: aggregate_decline — rechazo explícito, sin fuentes, agreement=null
@@ -512,8 +509,8 @@ sequenceDiagram
   `query_analyzer` y el `generator` corren en **Haiku 4.5** (~3x más barato en el camino caliente)
   y el `validator` se queda en **Sonnet 4.6** como safety-net. Sin esa variable, todos los nodos
   usan el mismo modelo (cero cambio de costo/comportamiento).
-- **La búsqueda léxica es best-effort**: si OpenSearch falla, `_lexical_or_degrade` marca el span con
-  `rag.lexical_degraded=true`, loguea un warning y el pipeline sigue **semantic-only** en vez de
+- **La búsqueda léxica es best-effort**: si OpenSearch falla, el nodo `lexical_retriever` marca su
+  span `rag.lexical_search` con `rag.lexical_degraded=true`, loguea un warning y el pipeline sigue **semantic-only** en vez de
   romper. Esto se diseñó en B8 y **sigue vigente como red de seguridad** — pero ya no es el modo
   normal en AWS: el bug que lo disparaba está corregido (abajo).
 - **Fix del híbrido en AWS (`v0.11.0`)**: el dominio OpenSearch managed devolvía
@@ -593,6 +590,7 @@ se corre como Job. Hoy el código está pero el manifiesto para lanzarlo no. Ver
 | `/users/{user_id}` | PATCH | 200 | `asignar_area_subarea_nivel` | ✅ asigna el sujeto (Área, Subárea, Nivel) |
 | `/users/{user_id}` | DELETE | 204 | `crear_editar_desactivar_usuarios` | ✅ solo usuarios **pendientes**; si no, 409 `user_not_pending` |
 | `/users/{user_id}/deactivation` | PUT | 200 | `crear_editar_desactivar_usuarios` | ✅ desactivar / reactivar; desactivar corta las sesiones |
+| `/users/{user_id}/display-name` | PUT | 200 | `crear_editar_desactivar_usuarios` | ✅ renombra (solo `display_name`, 1..200 tras recortar); mismo valor = no-op sin auditoría; no toca sesión ni acceso |
 | `/users/{user_id}/invitation` | POST | 200 | `crear_editar_desactivar_usuarios` | ✅ reenvío de invitación a un pendiente |
 | `/users/{user_id}/admin` | PUT | 200 | Admin (chequeo inline, 403 antes de abrir sesión) | ✅ promover / degradar; auditoría `admin_role_changed`; protege al último Admin |
 | `/users/directory` | GET | 200 | autenticado | ✅ directorio acotado para la UI |

@@ -920,3 +920,42 @@ describe("authStore — rehydration never touches localStorage", () => {
     expect(localStorage.length).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// edit-user-display-name: el nombre de la sesión, sin tocar la autenticación
+// (frontend-app-shell §el-modal-de-usuario-edita-el-nombre-con-su-propio-guardado)
+// ---------------------------------------------------------------------------
+
+describe("setSessionName — sólo el nombre", () => {
+  it("test_set_session_name_changes_only_the_name_and_never_the_auth_status", async () => {
+    const fetchMock = mockMe({ ...ME_ACTIVE, display_name: "Ana Viejo" });
+    await store.getState().setSession(VALID_JWT);
+    const before = store.getState();
+    expect(before.status).toBe("authed");
+    expect(before.claims?.name).toBe("Ana Viejo");
+    fetchMock.mockClear();
+
+    const statuses: string[] = [];
+    const unsubscribe = store.subscribe((state) => statuses.push(state.status));
+    store.getState().setSessionName("Ana María");
+    unsubscribe();
+
+    const after = store.getState();
+    // Cambia `claims.name` y NADA más: ni el token, ni el resto de `claims`.
+    expect(after.claims).toEqual({ ...before.claims, name: "Ana María" });
+    expect(after.accessToken).toBe(before.accessToken);
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBe(VALID_JWT);
+    // Una sola actualización, y en `authed`: nunca pasa por `resolving` (que
+    // desmontaría el shell) ni por `anon`.
+    expect(statuses).toEqual(["authed"]);
+    expect(after.status).toBe("authed");
+    // Sin red: el nombre viene de la respuesta del PUT, no de releer /me.
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Sin sesión no hay nombre que fijar: la acción no hace nada.
+    const anon = createAuthStore();
+    anon.getState().setSessionName("Nadie");
+    expect(anon.getState().claims).toBeNull();
+    expect(anon.getState().status).toBe("anon");
+  });
+});

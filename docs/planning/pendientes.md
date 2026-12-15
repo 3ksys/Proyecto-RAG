@@ -45,17 +45,36 @@ verificó que siguiera abierto.
   viejo y queda vacía. Es el mismo defecto que `reintentar-fuentes-fallidas` corrigió para
   **Estado** con `withActiveStatusOption` en `SourcesTableSection.tsx`; preexistente. **Chico**.
   Encontrado en el apply de `reintentar-fuentes-fallidas`, 2026-11-17.
-- [ ] **P-13** Vigencia de las fuentes: las citas no muestran la fecha del documento y no existe
+- [ ] **P-13** Curaduría de alias de clientes: el catálogo extrae clientes y sus alias por fuente,
+  pero no hay UI para fusionar, renombrar ni descartar un cliente o un alias mal atribuido; hoy solo
+  se corrige re-ejecutando el backfill. **Medio**. `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **P-14** Tope de clientes en la respuesta del inventario: la respuesta lista cada cliente con
+  hasta 10 documentos y «y N más», pero no limita la cantidad de clientes; con un catálogo grande la
+  respuesta crece sin cota. Decidir un tope y cómo avisar el resto. **Chico**.
+  `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **P-15** Confirmar con producto el copy del inventario vacío con filtro por cliente («No hay
+  documentos de clientes…» con y sin filtro) y el de 404/429 de la descarga, ambos propuestos en
+  voseo sin confirmación. **Chico**. `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **P-16** REL-002: el alerta de error de descarga del inventario sobrevive a un cambio de
+  conversación (el estado del error vive en `ChatPanel` y no se limpia al cambiar de conversación),
+  así que el aviso de un documento puede aparecer sobre otra conversación. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **P-17** REL-003: dos nombres de test de integración de la descarga prometen más de lo que
+  verifican (el nombre afirma una propiedad que la aserción no ejerce). Renombrarlos o reforzar la
+  aserción, y re-grepear las citas del spec. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **P-18** READ-001: dividir `source_download.py` (autorización, lectura del almacenamiento,
+  cabeceras de respuesta y límite de tasa conviven en un solo módulo). Refactor sin cambio de
+  comportamiento, con la suite de descarga como red. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **P-19** Vigencia de las fuentes: las citas no muestran la fecha del documento y no existe
   vigencia ni deprecación de documentos viejos, así que una respuesta puede apoyarse en una política
   reemplazada sin que nada lo indique. Crítico para RRHH y compliance. Mostrar la fecha puede ser
   **Chico** si `sources` ya la guarda **(sin verificar)**; la vigencia o deprecación lleva migración
   (**Grande**, agrupar con P-01 + P-02). Relevamiento contra lineamientos de RAG corporativo,
   2026-11-26.
-- [ ] **P-14** Las citas no enlazan al documento original: el chip `[n]` abre el fragmento, pero
+- [ ] **P-20** Las citas no enlazan al documento original: el chip `[n]` abre el fragmento, pero
   `source_url` es un nombre de archivo y no una URL (`MessageBubble.tsx:8-13`), así que no se puede
   verificar la respuesta en Drive. **Chico/Medio** según si `sources` guarda el id de Drive **(sin
   verificar)**. Relevamiento contra lineamientos de RAG corporativo, 2026-11-26.
-- [ ] **P-15** Integración donde la gente trabaja: bot de Slack o Teams. Aparece en los relevamientos de
+- [ ] **P-21** Integración donde la gente trabaja: bot de Slack o Teams. Aparece en los relevamientos de
   `docs/planning/use-cases/` pero nunca entró como requerimiento. Necesita identidad del usuario fuera
   de la app y autenticación máquina a máquina (comparte bloqueo con SP-4 de
   `integracion-sales-pipeline-rag.md`). **Grande** (auth). Relevamiento contra lineamientos de RAG
@@ -75,16 +94,35 @@ verificó que siguiera abierto.
   Archives de `ingest-csv-source-type` y `tabular-aggregation-guard`, 2026-08-18.
 - [ ] **Q-05** Validar la calidad de Haiku en español (modelo rápido del generador en dev). Se hace
   con Q-01. CHANGELOG, 2026-07.
-- [ ] **Q-06** Detección de preguntas sin respuesta: reportar las consultas que terminaron en "no hay
+- [ ] **Q-06** RELI-002: `generate_tool` ahora lanza `LLMResponseError` al truncarse por `max_tokens`, y
+  eso cambia dos nodos del grafo RAG que ningún delta documenta: `rag/nodes/validator.py` antes
+  degradaba un `{}` truncado a `is_valid=None` y ahora propaga el error, y `query_analyzer.py` antes
+  fallaba con un `KeyError` crudo en `result["intent"]` y ahora con un error tipado. Es coherente con
+  la propagación fail-closed de `openspec/specs/rag-graph/spec.md:970`, pero falta el escenario en el
+  spec y un test del camino de truncamiento del validator. **Chico**. `extraccion-solo-tema-principal`
+  (review 1 lente), 2026-12-14.
+- [ ] **Q-07** Precisión de la atribución de clientes (extractor v2) medida en dev: **0,65**, Wilson
+  95% [0,55; 0,74], sobre 100 de 1865 vínculos (`client_attribution_sample --n 100 --seed 7`). No
+  cumple el criterio de cierre de ≥0,90 (`client-catalog-extraction` §medicion-de-precision-antes-de-cerrar).
+  Etiquetas puestas por el agente, **sin revisión humana**. De 35 errores: 25 atribuyen
+  "Localizaciones Argentinas/Uruguay" (producto propio de Tekiio, cuyas plantillas dicen "Cliente:
+  Localizaciones Argentinas"); 5 son plantillas genéricas de Tekiio en la carpeta de un cliente, con
+  la ruta como única evidencia; 3 son la status meeting interna de Tecnología; 2 son HSBC Bank
+  Argentina (banco integrado, no cliente). Sin el producto propio daría 65/75 = 0,87. Propuesta:
+  sumar los productos de Tekiio al descarte del guard y no aceptar la ruta como única evidencia
+  (cubre 30 de 35). En la web además: Ripio partido en dos clientes ("Ripio" y "Ripio Holding Inc."),
+  "3K_PlanUAT_Cliente" como cliente y propuestas de Polaris bajo "Arcor Distribuidor del Futuro".
+  **Chico**. Ticket #55909, Engram #4093 y #4094, 2026-12-15.
+- [ ] **Q-08** Detección de preguntas sin respuesta: reportar las consultas que terminaron en "no hay
   información" para saber qué documentación falta. Hoy la señal existe por turno pero solo se mide
   offline (`declined()` de `evaluate_answers`). Un reporte agregado lee conversaciones ajenas y choca
   con la RLS por dueño, igual que P-02. **Grande**, agrupar con P-02. Relevamiento contra lineamientos
   de RAG corporativo, 2026-11-26.
-- [ ] **Q-07** Correcciones de usuarios expertos: que alguien con autoridad sobre un Área pueda
+- [ ] **Q-09** Correcciones de usuarios expertos: que alguien con autoridad sobre un Área pueda
   corregir una respuesta y que esa corrección alimente el retrieval o el dataset golden. Hoy el
   feedback es solo 👍/👎 con comentario. **Grande** (permisos sobre respuestas ajenas). Relevamiento
   contra lineamientos de RAG corporativo, 2026-11-26.
-- [ ] **Q-08** Evaluación en CI: correr `evaluate_answers` cuando cambian prompts, nodos de
+- [ ] **Q-10** Evaluación en CI: correr `evaluate_answers` cuando cambian prompts, nodos de
   `rag/nodes/`, chunking o config de modelos, más una corrida periódica contra dev, con banda de
   tolerancia (el LLM no es determinista). Bloqueos: el dataset es PII y no puede vivir en el repo, la
   corrida necesita corpus indexado y Bedrock (hoy corre por `kubectl exec` en el pod de dev, y el
@@ -175,11 +213,27 @@ verificó que siguiera abierto.
   después de una ingesta grande—: la fila debe pasar a «En cola» tras el refetch y terminar
   procesada. El botón «Actualizar fuentes» sí se vio renderizado en dev. **Chico** (solo
   validación). `reintentar-fuentes-fallidas`, 2026-11-17.
-- [ ] **I-13** Chunking por secciones o encabezados: hoy es de tamaño fijo (512 tokens, 10% de solape,
+- [ ] **I-13** RES-001: una fuente cuya extracción de clientes queda `pending`/`retryable` conserva
+  para siempre la aclaración «el catálogo todavía se está completando» y nada la vuelve a encolar
+  (el reintento diferido de arq se agota o se pierde con un reinicio del worker). Hace falta un
+  reconciler que reencole las fuentes vivas y `completed` sin extracción terminal de su versión
+  vigente, con el mismo criterio que `_SELECT_PENDING_SOURCES`. **Medio**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **I-14** RES-002: verificar qué errores de `anthropic`/Bedrock se mapean a
+  `LLMUnavailableError` (reintentable) en `bedrock_adapter.py`: hoy todo `APIError` que no sea
+  throttling ni timeout (por ejemplo 5xx o fallas de conexión transitorias) se mapea a
+  `LLMResponseError` y deja la extracción en `failed` terminal sin reintento. Probar cada clase de
+  error contra la SDK instalada y decidir cuáles son reintentables. **Chico**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **I-15** RELI-003: `generate_tool` de `vertex_gemini_adapter.py` no tiene el chequeo de
+  truncamiento que sí tienen Claude, Bedrock y Ollama (`finish_reason == MAX_TOKENS` debería lanzar
+  `LLMResponseError`, ver `openspec/specs/llm-generation/spec.md`, requirement
+  `generate-tool-retorna-dict-del-tool-use-input`). Hoy un `generate_tool` truncado devuelve un dict
+  parcial o vacío sin error. Verificar el campo contra la SDK instalada y agregar el test. **Chico**.
+  `extraccion-solo-tema-principal` (review 1 lente), 2026-12-14.
+- [ ] **I-16** Chunking por secciones o encabezados: hoy es de tamaño fijo (512 tokens, 10% de solape,
   alineado a oraciones, `application/services/chunking.py`). Cambiarlo obliga a reingestar el corpus
   y se decide midiendo con Q-01 antes y después. **Medio**. Relevamiento contra lineamientos de RAG
   corporativo, 2026-11-26.
-- [ ] **I-14** Las tablas de los PDF no se extraen con estructura: `pypdf` devuelve el texto lineal y
+- [ ] **I-17** Las tablas de los PDF no se extraen con estructura: `pypdf` devuelve el texto lineal y
   las celdas quedan mezcladas. Mismo problema que I-08 para DOCX. **Medio**. Relevamiento contra
   lineamientos de RAG corporativo, 2026-11-26.
 
@@ -252,7 +306,17 @@ verificó que siguiera abierto.
   LABELRANGES ~290 MiB y las listas de BOUNDSHEET ~100-180 MiB. Todas quedan bajo los 768 MiB
   que permite el spec y los 1536 MiB del pod, así que no bloquea. **Chico**, no bloqueante.
   RISK-003 del review de `ingesta-xls`, 2026-10-28.
-- [ ] **S-11** Auditoría de consultas para compliance: hoy la pregunta y sus fuentes solo quedan en
+- [ ] **S-11** Umbrales del rate limit de `GET /sources/{id}/download` sin medir: 30/min y 300/h
+  por `(org, usuario)` (`SOURCE_DOWNLOAD_LIMIT_PER_MINUTE`/`_PER_HOUR`) son una propuesta de diseño
+  (D21), no salen de uso real. Medir descargas legítimas por usuario en dev y ajustar en
+  `values.yaml`; el límite acota el vaciado masivo con un token robado, no es la frontera.
+  **Chico**. `inventario-documentos-por-cliente`, 2026-12-12.
+- [ ] **S-12** RISK-001: envenenamiento de alias. La guarda de atribución no comprueba que un alias
+  nuevo se relacione con el cliente de catálogo que el LLM eligió (`catalog_client_id`): un documento
+  puede registrar un alias arbitrario bajo un cliente existente, y desde entonces la mención de ese
+  alias lista a ese cliente. Exigir que la mención nueva comparta tokens con el nombre o los alias del
+  cliente elegido, o tratarla como cliente nuevo. **Medio**. `inventario-documentos-por-cliente` (review 4R), 2026-12-12.
+- [ ] **S-13** Auditoría de consultas para compliance: hoy la pregunta y sus fuentes solo quedan en
   `conversation_messages`, que es historial del usuario, borrable por él (hard delete) y visible solo
   para su dueño por RLS. No hay un registro inmutable de quién preguntó qué ni qué fuentes recibió.
   Hay que decidir retención y tratamiento de PII. **Grande** (migración). Relevamiento contra
@@ -281,13 +345,19 @@ verificó que siguiera abierto.
   (`stuck_after=0.5`) falló una vez en la suite completa y pasó 3/3 aislado; la rama que lo vio no
   toca ese archivo. **Chico**: darle margen al timeout o no depender del reloj. Gates de
   `ingesta-xls`, 2026-10-28.
-- [ ] **T-09** El login no funciona en el cluster local: Keycloak acepta al usuario pero
+- [ ] **T-09** Antes de subir RDS a pgvector 1.x, rediseñar el fallback exacto de
+  `retrieval_adapter.py`. En 1.0.0 `hnsw.iterative_scan` vale `strict_order` por defecto: el índice
+  devuelve `top_k` filas aproximadas y el fallback (`len(rows) < top_k`) nunca se dispara. Reproducido
+  en 2 de 6 corridas de `test_narrow_scope_far_from_query_still_returns_its_top_k`; dev corre 0.8.1.
+  Mientras tanto la imagen de tests y CI está fijada en `pgvector/pgvector:0.8.1-pg16`; al subir de
+  versión, subirla junto con RDS. **Medio**. Ticket #55910, 2026-12-09.
+- [ ] **T-10** El login no funciona en el cluster local: Keycloak acepta al usuario pero
   `POST /auth/session` responde `401 unauthorized_client`. El chart local no tiene un client de
   intercambio coherente con `mobeats-frontend` (el code se emite para el front y `mobeats-backend` no
   tiene redirectUris en el realm), ni cablea `OIDC_CLIENT_SECRET` ni las claves `SESSION_TOKEN_*`.
   Bloquea la instalación local sin asistencia. **Grande** (auth). Prueba de instalación limpia de
   `instalacion-local-reproducible`, 2026-11-25.
-- [ ] **T-10** Sin credenciales de Vertex no hay generación de respuestas en local: el chart permite
+- [ ] **T-11** Sin credenciales de Vertex no hay generación de respuestas en local: el chart permite
   `appConfig.llmProvider: ollama`, pero no expone `OLLAMA_CHAT_MODEL`, solo descarga `bge-m3` y con el
   límite de 2 CPU de Ollama una respuesta supera el tope de 120 s. Incluye la fricción del mismo flujo:
   `demo-bootstrap.ps1` imprime "DEMO LISTA" sin esperar a Keycloak ni a Ollama, y re-correr

@@ -155,6 +155,11 @@ UI/API para el caso "org sin ningún admin todavía").
 > modal de Usuarios. Lo que sigue sobre `role_grants` es anterior a que esa tabla se retirara (PR2b,
 > 2b.4) y queda como contexto histórico.
 
+> **Renombrar a un usuario** (cambio `edit-user-display-name`): `PUT /users/{user_id}/display-name`
+> con `{"display_name": "…"}`, con la clave `crear_editar_desactivar_usuarios`. Escribe solo
+> `display_name`: no cambia acceso, rol, estado ni sesión, y el login posterior no lo pisa con el
+> nombre del perfil de Google. En la UI es la sección "Nombre" del modal de Usuarios.
+
 ### Auditoría del cambio de rol de administrador
 
 Cada cambio **confirmado** del tipo de sujeto deja exactamente una línea en el logger

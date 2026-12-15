@@ -57,9 +57,19 @@ partir de sus grants de contenido. Si la colección no está en ese conjunto, MU
 `ForbiddenError` (HTTP 403) sin importar qué permisos nombrados tenga el sujeto. La pertenencia al
 conjunto es verificación previa a la verificación del permiso.
 
+**Excepción cerrada: lectura de contenido de una fuente por id.** Cuando la request identifica una
+fuente **solo por su id** y la colección se deduce de la fila (hoy, únicamente
+`GET /sources/{source_id}/download`), una colección ausente del conjunto MUST denegarse con el **mismo
+404** que una fuente inexistente (`§lectura-de-contenido-de-una-fuente-por-id`), nunca con 403. Agregar
+otra ruta a esta excepción MUST hacerse editando este párrafo.
+
 El conjunto MUST resolverse desde la base por request y MUST NOT leerse de claims del token
 (ADR-038: la autorización se resuelve en Postgres, no en el token). La **ausencia** de acceso MUST
 expresarse como ausencia de la colección en el conjunto, nunca como una entrada en `false`.
+
+(Previously, `inventario-documentos-por-cliente`: la denegación por colección fuera del conjunto era
+403 en todos los casos, sin excepción para lecturas por id de fuente.)
+
 (Previously: verificaba `project_id in claims.project_ids` y luego el rol del enum en
 `claims.roles[project_id]`.)
 
@@ -87,6 +97,13 @@ expresarse como ausencia de la colección en el conjunto, nunca como una entrada
 - **WHEN** se ejecuta la autorización sobre `col-A`
 - **THEN** lanza `ForbiddenError`
 - _Verificación pytest:_ `test_collection_in_set_without_permission_is_forbidden` — reescribe `test_member_without_role_entry_raises_forbidden`
+
+#### Scenario: la lectura de una fuente por id de una colección no concedida es 404, no 403
+
+- **GIVEN** un usuario con `col-A` en su conjunto y una fuente viva de `col-B`
+- **WHEN** pide `GET /sources/{source_id}/download` de esa fuente
+- **THEN** responde 404, idéntico al de un id inexistente, y nunca 403
+- _Verificación pytest (integración):_ `test_every_download_denial_is_the_same_404` (`source-download`)
 
 ### Requirement: forbidden-error-bien-definido
 
@@ -284,3 +301,26 @@ migra a otra factory de autorización en el futuro.
   incondicional — nunca autoriza por accidente contra un id de proyecto personal
 - _Verificación pytest:_ `test_a_hypothetical_require_gated_personal_project_route_cannot_authorize_by_name_collision`
   (`tests/unit/test_require_dependency.py:756`)
+
+### Requirement: lectura-de-contenido-de-una-fuente-por-id
+
+La decisión de leer el contenido de una fuente MUST ser una función **pura** de la fila de la fuente
+(leída bajo el GUC de la org del token) y del conjunto resuelto del perfil: autoriza **si y solo si**
+la fila existe, `deleted_at IS NULL` y su `collection_id` pertenece a `profile.collection_ids`. MUST
+NOT exigir ningún permiso nombrado (leer el contenido es la misma capacidad que consultarlo en el
+chat) y MUST NOT conceder nada por ser el sujeto Admin: el Admin sin la colección en su conjunto
+resuelto es denegado como cualquiera. La denegación MUST ser indistinguible de la inexistencia.
+
+#### Scenario: la tabla de verdad de la lectura por id
+
+- **GIVEN** las combinaciones fila ausente / borrada / viva × colección dentro / fuera del conjunto, y el sujeto Admin y un sujeto Área+Nivel
+- **WHEN** se evalúa la función
+- **THEN** autoriza solo con fila viva y colección dentro del conjunto, para los dos sujetos por igual
+- _Verificación pytest (unit, mutación obligatoria de cada conjunción y del `not` de `deleted_at`):_ `test_source_content_read_requires_live_row_and_collection_in_set`
+
+#### Scenario: la función no hace I/O
+
+- **GIVEN** la función de lectura por id
+- **WHEN** se la invoca con la fila y el perfil como argumentos, sin conexión
+- **THEN** decide sin abrir conexión ni ejecutar ninguna query
+- _Verificación pytest (unit):_ `test_source_content_read_decision_is_pure`

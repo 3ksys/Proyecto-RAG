@@ -86,8 +86,9 @@ from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, DEFAULT_INDEX
+from mobeats_kb.rag.nodes.lexical_retriever import make_lexical_retriever
 from mobeats_kb.rag.nodes.reranker import make_reranker
-from mobeats_kb.rag.nodes.retriever import make_retriever
+from mobeats_kb.rag.nodes.retriever import make_semantic_retriever
 from tests.support.admin_subject import insert_admin_user
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
@@ -97,7 +98,7 @@ from tests.support.postgres_endpoint import (
 
 pytestmark = pytest.mark.integration
 
-_PG_IMAGE = "pgvector/pgvector:pg16"
+_PG_IMAGE = "pgvector/pgvector:0.8.1-pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"
@@ -485,13 +486,12 @@ class _Branches:
 
 
 async def _retrieve(scene: _Scene, collection_ids: tuple[str, ...]) -> _Branches:
-    """Run the production retriever node, then the RRF reranker, on a REAL pgvector and OpenSearch."""
+    """Run the production search nodes, then the RRF reranker, on a REAL pgvector and OpenSearch."""
     engine = create_async_engine(scene.app_url, poolclass=sa.pool.NullPool)
     search = OpenSearchSearchAdapter(base_url=scene.opensearch_url)
     try:
         async with engine.connect() as conn, conn.begin():
             await _set_guc(conn, scene.org_id)
-            retriever = make_retriever(None, PgVectorRetrievalAdapter(conn), search)
             state: dict[str, Any] = {
                 "question": _QUERY,
                 "query_embedding": _unit_vector(),
@@ -499,7 +499,11 @@ async def _retrieve(scene: _Scene, collection_ids: tuple[str, ...]) -> _Branches
                 "org_id": scene.org_id,
                 "top_k": _TOP_K,
             }
-            hits = await retriever(state)
+            # The two production search nodes over the SAME state, as the graph runs them.
+            hits = {
+                **await make_semantic_retriever(None, PgVectorRetrievalAdapter(conn))(state),
+                **await make_lexical_retriever(search)(state),
+            }
             fused = await make_reranker()({**state, **hits})
     finally:
         await search._client.close()  # noqa: SLF001

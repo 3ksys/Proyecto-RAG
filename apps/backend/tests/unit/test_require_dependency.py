@@ -867,6 +867,12 @@ def _uses_require_admin_subject_many(route: Any) -> bool:
     return _has_dependency_qualname_prefix(route, "require_admin_subject_many.")
 
 
+def _uses_require_content_reader(route: Any) -> bool:
+    # inventario-documentos-por-cliente D16: the SIXTH factory. Its own prefix, so it
+    # is never taken for ``"require."`` or ``"require_scope."``.
+    return _has_dependency_qualname_prefix(route, "require_content_reader.")
+
+
 def _is_protected(route: Any) -> bool:
     """spec §require-org-para-endpoints-de-alcance-organizacion: el invariante
     REAL es 'una de las CINCO decisiones de autorizacion', ninguna obligatoria
@@ -901,6 +907,7 @@ def _is_protected(route: Any) -> bool:
         or _uses_require_admin_subject(route)
         or _uses_require_scope(route)
         or _uses_require_admin_subject_many(route)
+        or _uses_require_content_reader(route)
     )
 
 
@@ -1277,6 +1284,46 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
     assert require_protected_offenders == [], (
         "a require_org()-protected route must never be flagged as a collection_id offender"
     )
+
+
+def test_guard_recognizes_require_content_reader_by_its_own_prefix() -> None:
+    """spec api-endpoints, sexta factory (inventario-documentos-por-cliente, D16).
+
+    ``require_content_reader()`` protects a route with NO ``collection_id`` anywhere in
+    the request (the collection comes from the authorized row), so the guardrail MUST:
+
+    - recognize it as protected (else ``GET /sources/{source_id}/download`` is reported
+      by ``test_every_route_carries_an_authorization_decision`` as unguarded);
+    - NOT take it for ``require()``, ``require_scope()`` or ``require_admin_subject()``
+      (the trailing dot of each prefix is what keeps them apart);
+    - NOT count it for the collection-scoped guardrail, which would flag it for lacking
+      a ``collection_id`` that it must not have.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.dependencies.rbac import require_content_reader
+
+    test_app = FastAPI()
+
+    @test_app.get("/content-reader-probe/{source_id}")
+    async def endpoint(
+        source_id: str,
+        reader: Any = Depends(require_content_reader()),
+    ) -> dict[str, Any]:
+        return {"ok": True}
+
+    route = next(
+        r
+        for r in test_app.routes
+        if isinstance(r, APIRoute) and r.path == "/content-reader-probe/{source_id}"
+    )
+
+    assert _uses_require_content_reader(route)
+    assert _is_protected(route)
+    assert not _uses_require(route)
+    assert not _uses_require_scope(route)
+    assert not _uses_require_admin_subject(route)
+    assert not _uses_require_admin_subject_many(route)
 
 
 # ---------------------------------------------------------------------------
