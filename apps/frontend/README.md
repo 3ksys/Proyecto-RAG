@@ -67,5 +67,5 @@ se inyectan como `build-arg`.
 ## Local vs dev — el IdP cambia
 
 En local el IdP es **Keycloak** (`values-local.yaml`); en el entorno `dev` en AWS es
-**Google Workspace** (`values-dev.yaml`, dominios `tekiio.com.ar`/`tekiio.com`). El código de
+**Google Workspace** (`values-dev.yaml`, dominios `tekiio.com.ar`/`tekiio.com`/`tekiio.com.uy`). El código de
 `lib/auth/oidc.ts` es agnóstico al IdP — lo que cambia son las `NEXT_PUBLIC_OIDC_*` de arriba.

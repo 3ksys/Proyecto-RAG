@@ -260,7 +260,7 @@ y reintentá con el `--set`.
 
 ---
 
-### (e) `500` en `/projects` o `/query` con `password authentication failed for user "mobeats_app"`
+### (e) `500` en `/collections` o `/query` con `password authentication failed for user "mobeats_app"`
 
 **Síntoma:** el login entra bien, pero las llamadas del frontend a la API dan 500 (el browser lo muestra
 como "CORS blocked" — un 500 no lleva los headers CORS, por eso despista).

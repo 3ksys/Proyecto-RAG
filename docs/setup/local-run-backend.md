@@ -165,7 +165,8 @@ task backend:seed:source -- demo-docs/guia-de-bienvenida.md demo-docs/politica-d
 
 ---
 
-### Pendientes conocidos del local-run (Path B / B8)
-Inyección de env + secret de Anthropic en las deployments, gate `rag.enabled` + `rag/__main__.py`,
-Job de migración Alembic, build/push de imagen, fix del `livenessProbe` de OpenSearch en minimal,
-y un user de test sembrado + `directAccessGrants` para CI. Ver `discovery/local-run-wiring-gap` en engram.
+### Pendientes conocidos del local-run
+El deployment `rag` del chart (detrás de `rag.enabled`, apagado por defecto) arranca
+`python -m mobeats_kb.rag`, que no tiene `__main__`: no habilitarlo. El resto de los pendientes del
+entorno local (login, T-10; generación sin Vertex, T-11) está en
+[`docs/planning/pendientes.md`](../planning/pendientes.md).

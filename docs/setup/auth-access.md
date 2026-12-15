@@ -5,7 +5,7 @@
 | Versión | 2.0.0 |
 | Fecha | 2026-09-02 |
 | Entorno | dev (cuenta `828876761290`, `us-east-1`) |
-| IdP | **Google Workspace** (`accounts.google.com`) — dominios `tekiio.com.ar` / `tekiio.com`. Reemplaza a Cognito (ver [ADR-038](../adr/ADR-038-google-idp-and-revocation-by-user-status.md), que supersede ADR-002). Keycloak sigue siendo el IdP de **local**, sin cambios — ver `docs/setup/local-run-backend.md` / `local-k8s-demo-frontend.md`. |
+| IdP | **Google Workspace** (`accounts.google.com`) — dominios `tekiio.com.ar` / `tekiio.com` / `tekiio.com.uy`. Reemplaza a Cognito (ver [ADR-038](../adr/ADR-038-google-idp-and-revocation-by-user-status.md), que supersede ADR-002). Keycloak sigue siendo el IdP de **local**, sin cambios — ver `docs/setup/local-run-backend.md` / `local-k8s-demo-frontend.md`. |
 
 Modelo de identidad y permisos del RAG en AWS: cómo se autentica un usuario, cómo se
 autoriza cada acción, y cómo dar de alta / cambiar el rol de la gente de Tekiio.
@@ -114,7 +114,7 @@ retirado**. La identidad hoy vive en Postgres, no en el token:
 ### Opción A — self-service (default, sin acción del admin)
 
 Con `SELF_SERVICE_ORG_ID` configurado (`selfServiceOrgId` en `values-dev.yaml`, activo hoy),
-**cualquier cuenta verificada de `tekiio.com.ar` o `tekiio.com`** que haga login por primera
+**cualquier cuenta verificada de `tekiio.com.ar`, `tekiio.com` o `tekiio.com.uy`** que haga login por primera
 vez recibe automáticamente:
 - su fila en `users` (`status='active'`, `idp_subject` = su `sub` de Google),
 - un grant **`viewer` de alcance `org`** (ve todas las colecciones de la org, incluidas las
@@ -227,7 +227,7 @@ de RLS que cualquier operación admin (setear el GUC de tenant antes de escribir
   Google), RBAC/RLS intactos, rotación por usuario, y refinar roles después sin migrar
   cuentas.
 - ✅ **Google Workspace** como IdP de dev/prod (ADR-038), self-service para
-  `tekiio.com.ar`/`tekiio.com` con rol `viewer` de alcance org.
+  `tekiio.com.ar`/`tekiio.com`/`tekiio.com.uy` con rol `viewer` de alcance org.
 - ✅ Revocación por `users.status`/`tokens_valid_from`, verificada en cada request — la
   blacklist Valkey/`jti` de Cognito quedó retirada (Google no emite `jti` estable).
 - ⏳ **Endpoint para cambiar rol / revocar un usuario existente** (§5) — hoy es SQL manual.

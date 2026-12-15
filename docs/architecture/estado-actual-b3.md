@@ -1,5 +1,10 @@
 # Estado de Implementación — Bloque 3 (API + Ingesta)
 
+> **Documento histórico.** Describe el Bloque 3 tal como era: las rutas `/projects/{id}/sources` hoy son
+> `/collections/{collection_id}/sources` (ADR-040) y `BlacklistPort` / `ValkeyBlacklistAdapter` ya no
+> existen (ADR-038). Estado vigente: [`estado-actual.md`](estado-actual.md) y
+> [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).
+
 | Campo | Valor |
 |-------|-------|
 | Versión API | 0.3.1 |

@@ -1,5 +1,8 @@
 # 04 — Onboarding del cliente a la implementación
 
+> **Documento histórico.** Los casos de uso vigentes están en
+> [`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`](../../requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md); ver [`README.md`](README.md).
+
 > Análisis detallado del **Grupo 4 — Onboarding del cliente a la implementación** del relevamiento
 > [casos-de-uso-rag-empresas.md](./casos-de-uso-rag-empresas.md), contrastado contra las capacidades
 > reales de la plataforma. Continúa el análisis de los grupos

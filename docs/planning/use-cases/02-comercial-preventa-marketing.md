@@ -1,5 +1,8 @@
 # 02 — Comercial, preventa y marketing
 
+> **Documento histórico.** Los casos de uso vigentes están en
+> [`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`](../../requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md); ver [`README.md`](README.md).
+
 > Análisis detallado del **Grupo 2 — Comercial, preventa y marketing** del relevamiento
 > [casos-de-uso-rag-empresas.md](./casos-de-uso-rag-empresas.md), contrastado contra las capacidades
 > reales de la plataforma. Continúa el análisis del

@@ -1,5 +1,8 @@
 # Casos de uso para el RAG con referencias de mercado
 
+> **Documento histórico.** Los casos de uso vigentes están en
+> [`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`](../../requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md); ver [`README.md`](README.md).
+
 > Fuente: relevamiento del equipo de análisis (PDF "RAG para Empresas: Casos de usos", convertido 2026-08-04).
 > Nota: las referencias del documento original eran hipervínculos; todas las URLs fueron restauradas sobre el texto visible.
 > Las columnas **Complejidad** y **Notas** provienen del análisis técnico por grupo (docs `01`-`06` de esta
