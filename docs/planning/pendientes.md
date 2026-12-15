@@ -86,6 +86,18 @@ verificó que siguiera abierto.
   la propagación fail-closed de `openspec/specs/rag-graph/spec.md:970`, pero falta el escenario en el
   spec y un test del camino de truncamiento del validator. **Chico**. `extraccion-solo-tema-principal`
   (review 1 lente), 2026-12-14.
+- [ ] **Q-07** Precisión de la atribución de clientes (extractor v2) medida en dev: **0,65**, Wilson
+  95% [0,55; 0,74], sobre 100 de 1865 vínculos (`client_attribution_sample --n 100 --seed 7`). No
+  cumple el criterio de cierre de ≥0,90 (`client-catalog-extraction` §medicion-de-precision-antes-de-cerrar).
+  Etiquetas puestas por el agente, **sin revisión humana**. De 35 errores: 25 atribuyen
+  "Localizaciones Argentinas/Uruguay" (producto propio de Tekiio, cuyas plantillas dicen "Cliente:
+  Localizaciones Argentinas"); 5 son plantillas genéricas de Tekiio en la carpeta de un cliente, con
+  la ruta como única evidencia; 3 son la status meeting interna de Tecnología; 2 son HSBC Bank
+  Argentina (banco integrado, no cliente). Sin el producto propio daría 65/75 = 0,87. Propuesta:
+  sumar los productos de Tekiio al descarte del guard y no aceptar la ruta como única evidencia
+  (cubre 30 de 35). En la web además: Ripio partido en dos clientes ("Ripio" y "Ripio Holding Inc."),
+  "3K_PlanUAT_Cliente" como cliente y propuestas de Polaris bajo "Arcor Distribuidor del Futuro".
+  **Chico**. Ticket #55909, Engram #4093 y #4094, 2026-12-15.
 
 ## Rendimiento
 
