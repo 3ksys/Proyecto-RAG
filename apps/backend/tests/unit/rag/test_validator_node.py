@@ -161,3 +161,36 @@ async def test_validator_node_suggestions_missing_maps_to_none():
     assert result["is_valid"] is True
     assert result["issues"] == []
     assert result["suggestions"] is None  # graceful default, no KeyError
+
+
+@pytest.mark.asyncio
+async def test_validator_node_maps_is_valid_false_with_issues():
+    """spec rag-graph — "validator retorna is_valid=False con lista de issues".
+
+    generate_tool -> {"is_valid": False, "issues": [a, b]} -> the partial update
+    carries is_valid False and BOTH issues, verbatim and in order. The happy-path
+    test pins ``is_valid=True``/``issues=[]``, which a node hard-coding the
+    "valid" answer would also pass.
+    """
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    issues = [
+        "El acorde de Re mayor no es Re Fa La sino Re Fa# La",
+        "Falta citar la fuente",
+    ]
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(return_value={"is_valid": False, "issues": issues})
+
+    node = make_validator(llm, AsyncMock(), AsyncMock(), AsyncMock())
+
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        text="Re mayor: Re Fa# La",
+        source_url="s3://b/acordes.pdf",
+        chunk_index=0,
+        score=0.8,
+    )
+    result = await node({"test_case": {"title": "TC-5"}, "reranked_chunks": [chunk]})
+
+    assert result["is_valid"] is False
+    assert result["issues"] == issues

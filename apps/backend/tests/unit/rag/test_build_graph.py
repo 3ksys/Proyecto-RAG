@@ -1325,3 +1325,93 @@ async def test_client_mention_survives_the_state_merge_and_reaches_the_inventory
 
     assert reader.calls == [(("p",), "Ripio")]
     assert result["client_mention"] == "Ripio"
+
+
+# ---------------------------------------------------------------------------
+# rag-graph §confidence: the generator does NOT recompute confidence. Whatever the
+# reranker set is what the graph returns. The reranker is replaced by a fake so the
+# value is arbitrary (0.75 is not a value the real RRF normalisation would produce
+# for these inputs) and only propagation is under test.
+# ---------------------------------------------------------------------------
+
+
+def _fake_reranker(update):
+    def _factory():
+        async def _reranker(_state):
+            return dict(update)
+
+        return _reranker
+
+    return _factory
+
+
+@pytest.mark.asyncio
+async def test_graph_query_path_keeps_the_reranker_confidence_as_float(monkeypatch):
+    """spec rag-graph — "grafo en path query incluye confidence float en el state final"."""
+    import mobeats_kb.rag.graph as graph_module
+
+    chunk = RetrievedChunk(chunk_id="c1", text="t", source_url="s3://b/d", chunk_index=0, score=0.9)
+    monkeypatch.setattr(
+        graph_module,
+        "make_reranker",
+        _fake_reranker({"reranked_chunks": [chunk], "confidence": 0.75}),
+    )
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}}
+
+    async def _embed(_question):
+        return vector
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    graph = graph_module.build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert result["confidence"] == 0.75
+    assert type(result["confidence"]) is float
+    assert result["answer"] == "answer"
+
+
+@pytest.mark.asyncio
+async def test_graph_query_path_with_no_hits_keeps_zero_confidence(monkeypatch):
+    """spec rag-graph — "grafo en path query sin hits retorna confidence=0.0".
+
+    With zero reranked chunks the confidence stays 0.0 and the generator gets the
+    question WITHOUT any fragment and cites nothing. That the model then declares
+    the lack of context is the grounding prompt's job, and a fake LLM cannot prove
+    it: what is pinned here is that nothing in the graph invents context for it.
+    """
+    import mobeats_kb.rag.graph as graph_module
+
+    monkeypatch.setattr(
+        graph_module,
+        "make_reranker",
+        _fake_reranker({"reranked_chunks": [], "confidence": 0.0}),
+    )
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}}
+
+    async def _embed(_question):
+        return vector
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    llm = _answering_llm(_generate_tool)
+    graph = graph_module.build_graph(
+        llm=llm, embedding=embedding, search=search, retrieval=retrieval
+    )
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert result["confidence"] == 0.0
+    assert type(result["confidence"]) is float
+    assert result["sources"] == []
+    assert isinstance(result["answer"], str) and result["answer"]
+    messages = llm.stream_with_usage.call_args.kwargs["messages"]
+    assert messages[-1]["content"] == _QUERY_STATE["question"]
