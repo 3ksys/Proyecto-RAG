@@ -24,6 +24,27 @@ despliegue en Kubernetes con un chart de Helm.
 
 ---
 
+## Arquitectura
+
+| Componente | Local (chart con `values-local.yaml`) | AWS `dev` (`values-dev.yaml`) |
+|---|---|---|
+| Frontend | Next.js 14 (`apps/frontend/`) | Igual, imagen desde ECR |
+| API | FastAPI (`apps/backend/`, arquitectura hexagonal) | Igual |
+| Worker de ingesta | Arq sobre Valkey (`mobeats-kb-worker`) | Igual |
+| Base de datos | Postgres 16 + pgvector (CloudNativePG), aislamiento por organización con RLS | RDS Postgres |
+| Búsqueda léxica | OpenSearch en el cluster | Amazon OpenSearch Service |
+| Cola y caché | Valkey en el cluster | ElastiCache (Valkey) |
+| Archivos originales | MinIO | S3 |
+| Identidad (OIDC) | Keycloak (realm `mobeats`) | Google Workspace |
+| LLM | Vertex AI Gemini (`llmProvider: vertex_gemini`); Ollama posible pero ver T-11 | Amazon Bedrock |
+| Embeddings | Ollama (`bge-m3`) | Amazon Bedrock |
+
+El backend también admite la API de Anthropic directa (`LLM_PROVIDER=claude`, el valor por defecto
+de `settings.py`). Detalle de capas, flujos de ingesta y consulta, y decisiones:
+[`docs/architecture/mobeats-knowledgebase-architecture.md`](docs/architecture/mobeats-knowledgebase-architecture.md).
+
+---
+
 ## Ramas y entornos
 
 Todo el desarrollo se integra en **`dev`** mediante Merge Requests en GitLab. `main` no se usa
@@ -31,7 +52,7 @@ Todo el desarrollo se integra en **`dev`** mediante Merge Requests en GitLab. `m
 
 | Entorno | Cómo se levanta | Values de Helm | URL |
 |---|---|---|---|
-| Local — demo (todo en el cluster, con login) | `task demo:bootstrap` | `values-local.yaml` + overrides del script | http://localhost:3000 |
+| Local — demo (todo en el cluster) | `task demo:bootstrap` | `values-local.yaml` + overrides del script | http://localhost:3000 |
 | Local — completo (data-services + Keycloak + Ollama) | `task up` | `values-local.yaml` | port-forwards (`task pf:*`) |
 | Local — mínimo (≤8 GB de RAM) | `task up:minimal` | `values-local-minimal.yaml` | port-forwards (`task pf:*`) |
 | AWS `dev` (EKS) | pipeline de GitLab, job manual `deploy:dev` | `values-dev.yaml` | https://rag-kb-dev.tekiio.mobeats.io · API https://api-rag-kb-dev.tekiio.mobeats.io |
@@ -89,7 +110,8 @@ task demo:ingest
 - `task demo:ingest` sube los documentos ficticios de `apps/backend/demo-docs/`. Para otros
   archivos: `task demo:ingest -- ./ruta/doc.pdf ./ruta/*.docx`.
 
-**Acceso:** http://localhost:3000 — usuario `analyst-local`, contraseña `analyst-local-dev`.
+**Acceso:** http://localhost:3000 — usuario `analyst-local`, contraseña `analyst-local-dev`. **Hoy el
+login de la interfaz falla en local** (T-10): ver [Problemas conocidos](#problemas-conocidos).
 
 **Verificación:**
 
@@ -115,8 +137,9 @@ Runbook completo: [`docs/setup/local-demo-runbook.md`](docs/setup/local-demo-run
 
 El cluster local genera respuestas con **Vertex AI Gemini** (`appConfig` en
 `charts/mobeats-kb/values-local.yaml`). La credencial **no** está en el repositorio: es un Secret
-que se crea a mano. **Es opcional**: sin él la plataforma arranca, el login, la ingesta y la
-búsqueda funcionan, pero **la generación de la respuesta falla** al consultar.
+que se crea a mano. **Es opcional**: sin él la plataforma arranca y la ingesta y la búsqueda
+funcionan, pero **la generación de la respuesta falla** al consultar (T-11). El login de la interfaz
+es un problema aparte (T-10), ver [Problemas conocidos](#problemas-conocidos).
 
 1. Una service account con el rol *Vertex AI User* en un proyecto de GCP con Vertex AI habilitado,
    y su clave JSON (`sa.json`).
@@ -131,6 +154,27 @@ kubectl rollout restart deployment mobeats-kb-api mobeats-kb-worker -n mobeats-k
 ```
 
 (Si se cambió `values-local.yaml`, correr `task demo:up` en lugar del `rollout restart`.)
+
+### Problemas conocidos
+
+Registrados en [`docs/planning/pendientes.md`](docs/planning/pendientes.md), que es el backlog del
+proyecto:
+
+- **T-10 — el login de la interfaz no funciona en el cluster local.** Keycloak acepta al usuario,
+  pero al volver al frontend `POST /auth/session` responde `401 unauthorized_client`. Causa: el
+  frontend siempre intercambia el code en el backend, y `values-local.yaml` no cablea
+  `OIDC_CLIENT_SECRET` ni las claves `SESSION_TOKEN_*`, ni hay en el realm un client de intercambio
+  coherente con `mobeats-frontend`. Sin login funcionan la API con un token de Keycloak obtenido por
+  password grant (es lo que hace `task demo:ingest`; ver
+  [`docs/setup/local-run-backend.md`](docs/setup/local-run-backend.md) §8), la ingesta y la consulta
+  por API. No funciona entrar a la interfaz. En AWS `dev` el login sí funciona.
+- **T-11 — sin credenciales de Vertex no hay generación de respuestas en local.** El chart permite
+  `appConfig.llmProvider: ollama`, pero no expone el modelo de chat de Ollama, solo descarga
+  `bge-m3`, y con el límite de CPU de Ollama una respuesta supera el tope de tiempo. Además
+  `demo-bootstrap.ps1` imprime "DEMO LISTA" sin esperar a Keycloak ni a Ollama: si algo falla justo
+  después, esperar a que todos los pods estén en `Running`.
+- Las tareas `demo:*` y `pathb:*` invocan `powershell` (ver `Taskfile.yml`): **solo Windows**. En
+  Linux o macOS, usar el camino de [Desarrollo diario](#desarrollo-diario).
 
 ---
 
@@ -195,6 +239,20 @@ Usa el puerto 3000: bajar antes los port-forwards de la demo (`task demo:down`).
 
 Antes de un push: `task ci:validate` (valida los `.yml` de GitLab CI, el ledger de métricas y las
 citas de specs).
+
+---
+
+## Flujo de trabajo
+
+- **Specs como fuente de verdad (SDD con OpenSpec):** `openspec/specs/` describe el comportamiento
+  vigente por capability; cada cambio vive en `openspec/changes/<cambio>/` (propuesta, delta de spec,
+  tareas) mientras está en curso, y al cerrarse se archiva en `openspec/changes/archive/` y su delta
+  se fusiona en `openspec/specs/`. Configuración del proceso: `openspec/config.yaml`.
+- **Ramas desde `dev`**, nunca desde `main`; integración por Merge Request a `dev`.
+- **Conventional commits** (`feat:`, `fix:`, `docs:`, `chore:`…), con el asunto en español.
+- **Antes de un push:** `task ci:validate`.
+- **Backlog:** [`docs/planning/pendientes.md`](docs/planning/pendientes.md). Un punto se cierra en el
+  mismo commit que lo resuelve.
 
 ---
 
@@ -264,9 +322,39 @@ el token. Detalle: [`docs/setup/auth-access.md`](docs/setup/auth-access.md) y
 
 ---
 
+## Secretos y credenciales
+
+- **Valores descartables de desarrollo local.** El repositorio contiene credenciales que solo sirven
+  para el cluster local: el usuario `analyst-local` / `analyst-local-dev`, el admin del Keycloak local
+  (`values-local.yaml`) y los secretos de desarrollo por defecto de
+  `charts/mobeats-kb/templates/secrets.yaml`. No protegen nada fuera de la máquina local.
+- **La excepción: la password del rol `mobeats_app`.** El mismo literal que usa el cluster local está
+  commiteado (migración B2, `settings.py`, `secrets.yaml`, `infra/secrets/`) y **es la password vigente
+  en el RDS de `dev` en AWS**. Debe rotarse antes de dar acceso al repositorio; el historial de git la
+  conserva, así que el arreglo es rotar, no reescribir el historial. Ver **S-14** en
+  [`docs/planning/pendientes.md`](docs/planning/pendientes.md).
+- **Secretos reales de AWS:** viven en AWS Secrets Manager y llegan al cluster por External Secrets
+  Operator. Manifiestos y procedimiento: [`infra/secrets/README.md`](infra/secrets/README.md).
+- La credencial de GCP para Vertex en local nunca se commitea: es un Secret que se crea a mano (ver
+  [Credencial del LLM](#credencial-del-llm-en-el-cluster-local)).
+
+---
+
+## Contacto y acceso
+
+- **Acceso al repositorio:** el remoto es `git.mobeats.com.ar`, que puede no ser accesible desde
+  fuera de Mobeats. **[A CONFIRMAR]** dónde se aloja el repositorio para el equipo receptor y cómo
+  se pide acceso.
+- **Responsables y contactos:** **[A CONFIRMAR]** responsable técnico, responsable de producto y
+  contacto para accesos a AWS, GCP y Google Workspace.
+
+---
+
 ## Documentación
 
+- Arquitectura: [`docs/architecture/mobeats-knowledgebase-architecture.md`](docs/architecture/mobeats-knowledgebase-architecture.md)
 - Estado real de cada componente: [`docs/architecture/estado-actual.md`](docs/architecture/estado-actual.md)
+- Backlog (pendientes abiertos): [`docs/planning/pendientes.md`](docs/planning/pendientes.md)
 - Guías de setup y runbooks: [`docs/setup/`](docs/setup/)
 - Decisiones de arquitectura: [`docs/adr/`](docs/adr/) — entre las recientes:
   [ADR-037](docs/adr/ADR-037-iac-terraform-stack-strategy.md) (Terraform),

@@ -138,7 +138,10 @@ TOKEN=$(curl -s \
 echo "$TOKEN"   # pegalo en /docs (Authorize) o usalo en curl con -H "Authorization: Bearer $TOKEN"
 ```
 
-(Alternativa PKCE real: `cd apps/frontend && npm run dev` → login con `analyst-local` en localhost:3000.)
+(El login PKCE real desde el frontend —`cd apps/frontend && npm run dev`— hoy falla en local: el
+intercambio en `POST /auth/session` responde `401 unauthorized_client`. Ver T-10 en
+[`docs/planning/pendientes.md`](../planning/pendientes.md). El token por password grant de arriba
+sí funciona contra la API.)
 
 > **Gotcha del issuer:** si el token trae `iss` con el hostname in-cluster
 > (`http://mobeats-kb-keycloak:8080/...`), la validación contra `OIDC_ISSUER=localhost:8080`

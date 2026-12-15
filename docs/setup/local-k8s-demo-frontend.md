@@ -14,7 +14,8 @@
 
 Dejar accesible en el browser:
 
-- `http://localhost:3000` — frontend Next.js (login + chat RAG)
+- `http://localhost:3000` — frontend Next.js (login + chat RAG; hoy el login falla en local, ver T-10
+  en [`docs/planning/pendientes.md`](../planning/pendientes.md))
 - `http://localhost:8080` — Keycloak (OIDC + admin)
 - `http://localhost:8000` — API FastAPI (health + `/query`)
 
@@ -169,7 +170,7 @@ kubectl port-forward svc/mobeats-kb-keycloak 8080:8080 -n $NS
 
 | URL | Qué es | Credenciales |
 |-----|--------|--------------|
-| `http://localhost:3000` | Frontend (login + chat RAG) | Usuario demo: `analyst-local` / `analyst-local-dev` |
+| `http://localhost:3000` | Frontend (login + chat RAG) | Usuario demo: `analyst-local` / `analyst-local-dev` (el login falla hoy en local: T-10) |
 | `http://localhost:8080` | Keycloak admin console | `admin` / `keycloak-admin-dev-password` |
 | `http://localhost:8000/health` | Health del API | — (público) |
 

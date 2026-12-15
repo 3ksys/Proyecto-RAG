@@ -20,7 +20,9 @@ información ingestada no se pierde** entre apagados.
 | **Terminás de trabajar (liberar RAM)** | `task demo:down` |
 | **Apagás la PC** | apagás Docker Desktop normalmente — los datos quedan |
 
-Acceso: **http://localhost:3000** — login `analyst-local` / `analyst-local-dev`.
+Acceso: **http://localhost:3000** — login `analyst-local` / `analyst-local-dev`. Hoy el login de la
+interfaz falla en local con `401 unauthorized_client`: ver T-10 en
+[`docs/planning/pendientes.md`](../planning/pendientes.md).
 
 ---
 
