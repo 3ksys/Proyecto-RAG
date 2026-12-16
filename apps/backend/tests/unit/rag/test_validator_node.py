@@ -194,3 +194,43 @@ async def test_validator_node_maps_is_valid_false_with_issues():
 
     assert result["is_valid"] is False
     assert result["issues"] == issues
+
+
+@pytest.mark.asyncio
+async def test_validator_node_is_valid_missing_maps_to_none():
+    """When generate_tool omits the required "is_valid" (model drift, tool-routing
+    fallback), the node MUST degrade to is_valid=None ("could not determine") instead
+    of raising a raw KeyError. A regression to result["is_valid"] fails RED.
+    """
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    # No "is_valid" key, even though the tool schema marks it as required.
+    llm.generate_tool = AsyncMock(return_value={"issues": ["Falta citar la fuente"]})
+
+    node = make_validator(llm, AsyncMock(), AsyncMock(), AsyncMock())
+
+    result = await node({"test_case": {"title": "TC-6"}, "reranked_chunks": []})
+
+    assert result["is_valid"] is None
+    assert result["issues"] == ["Falta citar la fuente"]
+
+
+@pytest.mark.asyncio
+async def test_validator_node_issues_missing_maps_to_empty_list():
+    """When generate_tool omits the required "issues", the node MUST degrade to
+    issues=[] instead of raising a raw KeyError. A regression to result["issues"]
+    fails RED.
+    """
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    # No "issues" key, even though the tool schema marks it as required.
+    llm.generate_tool = AsyncMock(return_value={"is_valid": False})
+
+    node = make_validator(llm, AsyncMock(), AsyncMock(), AsyncMock())
+
+    result = await node({"test_case": {"title": "TC-7"}, "reranked_chunks": []})
+
+    assert result["is_valid"] is False
+    assert result["issues"] == []
