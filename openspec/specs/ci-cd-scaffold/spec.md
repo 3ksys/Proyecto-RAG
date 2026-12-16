@@ -28,12 +28,14 @@ El archivo `.gitlab-ci.yml` SHALL existir en la raíz del repositorio y ser un p
 ---
 
 ### Requirement: stages-definidos
-El `.gitlab-ci.yml` SHALL declarar exactamente los siguientes stages en orden: `lint`, `test`, `build`, `deploy-staging`, `qa-gate`, `deploy-prod`. Los stages de `build` a `deploy-prod` MUST tener solo jobs placeholder en B0 (con `script: echo "placeholder"`); los stages `lint` y `test` MUST tener jobs reales y funcionales.
+El `.gitlab-ci.yml` SHALL declarar exactamente los siguientes stages en orden: `lint`, `test`, `build`, `infra-plan`, `infra-apply`, `cluster-addons`, `deploy-staging`, `qa-gate`, `deploy-prod`. Los stages `lint`, `test`, `build`, `infra-plan`, `infra-apply`, `cluster-addons` y `deploy-staging` MUST tener jobs reales; solo `qa-gate` y `deploy-prod` siguen siendo placeholders (ver §jobs-placeholder-build-y-deploy).
 
-#### Scenario: seis stages declarados en orden correcto
+(Previously: seis stages — `lint`, `test`, `build`, `deploy-staging`, `qa-gate`, `deploy-prod` — con todo lo posterior a `test` como placeholder de B0. Los stages `infra-*` y `cluster-addons` se agregaron con Terraform y los add-ons del cluster, y `build`/`deploy-staging` pasaron a tener jobs reales.)
+
+#### Scenario: nueve stages declarados en orden correcto
 - **GIVEN** el `.gitlab-ci.yml`
 - **WHEN** se parsea la clave `stages`
-- **THEN** la lista contiene exactamente `[lint, test, build, deploy-staging, qa-gate, deploy-prod]` en ese orden
+- **THEN** la lista contiene exactamente `[lint, test, build, infra-plan, infra-apply, cluster-addons, deploy-staging, qa-gate, deploy-prod]` en ese orden
 - _Verificación:_ `yq '.stages' .gitlab-ci.yml` devuelve la lista en ese orden exacto
 
 ---
@@ -61,13 +63,15 @@ El stage `test` SHALL contener al menos un job real llamado `test:backend` que e
 ---
 
 ### Requirement: jobs-placeholder-build-y-deploy
-Los jobs de los stages `build`, `deploy-staging`, `qa-gate`, `deploy-prod` SHALL existir como placeholders en B0 para que el pipeline sea ejecutable de punta a punta sin fallar. Cada job placeholder MUST tener `script: ["echo 'placeholder — implementar en B1+'"]` y SHOULD tener `when: manual` para los jobs de deploy.
+Los jobs `qa-gate` (stage `qa-gate`) y `deploy-prod` (stage `deploy-prod`) SHALL existir como placeholders para que el pipeline sea ejecutable de punta a punta sin fallar. Cada job placeholder MUST tener un `script` que solo hace `echo` de un mensaje placeholder y MUST tener `when: manual`. Los demás stages ya NO son placeholders: `build` tiene `build:api` y `build:frontend`, `infra-plan`/`infra-apply` los jobs de Terraform (`plan:*`, `apply:*`), `cluster-addons` los de `addons.yml`, y `deploy-staging` tiene `deploy:dev` y los jobs operativos de dev (`.gitlab/ci/build.yml`, `infra.yml`, `addons.yml`, `deploy.yml`).
+
+(Previously: `build`, `deploy-staging`, `qa-gate` y `deploy-prod` eran todos placeholders de B0.)
 
 #### Scenario: pipeline placeholder ejecuta de punta a punta
-- **GIVEN** el pipeline con jobs placeholder para los stages 3-6
-- **WHEN** se dispara manualmente en GitLab
-- **THEN** los jobs `lint:backend` y `test:backend` corren realmente; los jobs de build y deploy muestran el mensaje placeholder y pasan; el pipeline completo termina en estado `passed`
-- _Verificación:_ ejecución manual del pipeline en la instancia GitLab; en CI se verifica que los archivos de jobs existen: `ls .gitlab/ci/`
+- **GIVEN** el pipeline con jobs placeholder solo en los stages `qa-gate` y `deploy-prod`
+- **WHEN** se disparan manualmente en GitLab
+- **THEN** `qa-gate` y `deploy-prod` muestran el mensaje placeholder y pasan sin desplegar nada
+- _Verificación:_ `grep -n -A7 "^qa-gate:\|^deploy-prod:" .gitlab/ci/deploy.yml` muestra `when: manual` y un `script` que solo hace `echo "placeholder …"` (verificado 2026-12-15); ningún otro job de `.gitlab/ci/*.yml` es placeholder.
 
 ---
 

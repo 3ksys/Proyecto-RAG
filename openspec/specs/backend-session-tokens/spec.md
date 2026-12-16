@@ -28,9 +28,9 @@
 | Changes | `google-idp-and-backend-session`, `self-service-tekiio-provisioning` |
 | Trazabilidad | `design.md` D1, D3, D4, D6, D7 y PRD :117 (capa 1); `proposal.md` Scope §3, Risk #1, Rollback pieza 3 (capa 2) |
 | Decisiones resueltas | D6 (UNA sola forma de token válida contra la API); D4 (el token no lleva autorización); Riesgo #1 (el validador de arranque no debe romperse al configurar la segunda clave) |
-| ADR relacionados | ADR-002 (INVALIDADO en su mecanismo de revocación — ver `jwt-revocation`) |
+| ADR relacionados | ADR-038 (supersede ADR-002 y su blacklist — ver `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md`; la capability `jwt-revocation` se borró el 2026-09-07) |
 | Archivos afectados | `infrastructure/adapters/auth/session_token_adapter.py`, `ports/session_token_port.py`, `api/settings.py`, `api/dependencies/__init__.py`, `api/routers/auth.py` |
-| Habilita | `jwt-middleware` §validacion-de-token-y-blacklist (el middleware valida ESTE token), `oidc-jwks-validation` §alcance-de-la-validacion-del-id-token-del-idp |
+| Habilita | `jwt-middleware` §validacion-de-token-de-sesion (el middleware valida ESTE token), `oidc-jwks-validation` §alcance-de-la-validacion-del-id-token-del-idp |
 | Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_session_token_adapter.py apps/backend/tests/unit/test_settings_session_token.py` |
 
 ---

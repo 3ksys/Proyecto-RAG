@@ -14,10 +14,10 @@
 | Change | `bloque-2-auth-rbac` |
 | Tarea roadmap | B2.3 |
 | Trazabilidad proposal | §What Changes §3 — "AuthPort + adaptador OIDC" |
-| Decisiones resueltas | G1 (Keycloak local / Cognito AWS vía OIDC); ADR-002 (tokens de vida corta, validación estricta) |
-| ADR relacionados | ADR-001 (FastAPI Python), ADR-002 (JWT blacklist fail-closed), ADR-011 (NO deps externas de IdP en dominio) |
-| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/auth/oidc_adapter.py` (nuevo), `ports/auth_port.py` (existente — sin cambios) |
-| Habilita | B2.4 (middleware consume `verify_token()`), B2.6 (blacklist consulta el adaptador) |
+| Decisiones resueltas | ADR-038 (Google como IdP en producción, Keycloak local para desarrollo; revocación por estado de `users`, sin blacklist) |
+| ADR relacionados | ADR-001 (FastAPI Python), ADR-038 (supersede ADR-002 — ver `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md`), ADR-011 (NO deps externas de IdP en dominio) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/auth/oidc_adapter.py`, `ports/auth_port.py` |
+| Habilita | `POST /auth/session` (valida el id_token del IdP una vez por login; el middleware NO lo usa — ver §alcance-de-la-validacion-del-id-token-del-idp) |
 | Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_oidc_adapter.py` |
 
 ---
@@ -278,7 +278,7 @@ middleware.
 
 El middleware valida el token que el backend firma (`backend-session-tokens`). Un id_token
 del IdP presentado como Bearer MUST ser RECHAZADO — ver
-`jwt-middleware` §validacion-de-token-y-blacklist y
+`jwt-middleware` §validacion-de-token-de-sesion y
 `backend-session-tokens` §un-id-token-de-google-nunca-autentica-contra-la-api.
 
 **Todas las reglas de validación se conservan sin cambio**: allowlist de algoritmos de un

@@ -14,10 +14,10 @@
 | Change | `bloque-2-auth-rbac` |
 | Tarea roadmap | B2.4 |
 | Trazabilidad proposal | §What Changes §4 — "Middleware de validación de JWT" |
-| Decisiones resueltas | ADR-001 (FastAPI / ASGI); ADR-002 (fail-closed con blacklist Valkey) |
-| ADR relacionados | ADR-001, ADR-002 |
-| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/http/auth_middleware.py` (nuevo) |
-| Depende de | B2.3 (`verify_token()` del adaptador OIDC), B2.6 (blacklist Valkey consultada dentro de `verify_token`) |
+| Decisiones resueltas | ADR-001 (FastAPI / ASGI); ADR-038 (revocación por estado de `users`, supersede ADR-002 y su blacklist Valkey — ver `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md`) |
+| ADR relacionados | ADR-001, ADR-038 (supersede ADR-002) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/api/middleware/auth.py` |
+| Depende de | `backend-session-tokens` (`verify_token()` de `RS256SessionTokenAdapter`, el `AuthPort` que cablea el composition root), `identity-provisioning` (`resolve_by_user_id`, donde vive la revocación por estado del usuario). Sin blacklist |
 | Habilita | B2.5 (RBAC recibe `Claims` del contexto), B3 (endpoints protegidos) |
 | Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_auth_middleware.py` |
 
@@ -66,7 +66,10 @@ El middleware MUST extraer el token JWT del header `Authorization: Bearer <token
 
 ---
 
-### Requirement: validacion-de-token-y-blacklist
+### Requirement: validacion-de-token-de-sesion
+
+(Previously: se llamaba `validacion-de-token-y-blacklist`; la blacklist Valkey se retiró con ADR-038 y el cuerpo ya no
+la menciona.)
 
 El middleware MUST llamar a `AuthPort.verify_token(token)` para validar firma y claims, y
 MUST retornar HTTP 401 si esa llamada lanza cualquier excepción. El middleware MUST NOT

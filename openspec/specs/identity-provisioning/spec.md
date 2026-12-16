@@ -38,8 +38,8 @@
 | Changes | `identity-authz-and-areas`, `google-idp-and-backend-session`, `self-service-tekiio-provisioning` |
 | Trazabilidad | `design.md` §1.1, §2, §4, §5, §7 (capa 1); D4, D5, PRD :122 (capa 2); `proposal.md` Scope §1, Decisiones A/B, Risks #2/#3/#5 (capa 3) |
 | Decisiones resueltas | D3 (la fuente de verdad de permisos es la BD, no el token); D6 (tabla de estados de `users`); Decisión A (`granted_via`); Decisión B (`active` directo en self-service) |
-| ADR relacionados | ADR-002 (INVALIDADO — la blacklist Valkey por `jti` se retiró, ver `jwt-revocation`), ADR-011 |
-| Archivos afectados | `infrastructure/adapters/identity/identity_adapter.py`, `ports/identity_port.py`, `api/settings.py`, `api/routers/identity.py`, `api/middleware/auth.py`, migraciones de `users` / `role_grants` |
+| ADR relacionados | ADR-038 (supersede ADR-002: la blacklist Valkey por `jti` se retiró — ver `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md`; la capability `jwt-revocation` se borró el 2026-09-07), ADR-011 |
+| Archivos afectados | `infrastructure/persistence/postgres/identity_adapter.py`, `ports/identity_port.py`, `api/settings.py`, `api/routers/identity.py`, `api/middleware/auth.py`, migraciones de `users` / `role_grants` |
 | Habilita | `jwt-middleware` §revocacion-en-tiempo-real-por-request, `backend-session-tokens` |
 | Modo testing | **Strict TDD — pytest** (unit + integración con testcontainers Postgres) |
 
@@ -235,8 +235,8 @@ lee como "esta persona no tiene acceso a nada" en vez de "este campo ya no signi
 
 #### Scenario: GET /me devuelve la resolución de la base, no del token
 
-- **GIVEN** un usuario con grants de BD que difieren de los claims custom todavía presentes en el
-  token de Cognito
+- **GIVEN** un usuario con grants de BD que difieren de los claims viejos (`org_id`, `project_ids`,
+  `roles`) que todavía trae el `Claims` del token
 - **WHEN** `GET /me`
 - **THEN** el body refleja los grants de BD
 - _Verificación pytest:_ `test_get_me_reflects_database_access_not_token_claims`
