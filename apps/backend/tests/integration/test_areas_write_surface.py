@@ -2425,3 +2425,236 @@ def test_relinking_invalidates_the_cached_attribution_of_both_folders(
     )
     row = _read_folder_row(owner_engine, collection_id)
     assert row.drive_folder_id == "carpeta-nueva", "y el vinculo nuevo quedo persistido igual"
+
+
+# ---------------------------------------------------------------------------
+# areas-folders-levels: las 3 carpetas son fijas, y la Sub-area es informativa
+# ---------------------------------------------------------------------------
+
+
+async def _folder_rows(owner_engine: AsyncEngine, area_id: str) -> list[tuple[str, str]]:
+    async with owner_engine.begin() as conn:
+        rows = (
+            await conn.execute(
+                sa.text(
+                    "SELECT id, sensitivity FROM collections "
+                    "WHERE area_id = :a AND sensitivity IS NOT NULL ORDER BY sensitivity"
+                ),
+                {"a": area_id},
+            )
+        ).all()
+    return [(str(r.id), str(r.sensitivity)) for r in rows]
+
+
+async def _insert_folder(
+    owner_engine: AsyncEngine, *, org_id: str, area_id: str, sensitivity: str
+) -> None:
+    async with owner_engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+                "VALUES (:id, :o, :n, :a, :s)"
+            ),
+            {"id": str(uuid.uuid4()), "o": org_id, "n": "Cuarta", "a": area_id, "s": sensitivity},
+        )
+
+
+def test_area_folders_are_fixed_and_immutable(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """areas-folders-levels §las carpetas de un area no se agregan, quitan ni renombran.
+
+    Three layers hold the property, and each is pinned:
+
+    1. The API has NO write surface over the folder set: the only route under
+       ``.../folders/...`` is the Drive-link PUT, and ``/collections`` only writes
+       the SOURCES inside a folder (``/collections/{id}/sources...``).
+       Attempts on routes that do not exist are 404/405 -- a generic rejection, not
+       a domain error (see the spec's note on this scenario).
+    2. The routes that DO exist cannot reach the set: the link PUT rejects a
+       sensitivity outside P/R/C with 422, and ``PATCH /areas/{id}`` only reads
+       ``name`` (an extra ``folders`` key is ignored, NOT rejected).
+    3. The database refuses a 4th folder: ``collections_area_sensitivity_uq`` makes
+       ``(org, area, sensitivity)`` unique and the CHECK limits sensitivity to the
+       three values, so a 4th row cannot exist even outside the API.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    # Routes over the folder SET. `/collections/{id}/sources...` writes the sources
+    # INSIDE a folder, never the folder itself, so it is out of this inventory.
+    folder_routes = [
+        (sorted(r.methods), r.path)
+        for r in app.routes
+        if isinstance(r, APIRoute)
+        and ("/folders" in r.path or "/collections" in r.path)
+        and "/sources" not in r.path
+    ]
+    assert folder_routes, "setup: the introspection found no folder/collection route at all"
+    writers = [
+        (methods, path)
+        for methods, path in folder_routes
+        if set(methods) & {"POST", "PUT", "PATCH", "DELETE"}
+    ]
+    assert writers == [(["PUT"], "/areas/{area_id}/folders/{sensitivity}/link")], (
+        f"the only folder write route MUST be the Drive-link PUT; found {writers!r}"
+    )
+
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Carpetas Fijas"}, headers=_BEARER).json()
+    area_id = area["id"]
+    before = asyncio.run(_folder_rows(owner_engine, area_id))
+    assert [s for _, s in before] == _ALL_SENSITIVITIES
+
+    add = client.post(f"/areas/{area_id}/folders", json={"sensitivity": "P"}, headers=_BEARER)
+    assert add.status_code in (404, 405), f"add a folder: {add.status_code}: {add.text}"
+    remove = client.delete(f"/areas/{area_id}/folders/C", headers=_BEARER)
+    assert remove.status_code in (404, 405), f"remove a folder: {remove.status_code}"
+    bad_sensitivity = client.put(
+        f"/areas/{area_id}/folders/X/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/abc"},
+        headers=_BEARER,
+    )
+    assert bad_sensitivity.status_code == 422, (
+        f"a 4th sensitivity: {bad_sensitivity.status_code}: {bad_sensitivity.text}"
+    )
+    patched = client.patch(
+        f"/areas/{area_id}",
+        json={"name": "Carpetas Fijas", "folders": [{"sensitivity": "publico_interno"}]},
+        headers=_BEARER,
+    )
+    assert patched.status_code == 200, f"{patched.status_code}: {patched.text}"
+
+    with pytest.raises(sa.exc.IntegrityError, match="collections_area_sensitivity_uq"):
+        asyncio.run(
+            _insert_folder(
+                owner_engine, org_id=seeded_org, area_id=area_id, sensitivity="confidencial"
+            )
+        )
+    with pytest.raises(sa.exc.IntegrityError, match="check"):
+        asyncio.run(
+            _insert_folder(owner_engine, org_id=seeded_org, area_id=area_id, sensitivity="secreto")
+        )
+
+    assert asyncio.run(_folder_rows(owner_engine, area_id)) == before, (
+        "the Area MUST keep exactly its 3 original folders, same ids and sensitivities"
+    )
+
+
+async def _resolved_access(app_engine_url: str, *, org_id: str, user_id: str) -> AccessProfile:
+    """The access profile EVERY request resolves (``_access_profile``, under RLS).
+
+    It is the only user-derived input to retrieval: ``collection_ids`` (General
+    scope) and ``area_collection_ids`` (Area scope) are what the search filters
+    by. If a Sub-area changed it, it would change what the person can retrieve.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+        PostgresIdentityAdapter,
+    )
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    adapter = PostgresIdentityAdapter(identity_sessionmaker=sm, app_sessionmaker=sm)
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+            )
+            return await adapter._access_profile(conn, user_id, org_id)  # noqa: SLF001
+    finally:
+        await engine.dispose()
+
+
+async def _set_user_subarea(owner_engine: AsyncEngine, *, user_id: str, subarea_id: str) -> None:
+    async with owner_engine.begin() as conn:
+        await conn.execute(
+            sa.text("UPDATE users SET subarea_id = :s WHERE id = :u"),
+            {"s": subarea_id, "u": user_id},
+        )
+
+
+def _area_with_a_granted_level(
+    client: TestClient, owner_engine: AsyncEngine, *, org_id: str, name: str
+) -> tuple[dict[str, Any], str]:
+    """An Area whose Level 1 can read its ``publico_interno`` folder."""
+    area = client.post("/areas", json={"name": name}, headers=_BEARER).json()
+    level_id = next(lv["id"] for lv in area["levels"] if lv["level_number"] == 1)
+    asyncio.run(
+        _insert_level_access(
+            owner_engine, org_id=org_id, subject_level_id=level_id, area_id=area["id"]
+        )
+    )
+    return area, level_id
+
+
+def test_subarea_crud_does_not_change_resolved_access(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, write_app_engine_url: str
+) -> None:
+    """areas-folders-levels §crear o editar una sub-area no cambia ningun acceso.
+
+    The person is put IN the Sub-area before it is renamed, so the rename edits
+    the person's own Sub-area -- the case where a leak would show.
+    """
+    client = make_client((_MANAGE_AREAS, _MANAGE_SUBAREAS, _ASSIGN_SUBJECT))
+    area, level_id = _area_with_a_granted_level(
+        client, owner_engine, org_id=seeded_org, name="Subarea Sin Acceso"
+    )
+    user_id = asyncio.run(
+        _insert_user_with_level(owner_engine, org_id=seeded_org, level_id=level_id)
+    )
+    before = asyncio.run(_resolved_access(write_app_engine_url, org_id=seeded_org, user_id=user_id))
+    assert before.collection_ids, "setup: the Level grant MUST resolve to a folder"
+
+    created = client.post(
+        f"/areas/{area['id']}/subareas", json={"name": "Plataforma"}, headers=_BEARER
+    )
+    assert created.status_code == 201, f"{created.status_code}: {created.text}"
+    subarea_id = created.json()["id"]
+    asyncio.run(_set_user_subarea(owner_engine, user_id=user_id, subarea_id=subarea_id))
+    renamed = client.patch(f"/subareas/{subarea_id}", json={"name": "Datos"}, headers=_BEARER)
+    assert renamed.status_code == 200, f"{renamed.status_code}: {renamed.text}"
+
+    after = asyncio.run(_resolved_access(write_app_engine_url, org_id=seeded_org, user_id=user_id))
+    assert after == before, "creating/renaming a Sub-area MUST NOT change the resolved access"
+
+
+def test_subarea_does_not_filter_retrieval(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, write_app_engine_url: str
+) -> None:
+    """areas-folders-levels §la sub-area no participa del filtro de recuperacion.
+
+    Same Area, same Level, three Sub-area states (none, A, B): the resolved
+    access -- and with it the retrieval filter (``collection_ids`` /
+    ``area_collection_ids``) -- MUST be identical. The person without a Sub-area
+    is the reference, so a resolution that drops anything for people WITH one
+    cannot pass by making everybody equally empty.
+    """
+    client = make_client((_MANAGE_AREAS, _MANAGE_SUBAREAS, _ASSIGN_SUBJECT))
+    area, level_id = _area_with_a_granted_level(
+        client, owner_engine, org_id=seeded_org, name="Subarea Sin Filtro"
+    )
+    subareas = [
+        client.post(f"/areas/{area['id']}/subareas", json={"name": name}, headers=_BEARER).json()[
+            "id"
+        ]
+        for name in ("Backend", "Frontend")
+    ]
+    reference, *with_subarea = [
+        asyncio.run(_insert_user_with_level(owner_engine, org_id=seeded_org, level_id=level_id))
+        for _ in range(3)
+    ]
+    for user_id, subarea_id in zip(with_subarea, subareas, strict=True):
+        asyncio.run(_set_user_subarea(owner_engine, user_id=user_id, subarea_id=subarea_id))
+
+    profiles = [
+        asyncio.run(_resolved_access(write_app_engine_url, org_id=seeded_org, user_id=u))
+        for u in (reference, *with_subarea)
+    ]
+    public_folder = next(f["id"] for f in area["folders"] if f["sensitivity"] == "publico_interno")
+    assert profiles[0].collection_ids == (public_folder,), (
+        f"setup: the reference MUST resolve to the granted folder; got {profiles[0]!r}"
+    )
+    assert profiles[1] == profiles[0], "a Sub-area MUST NOT change what the person can retrieve"
+    assert profiles[2] == profiles[0], "a Sub-area MUST NOT change what the person can retrieve"

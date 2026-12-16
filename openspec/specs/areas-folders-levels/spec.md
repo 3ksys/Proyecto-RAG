@@ -68,9 +68,19 @@ configurados"*.)
 
 - **GIVEN** un área existente con sus 3 carpetas
 - **WHEN** se intenta crear una cuarta carpeta, borrar una de las 3, o cambiar su sensibilidad vía API
-- **THEN** la operación es rechazada con un error explícito
+- **THEN** la operación es rechazada: las rutas de alta y baja de carpeta no existen (404/405), el
+  `PUT /areas/{id}/folders/{sensitivity}/link` rechaza una sensibilidad fuera de P/R/C con 422, y
+  `PATCH /areas/{id}` solo lee `name` (una clave `folders` en el body se ignora, no se rechaza)
+- **AND** la base rechaza una cuarta carpeta aunque se escriba por fuera de la API: el índice único
+  `collections_area_sensitivity_uq` sobre `(org_id, area_id, sensitivity)` y el CHECK de
+  sensibilidad de `collections`
 - **AND** el área sigue teniendo exactamente 3 carpetas con las sensibilidades originales
-- _Verificación pytest:_ `test_area_folders_are_fixed_and_immutable` — **a crear**
+- _Verificación pytest:_ `test_area_folders_are_fixed_and_immutable` (`test_areas_write_surface.py`)
+  — mutación: con el índice único no-único, con el CHECK quitado o con el parámetro `sensitivity`
+  del PUT tipado como `str`, el test falla.
+  (Previously: el THEN pedía "un error explícito". No hay ningún error de dominio: la inmutabilidad
+  se sostiene por AUSENCIA de superficie de escritura más las restricciones de la base, así que
+  el rechazo es el genérico de una ruta inexistente.)
 
 #### Scenario: el alta falla completa si el nombre está repetido
 
@@ -134,14 +144,21 @@ poder crear y **editar** el nombre de una sub-área (UC-A3).
 - **GIVEN** un usuario con un conjunto conocido de accesos resueltos
 - **WHEN** un Admin crea una sub-área y luego le edita el nombre
 - **THEN** el conjunto de accesos resueltos del usuario es idéntico antes y después
-- _Verificación pytest:_ `test_subarea_crud_does_not_change_resolved_access` — **a crear**
+- _Verificación pytest:_ `test_subarea_crud_does_not_change_resolved_access` (`test_areas_write_surface.py`)
+  — compara el perfil de acceso resuelto (`PostgresIdentityAdapter._access_profile`) antes y
+  después de crear la sub-área, asignársela a la persona y renombrarla. Mutación: si la
+  resolución leyera `subarea_id`, el test falla.
 
 #### Scenario: la sub-área no participa del filtro de recuperación
 
 - **GIVEN** dos usuarios de la misma área y el mismo Nivel, con sub-áreas distintas
 - **WHEN** ambos hacen la misma consulta sobre esa área
 - **THEN** el conjunto de chunks recuperados es el mismo para los dos
-- _Verificación pytest:_ `test_subarea_does_not_filter_retrieval` — **a crear**
+- _Verificación pytest:_ `test_subarea_does_not_filter_retrieval` (`test_areas_write_surface.py`)
+  — verifica la ENTRADA del filtro, no los chunks: el único insumo del retrieval que sale de la
+  persona es su perfil de acceso resuelto (`collection_ids` / `area_collection_ids`), y tres
+  personas del mismo Nivel (sin sub-área, sub-área A, sub-área B) resuelven el mismo perfil. Con
+  el mismo filtro, la misma consulta recupera los mismos chunks.
 
 ---
 
