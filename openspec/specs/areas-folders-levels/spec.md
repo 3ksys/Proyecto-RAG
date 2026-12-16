@@ -60,8 +60,7 @@ configurados"*.)
 - **AND** existen exactamente 3 grants de sujeto Admin sobre el área, uno por sensibilidad
 - _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels`
   (`test_areas_write_surface.py`) — **EXISTENTE; si cuenta todas las filas de `level_area_access`
-  del área, MUST filtrar por sujeto Nivel**. Comparte propiedad con
-  `test_create_area_creates_three_folders_and_three_levels`, y la mitad Admin con
+  del área, MUST filtrar por sujeto Nivel**. La mitad Admin comparte propiedad con
   `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities` (`level-access-grants`)
 
 #### Scenario: las carpetas de un área no se agregan, quitan ni renombran
@@ -90,7 +89,7 @@ configurados"*.)
 - **AND** no queda ninguna carpeta, nivel ni grant de sujeto Admin huérfano de ese intento
 - _Verificación pytest:_ `test_post_areas_duplicate_name_returns_409_without_orphan_rows`
   (`test_areas_write_surface.py`) — **EXISTENTE, se amplía** con el conteo de grants de sujeto
-  Admin. Comparte propiedad con `test_duplicate_area_name_rejected_without_partial_rows`
+  Admin
 
 ---
 

@@ -1555,9 +1555,7 @@ violando `level-access-grants:98`.)
 - **GIVEN** un administrador con `crear_editar_eliminar_areas` y una organización sin el Área `Tecnología`
 - **WHEN** `POST /areas` con `{"name": "Tecnología"}`
 - **THEN** HTTP 201, y el cuerpo trae el Área con exactamente 3 carpetas (sin `drive_link`) y 3 Niveles
-- _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels` —
-  comparte propiedad con `test_create_area_creates_three_folders_and_three_levels` de
-  `areas-folders-levels`, que verifica el modelo; éste verifica el contrato HTTP
+- _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels`
 
 #### Scenario: el Área creada entra en el conjunto resuelto del Admin
 
@@ -1579,7 +1577,7 @@ violando `level-access-grants:98`.)
 - **WHEN** `POST /areas` con `{"name": "Tecnología"}`
 - **THEN** HTTP 409, y el conteo de Áreas, carpetas, Niveles y grants de sujeto Admin de la organización no cambió
 - _Verificación pytest:_ `test_post_areas_duplicate_name_returns_409_without_orphan_rows` —
-  **EXISTENTE, se amplía**; comparte propiedad con `test_duplicate_area_name_rejected_without_partial_rows`
+  **EXISTENTE, se amplía**
 
 ### Requirement: patch-areas-edita-el-nombre
 
@@ -1594,24 +1592,21 @@ misma organización MUST responder 409.
 - **GIVEN** un administrador con el permiso y el Área `Tecnología`
 - **WHEN** `PATCH /areas/{id}` con `{"name": "Tecnología y Datos"}`
 - **THEN** HTTP 200 y el Área queda persistida con el nuevo nombre
-- _Verificación pytest:_ `test_patch_areas_renames_and_returns_200` (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_patch_areas_renames_the_area`
+- _Verificación pytest:_ `test_patch_areas_renames_and_returns_200` (`test_areas_write_surface.py`)
 
 #### Scenario: un area_id inexistente es 404
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /areas/{id}` con un id que no existe
 - **THEN** HTTP 404
-- _Verificación pytest:_ `test_patch_areas_unknown_id_returns_404` (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_patch_areas_unknown_area_returns_404`
+- _Verificación pytest:_ `test_patch_areas_unknown_id_returns_404` (`test_areas_write_surface.py`)
 
 #### Scenario: un nombre que colisiona con otra Área es 409
 
 - **GIVEN** las Áreas `Tecnología` y `Marketing`
 - **WHEN** `PATCH /areas/{id de Marketing}` con `{"name": "Tecnología"}`
 - **THEN** HTTP 409 y `Marketing` conserva su nombre
-- _Verificación pytest:_ `test_patch_areas_name_collision_returns_409` (`test_areas_write_surface.py`) — comparte
-  propiedad con `test_patch_areas_rejects_a_name_colliding_with_another_area`
+- _Verificación pytest:_ `test_patch_areas_name_collision_returns_409` (`test_areas_write_surface.py`)
 
 ### Requirement: patch-level-alias-edita-unicamente-el-alias
 
@@ -1900,16 +1895,14 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 - **GIVEN** un administrador con `crear_editar_subareas` y el Área `Tecnología`
 - **WHEN** `POST /areas/{id}/subareas` con `{"name": "Infraestructura"}`
 - **THEN** HTTP 201 y la Sub-área queda creada bajo esa Área
-- _Verificación pytest:_ `test_subareas_crud_create_returns_201` (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_post_subareas_creates_subarea_under_area`
+- _Verificación pytest:_ `test_subareas_crud_create_returns_201` (`test_areas_write_surface.py`)
 
 #### Scenario: editar el nombre de una Sub-área devuelve 200
 
 - **GIVEN** una Sub-área existente
 - **WHEN** `PATCH /subareas/{id}` con `{"name": "Plataforma"}`
 - **THEN** HTTP 200 y el nombre queda persistido
-- _Verificación pytest:_ `test_subareas_crud_patch_returns_200` (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_patch_subareas_renames_the_subarea`
+- _Verificación pytest:_ `test_subareas_crud_patch_returns_200` (`test_areas_write_surface.py`)
 
 #### Scenario: borrar una Sub-área limpia la referencia de sus usuarios sin tocar su acceso
 
@@ -1917,12 +1910,9 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 - **WHEN** `DELETE /subareas/{id}`
 - **THEN** HTTP 204, `GET /users` muestra a ese usuario con `subarea_id: null`
 - **AND** su conjunto de accesos resuelto es idéntico antes y después del borrado
-- _Verificación pytest:_ `test_subareas_crud_delete_clears_user_reference_without_touching_access` —
-  comparte propiedad con `test_delete_subareas_clears_user_reference_without_changing_access`
-  (`test_areas_write_surface.py`). **Corrección:** la cita previa apuntaba a
-  `test_subarea_crud_does_not_change_resolved_access` (`areas-folders-levels`), que describe el
-  escenario de CREAR/EDITAR una Sub-área, no el de BORRARLA — ese test no existe en el código y el
-  escenario que sí cubre la propiedad de borrado es este
+- _Verificación pytest:_ `test_subareas_crud_delete_clears_user_reference_without_touching_access`
+  (`test_areas_write_surface.py`). `test_subarea_crud_does_not_change_resolved_access` cubre
+  CREAR/EDITAR una Sub-área, no borrarla, y se cita en `areas-folders-levels`
 
 #### Scenario: sin el permiso, los tres verbos responden 403
 
@@ -2346,8 +2336,7 @@ responder 422.
 - **GIVEN** el Nivel 1 de `Tecnología` con una fila de acceso `R` a `Marketing`
 - **WHEN** `PUT .../levels/1/content-access/{id de Marketing}/R` con `{"granted": false}`
 - **THEN** HTTP 200, y no queda ninguna fila de `level_area_access` para ese sujeto y ese destino
-- _Verificación pytest:_ `test_put_content_access_revoking_deletes_the_row` — comparte propiedad
-  con `test_revoking_grant_deletes_the_row` (`level-access-grants`)
+- _Verificación pytest:_ `test_put_content_access_revoking_deletes_the_row`
 
 #### Scenario: otorgar la misma celda dos veces es idempotente
 
@@ -2490,9 +2479,8 @@ pantalla sin saber qué Área está configurando.
 - **GIVEN** una organización con 100 Áreas y el Nivel 2 de `Tecnología` con accesos dispersos
 - **WHEN** `GET /areas/{id}/levels/2?search=Comercial&page=1`
 - **THEN** HTTP 200 con una página acotada, filtrada por nombre, no las 100 filas
-- _Verificación pytest:_ comparte propiedad con `renders a paginated page instead of all 100 areas`
-  y `search filters the other-areas table by name` (`areas-folders-levels`, tests de frontend que
-  consumen este endpoint)
+- _Verificación pytest:_ `test_get_level_config_paginates_and_searches`
+  (`test_roles_permissions_write_surface.py`)
 
 #### Scenario: un Nivel recién creado devuelve los 5 permisos en default y cero accesos
 
