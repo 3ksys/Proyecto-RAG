@@ -422,20 +422,33 @@ obsoleta.
 
 ### Requirement: aria-current-exclusivity
 
-A lo sumo un elemento de navegación MUST llevar `aria-current="page"` — identifica LA
-página actual, no un conjunto. Cuando el href activo es ambiguo (más de un ítem
-visible comparte el mismo destino — hoy el caso en `/chat`, donde ambos módulos del
-batch #1 apuntan al mismo lugar), NINGÚN ítem lo lleva; MUST NOT elegirse el primero
-arbitrariamente, porque eso afirmaría falsamente en qué módulo está el usuario. El
-estilo visual de "activo" se mantiene independiente del atributo ARIA y sigue
+A lo sumo un elemento de una `AppNav` (`components/molecules/AppNav.tsx`) MUST llevar
+`aria-current="page"` — identifica LA página actual, no un conjunto. Cuando el href activo
+es ambiguo (más de un ítem comparte el mismo destino), NINGÚN ítem lo lleva; MUST NOT
+elegirse el primero arbitrariamente, porque eso afirmaría falsamente en qué destino está el
+usuario. El estilo visual de "activo" se mantiene independiente del atributo ARIA y sigue
 resaltando todos los ítems que matchean mientras la ambigüedad exista.
+
+(Previously: el requirement hablaba del sidebar y citaba como caso vivo `/chat`, donde los
+dos módulos del batch #1 apuntaban al mismo lugar. Ese caso y su test
+(`AppSidebar.test.tsx`) se borraron en 3777188f, y la variante del sidebar que renderizaba
+`AppNav` se retiró después (`chat-shell-unificado`). La guarda sigue en `AppNav`; hoy ninguna
+pantalla de producción renderiza `AppNav`, así que la colisión se construye en el test.)
 
 #### Scenario: ningún ítem lleva aria-current cuando el match es ambiguo
 
-- GIVEN dos ítems de navegación que comparten el mismo href activo
-- WHEN el sidebar renderiza
+- GIVEN una `AppNav` con dos ítems que comparten el href activo y un tercero distinto
+- WHEN renderiza
 - THEN ningún elemento del DOM lleva `aria-current="page"`
-- _Verificacion vitest:_ `test_sidebar_never_marks_more_than_one_item_current_when_hrefs_collide` (`AppSidebar.test.tsx`)
+- AND los dos ítems que matchean conservan el estilo visual de activo y el tercero no
+- _Verificacion vitest:_ `test_app_nav_never_marks_more_than_one_item_current_when_hrefs_collide` (`tests/unit/AppNav.test.tsx`)
+
+#### Scenario: el único ítem que matchea lleva aria-current
+
+- GIVEN una `AppNav` sin hrefs repetidos
+- WHEN renderiza con el href de un ítem como activo
+- THEN exactamente ese ítem lleva `aria-current="page"`
+- _Verificacion vitest:_ `test_app_nav_marks_the_single_match_current_when_hrefs_do_not_collide` (`tests/unit/AppNav.test.tsx`)
 
 ### Requirement: brand-mark-tokenization-exception
 

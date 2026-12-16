@@ -12,6 +12,8 @@
  *   test_appnav_is_pure_no_zustand_import
  *   test_appnav_is_pure_no_lib_api_import
  *   test_appnav_renders_without_any_provider
+ *   test_app_nav_never_marks_more_than_one_item_current_when_hrefs_collide
+ *   test_app_nav_marks_the_single_match_current_when_hrefs_do_not_collide
  */
 
 import { describe, it, expect } from "vitest";
@@ -188,5 +190,31 @@ describe("AppNav", () => {
     // Label text renders visibly — no sr-only class — exactly as before.
     const labelNode = screen.getByText("Chat");
     expect(labelNode.className).not.toMatch(/sr-only/);
+  });
+
+  // frontend-design-system §aria-current-exclusivity. No production nav has colliding
+  // hrefs today (the `/chat` two-module case left with the sidebar redesign), so the
+  // collision is built here: the guard is a property of AppNav, not of today's data.
+  it("test_app_nav_never_marks_more_than_one_item_current_when_hrefs_collide", () => {
+    const collidingItems = [
+      { href: "/chat", label: "Consultas" },
+      { href: "/chat", label: "Asistente" },
+      { href: "/sources", label: "Fuentes" },
+    ];
+    const { container } = render(<AppNav items={collidingItems} activePath="/chat" />);
+
+    expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    // The visual "active" styling stays on EVERY matching item, independent of ARIA.
+    expect(screen.getByRole("link", { name: "Consultas" }).className).toMatch(/font-semibold/);
+    expect(screen.getByRole("link", { name: "Asistente" }).className).toMatch(/font-semibold/);
+    expect(screen.getByRole("link", { name: "Fuentes" }).className).not.toMatch(/font-semibold/);
+  });
+
+  it("test_app_nav_marks_the_single_match_current_when_hrefs_do_not_collide", () => {
+    const { container } = render(<AppNav items={defaultItems} activePath="/chat" />);
+
+    const current = container.querySelectorAll('[aria-current="page"]');
+    expect(current).toHaveLength(1);
+    expect(current[0]).toHaveTextContent("Chat");
   });
 });

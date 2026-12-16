@@ -208,7 +208,9 @@ El tokenizer de BGE-m3 (objeto HuggingFace `Tokenizer` o `AutoTokenizer`) MUST c
 - **AND** `BgeTokenCounter` implementado y disponible en el módulo `services`
 - **WHEN** `uv run pytest apps/backend/tests/` (excluyendo los tests nuevos de B4.6)
 - **THEN** todos los tests de B3 pasan (exit code 0, 0 fallos, 0 errores)
-- _Verificación pytest:_ `test_b3_suite_passes_after_bge_token_counter_addition` (smoke — se ejecuta como parte del gate de regresión, no como test unitario aislado)
+- _Verificación:_ **no es un pytest — es la suite completa.** `uv run pytest` desde `apps/backend`
+  (en CI, los dos jobs de `.gitlab/ci/test.yml`: `-m "not memory"` y `-m memory`); el THEN es
+  exactamente la condición de éxito de esos jobs. Antes citaba `test_b3_suite_passes_after_bge_token_counter_addition`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: CharTokenCounter sigue funcionando con su comportamiento aproximado
 

@@ -119,7 +119,9 @@ inyectados. MUST NOT instanciar ningun adaptador concreto (`PgVectorRetrievalAda
 - **GIVEN** el codigo fuente de `query_knowledge.py`
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0 (el modulo NO importa `mobeats_kb.infrastructure`)
-- _Verificacion pytest:_ `test_lint_imports_query_knowledge_no_infrastructure_import`
+- _Verificacion:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` (job de `.gitlab/ci/lint.yml` y `task backend:lint`), contrato
+  *Only adapters touch infrastructure SDKs* (`apps/backend/pyproject.toml`, `[tool.importlinter]`): `mobeats_kb.application` está en `source_modules` y
+  `mobeats_kb.infrastructure` en `forbidden_modules`. Antes citaba `test_lint_imports_query_knowledge_no_infrastructure_import`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 

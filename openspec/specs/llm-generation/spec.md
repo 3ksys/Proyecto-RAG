@@ -83,7 +83,11 @@ NO se inyecta desde fuera (barrera de infra).
 - **GIVEN** el codebase con `import-linter` configurado y `anthropic` en `forbidden_modules`
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0 (ningun modulo fuera de `infrastructure/adapters/llm/` importa `anthropic`)
-- _Verificacion pytest:_ `test_lint_imports_forbids_anthropic_outside_llm_adapter`
+- _Verificacion:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` (job de `.gitlab/ci/lint.yml` y `task backend:lint`), contrato
+  *Domain/application/ports/rag are pure (no external SDKs)* (`apps/backend/pyproject.toml`, `[tool.importlinter]`), que lista `anthropic` en `forbidden_modules`.
+  El contrato cubre `domain`, `application`, `ports` y `rag`; `api/` no está en sus
+  `source_modules`, así que lo que el THEN afirma de "ningún módulo fuera de infra" fuera de esas
+  cuatro capas se cumple hoy por inspección (grep), no por el gate. Antes citaba `test_lint_imports_forbids_anthropic_outside_llm_adapter`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: stream() ya no existe en el puerto ni en ningún adaptador
 

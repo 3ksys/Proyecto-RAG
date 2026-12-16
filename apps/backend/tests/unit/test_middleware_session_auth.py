@@ -1,6 +1,6 @@
 """The middleware in SESSION mode (B2 — Strict TDD).
 
-Spec: jwt-middleware §validacion-de-token-y-blacklist,
+Spec: jwt-middleware §validacion-de-token-de-sesion,
       §revocacion-en-tiempo-real-por-request
 
 Once the session signer is configured, the Bearer on every request is a token the

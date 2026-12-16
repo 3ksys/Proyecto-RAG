@@ -74,7 +74,11 @@ Runner: `uv run pytest apps/backend/tests/integration/test_opensearch_bm25_index
 - **GIVEN** el proyecto con `import-linter` configurado y `forbidden_modules = ["opensearchpy"]` para dominio y aplicación
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0 — ningún módulo fuera de `infrastructure/adapters/search/` importa `opensearchpy`
-- _Verificación pytest:_ `test_lint_imports_opensearch_py_confined_to_adapter` (o via CI gate — `uv run lint-imports` en el pipeline)
+- _Verificación:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` (job de `.gitlab/ci/lint.yml` y `task backend:lint`), contrato
+  *Domain/application/ports/rag are pure (no external SDKs)* (`apps/backend/pyproject.toml`, `[tool.importlinter]`), que lista `opensearchpy` en `forbidden_modules`.
+  El contrato cubre `domain`, `application`, `ports` y `rag`; `api/` no está en sus
+  `source_modules`, así que lo que el THEN afirma de "ningún módulo fuera de infra" fuera de esas
+  cuatro capas se cumple hoy por inspección (grep), no por el gate. Antes citaba `test_lint_imports_opensearch_py_confined_to_adapter`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 

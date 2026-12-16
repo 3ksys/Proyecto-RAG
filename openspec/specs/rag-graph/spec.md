@@ -994,7 +994,7 @@ el nodo `validator` es el nodo del grafo que la materializa. El state que recibe
 - **WHEN** `result = await validator_node(state)`
 - **THEN** `result["is_valid"] == False`
 - **AND** `result["issues"]` tiene 2 elementos con los mensajes esperados
-- _Verificacion pytest:_ `test_validator_returns_is_valid_false_with_issues`
+- _Verificacion pytest:_ `test_validator_node_maps_is_valid_false_with_issues` (`test_validator_node.py`) — test nuevo; reemplaza la cita a test_validator_returns_is_valid_false_with_issues, que nunca existió
 
 #### Scenario: validator propaga LLMUnavailableError sin capturarlo
 
@@ -1043,7 +1043,7 @@ semantica documentada y sin override para ningun path de rechazo.)
 - **WHEN** `result = await graph.ainvoke(state)`
 - **THEN** `result["confidence"] == 0.75`
 - **AND** `type(result["confidence"]) is float`
-- _Verificacion pytest:_ `test_graph_query_path_includes_confidence_float`
+- _Verificacion pytest:_ `test_graph_query_path_keeps_the_reranker_confidence_as_float` (`test_build_graph.py`) — test nuevo, con el reranker reemplazado por un fake; reemplaza la cita a test_graph_query_path_includes_confidence_float, que nunca existió
 
 #### Scenario: grafo en path query sin hits retorna confidence=0.0 (unchanged)
 
@@ -1052,7 +1052,7 @@ semantica documentada y sin override para ningun path de rechazo.)
 - **WHEN** `result = await graph.ainvoke(state)`
 - **THEN** `result["confidence"] == 0.0`
 - **AND** `result["answer"]` declara falta de contexto (no es None ni string vacio)
-- _Verificacion pytest:_ `test_graph_query_path_with_no_hits_returns_zero_confidence`
+- _Verificacion pytest:_ `test_graph_query_path_with_no_hits_keeps_zero_confidence` (`test_build_graph.py`) — test nuevo; reemplaza la cita a test_graph_query_path_with_no_hits_returns_zero_confidence, que nunca existió. **Cubre parcialmente el AND:** con un LLM fake prueba que el generador recibe la pregunta SIN fragmentos y no cita nada; que la respuesta declare la falta de contexto depende del modelo bajo `_GROUNDING_SYSTEM_PROMPT` y no es verificable de forma determinística
 
 #### Scenario: path de rechazo sobreescribe confidence a None (new)
 

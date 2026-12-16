@@ -55,21 +55,27 @@ MUST existir en `charts/mobeats-kb/templates/` un conjunto de recursos Kubernete
 - **GIVEN** `ollama.enabled: true` en los values del chart
 - **WHEN** se ejecuta `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml`
 - **THEN** la salida contiene un recurso `kind: Deployment` (o `kind: StatefulSet`) con `name: mobeats-kb-ollama`, un recurso `kind: Service` con `name: mobeats-kb-ollama` y `spec.ports[].port: 11434`, y un recurso `kind: PersistentVolumeClaim` para el directorio de modelos (`/root/.ollama/models`)
-- _Verificacion pytest:_ `test_ollama_helm_resources_rendered_when_enabled`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` (requiere `helm dependency build charts/mobeats-kb`) renderiza `Deployment`, `Service` (`ClusterIP`,
+  puerto `11434`) y `PersistentVolumeClaim` `mobeats-kb-ollama-models` (`templates/ollama-*.yaml`;
+  verificado 2026-12-15). Antes citaba `test_ollama_helm_resources_rendered_when_enabled`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: recursos Ollama NO se renderizan cuando ollama.enabled es false
 
 - **GIVEN** `ollama.enabled: false` en los values del chart (default en `values.yaml`)
 - **WHEN** se ejecuta `helm template mobeats-kb ./charts/mobeats-kb`
 - **THEN** la salida NO contiene ningún recurso con `name: mobeats-kb-ollama`
-- _Verificacion pytest:_ `test_ollama_helm_resources_not_rendered_when_disabled`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb` (requiere `helm dependency build charts/mobeats-kb`) no renderiza
+  ningún recurso llamado `mobeats-kb-ollama` ni `mobeats-kb-ollama-models`. Sí renderiza el ConfigMap
+  `mobeats-kb-ollama-config` (con `OLLAMA_BASE_URL: ""`), que es configuración del backend y no un
+  recurso de Ollama (`templates/configmaps.yaml`). Antes citaba `test_ollama_helm_resources_not_rendered_when_disabled`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: imagen de Ollama usa tag pinado (no latest)
 
 - **GIVEN** `ollama.enabled: true` y `ollama.image.tag` definido en values
 - **WHEN** se inspecciona el manifest renderizado del Deployment
 - **THEN** el campo `spec.template.spec.containers[0].image` NO termina en `:latest` y coincide con el patrón `ollama/ollama:<semver>`
-- _Verificacion pytest:_ `test_ollama_image_tag_is_not_latest`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` renderiza la imagen `ollama/ollama:0.6.5`; el tag está pinado
+  en `values.yaml` y `values-local.yaml` (`ollama.image.tag`). Antes citaba `test_ollama_image_tag_is_not_latest`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 
@@ -82,14 +88,19 @@ El modelo `bge-m3` MUST estar disponible (descargado/pulled) antes de que el Pod
 - **GIVEN** el Pod `mobeats-kb-ollama` está en estado `Ready` en el namespace `mobeats-kb-local`
 - **WHEN** se hace `POST http://mobeats-kb-ollama:11434/api/embed` con body `{"model": "bge-m3", "input": "hello world"}`
 - **THEN** la respuesta HTTP es `200 OK`, el body contiene la key `embeddings` (plural, array de arrays), y `len(response["embeddings"][0]) == 1024`
-- _Verificacion pytest:_ `test_ollama_api_embed_returns_1024_dim_vector`
+- _Verificacion:_ **smoke manual contra el cluster local, sin test automatizado.**
+  `kubectl -n mobeats-kb-local port-forward svc/mobeats-kb-ollama 11434` y luego
+  `curl -s localhost:11434/api/embed -d '{"model": "bge-m3", "input": "hello world"}'`. Los tests de
+  integración del pipeline usan un servidor Ollama FAKE (`test_embedding_pipeline.py`), así que no
+  prueban el pod. Antes citaba `test_ollama_api_embed_returns_1024_dim_vector`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: el endpoint /api/embed rechaza el modelo incorrecto
 
 - **GIVEN** el Pod `mobeats-kb-ollama` está en estado `Ready`
 - **WHEN** se hace `POST http://mobeats-kb-ollama:11434/api/embed` con body `{"model": "nomic-embed-text", "input": "hello"}`
 - **THEN** la respuesta HTTP es `404` o contiene un mensaje de error indicando que el modelo no está disponible (NOT `200 OK` con vectores de dimensión incorrecta)
-- _Verificacion pytest:_ `test_ollama_api_embed_wrong_model_returns_error`
+- _Verificacion:_ **smoke manual contra el cluster local, sin test automatizado.** Mismo
+  `port-forward` que el scenario anterior, con `{"model": "nomic-embed-text", "input": "hello"}`. Antes citaba `test_ollama_api_embed_wrong_model_returns_error`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: el endpoint legacy /api/embeddings NO es el utilizado
 
@@ -145,21 +156,32 @@ El chart MUST implementar la regla de oro §1.1 del proposal (PRD §1.1: protoco
 - **GIVEN** `values-local.yaml` con `ollama.enabled: true` y `ollama.image.tag` definido
 - **WHEN** se ejecuta `helm template` con ese values file
 - **THEN** se renderiza el Deployment `mobeats-kb-ollama` con `spec.replicas >= 1`
-- _Verificacion pytest:_ `test_values_local_enables_ollama_deployment`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` renderiza el `Deployment` `mobeats-kb-ollama` con
+  `replicas: 1`. Antes citaba `test_values_local_enables_ollama_deployment`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: values-aws.yaml desactiva Ollama in-cluster
 
 - **GIVEN** `values-aws.yaml` con `ollama.enabled: false`
 - **WHEN** se ejecuta `helm template` con ese values file
-- **THEN** NO se renderiza ningún recurso `mobeats-kb-ollama`; el ConfigMap del backend SHOULD contener la key `OLLAMA_BASE_URL` apuntando a un servicio externo (REPLACE_ME para B8)
-- _Verificacion pytest:_ `test_values_aws_disables_ollama_in_cluster`
+- **THEN** NO se renderiza ningún recurso `mobeats-kb-ollama` (ni `Deployment`, ni `Service`, ni el PVC `mobeats-kb-ollama-models`)
+- **AND** el ConfigMap `mobeats-kb-ollama-config` lleva `OLLAMA_BASE_URL: ""`: en la nube los embeddings van por Bedrock (`appConfig.embeddingProvider: bedrock`, `BedrockEmbeddingAdapter`) y el adaptador Ollama no se instancia, así que no hace falta un servicio Ollama externo
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-aws.yaml`
+  (requiere `helm dependency build charts/mobeats-kb`) no renderiza ningún recurso Ollama y deja `OLLAMA_BASE_URL: ""` (verificado
+  2026-12-15). Nota de deriva: `values-aws.yaml` todavía no setea `appConfig.embeddingProvider`, así que
+  renderiza el default `EMBEDDING_PROVIDER: "ollama"`; el único entorno desplegado (`values-dev.yaml`) sí
+  setea `bedrock`. Antes citaba `test_values_aws_disables_ollama_in_cluster`, que nunca existió (auditoría de citas 2026-12-15). Antes el THEN pedía
+  un `OLLAMA_BASE_URL` externo (REPLACE_ME para B8), contradicho por el swap a Bedrock.
 
 #### Scenario: rollback desactivando ollama.enabled no afecta el resto del chart
 
 - **GIVEN** un chart instalado con `ollama.enabled: true`
 - **WHEN** se hace `helm upgrade` con `ollama.enabled: false`
 - **THEN** los recursos de `api`, `worker`, `postgres`, `opensearch`, `minio`, `valkey` y `keycloak` permanecen sin cambios en el manifest; solo los recursos `mobeats-kb-ollama` desaparecen
-- _Verificacion pytest:_ `test_ollama_disabled_does_not_affect_other_chart_resources`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** comparar `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` contra la misma corrida con
+  `--set ollama.enabled=false`: solo desaparecen `Deployment`/`Service` `mobeats-kb-ollama` y el PVC
+  `mobeats-kb-ollama-models`, y el único otro cambio es `OLLAMA_BASE_URL` del ConfigMap
+  `mobeats-kb-ollama-config` (de `http://mobeats-kb-ollama:11434` a `""`); `api`, `worker` y los
+  subcharts quedan idénticos (verificado 2026-12-15). Antes citaba `test_ollama_disabled_does_not_affect_other_chart_resources`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 
@@ -172,14 +194,17 @@ MUST existir un `PersistentVolumeClaim` dedicado para el directorio de modelos d
 - **GIVEN** el Deployment de Ollama renderizado con `ollama.enabled: true`
 - **WHEN** se inspecciona `spec.template.spec.volumes` y `spec.template.spec.containers[0].volumeMounts`
 - **THEN** existe un `volumeMount` con `mountPath: /root/.ollama/models` y un `volume` de tipo `persistentVolumeClaim` referenciando el PVC `mobeats-kb-ollama-models`
-- _Verificacion pytest:_ `test_ollama_pvc_mounted_at_models_dir`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` monta el volumen `ollama-models`
+  (`persistentVolumeClaim.claimName: mobeats-kb-ollama-models`) en `/root/.ollama/models`, tanto en el
+  contenedor principal como en el init container `model-puller`. Antes citaba `test_ollama_pvc_mounted_at_models_dir`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: el PVC usa storageClass hostpath en valores locales
 
 - **GIVEN** `values-local.yaml` con `ollama.persistence.storageClass: hostpath`
 - **WHEN** se renderiza el PVC con `helm template`
 - **THEN** el PVC tiene `spec.storageClassName: hostpath` y `spec.resources.requests.storage >= "2Gi"`
-- _Verificacion pytest:_ `test_ollama_pvc_uses_hostpath_storageclass_local`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` renderiza el PVC con `storageClassName: hostpath` y
+  `requests.storage: 8Gi`. Antes citaba `test_ollama_pvc_uses_hostpath_storageclass_local`, que nunca existió (auditoría de citas 2026-12-15).
 
 ---
 
@@ -192,11 +217,14 @@ El ConfigMap del backend (`mobeats-kb-api-config` o equivalente en `templates/co
 - **GIVEN** `ollama.enabled: true` y el chart renderizado con `values-local.yaml`
 - **WHEN** se inspecciona el ConfigMap `mobeats-kb-api-config` (o el configmap del backend)
 - **THEN** contiene la key `OLLAMA_BASE_URL` con valor `http://mobeats-kb-ollama:11434` y la key `EMBEDDING_MODEL` con valor `bge-m3`
-- _Verificacion pytest:_ `test_configmap_contains_ollama_keys`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` renderiza el ConfigMap `mobeats-kb-ollama-config` (el
+  "equivalente" del THEN; `templates/configmaps.yaml`) con `OLLAMA_BASE_URL: http://mobeats-kb-ollama:11434`
+  y `EMBEDDING_MODEL: bge-m3`. Antes citaba `test_configmap_contains_ollama_keys`, que nunca existió (auditoría de citas 2026-12-15).
 
 #### Scenario: los Deployments api y worker leen OLLAMA_BASE_URL del ConfigMap
 
 - **GIVEN** el chart renderizado con `values-local.yaml`
 - **WHEN** se inspecciona `spec.template.spec.containers[0].envFrom` o `env` del Deployment `mobeats-kb-api` y del Deployment `mobeats-kb-worker`
 - **THEN** ambos tienen una referencia al ConfigMap que contiene `OLLAMA_BASE_URL` (via `envFrom[].configMapRef.name` o `env[].valueFrom.configMapKeyRef`)
-- _Verificacion pytest:_ `test_api_and_worker_deployments_consume_ollama_configmap`
+- _Verificacion:_ **no es un pytest — no hay test automatizado del chart.** `helm template mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml` renderiza `envFrom[].configMapRef.name: mobeats-kb-ollama-config`
+  en el contenedor de `mobeats-kb-api` y en el de `mobeats-kb-worker`. Antes citaba `test_api_and_worker_deployments_consume_ollama_configmap`, que nunca existió (auditoría de citas 2026-12-15).
